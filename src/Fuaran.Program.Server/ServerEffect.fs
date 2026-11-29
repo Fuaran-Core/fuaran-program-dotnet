@@ -444,9 +444,19 @@ module QueryEvaluator =
 
     /// The evaluator with the static query-schema check composed onto its
     /// answer: the schema the evaluator package's walk derives from `schemas`,
-    /// the source and the pipeline (`SourceSchemas.outputOf`, the walk the
-    /// pre-execution check runs) is what the answer is held to, and a
-    /// disagreement is a `SchemaMismatch` naming both. The posture is unchanged.
+    /// the source and the pipeline (`SourceSchemas.outputOf`) is what the answer
+    /// is held to, and a disagreement is a `SchemaMismatch` naming both. The
+    /// posture is unchanged.
+    ///
+    /// The walk here is the package's general form, `SchemaWalk.ofPipelineFrom`,
+    /// which reads the pipeline with its functions EXPANDED, as the evaluator
+    /// runs it, so the types it states are the ones an answer carries. The
+    /// pre-execution check (`QuerySchema.checkQuery`) folds
+    /// `SchemaWalk.ofTransform` over the pipeline AS WRITTEN instead, because
+    /// its findings name a step by its position in the declared pipeline. The
+    /// two agree on every column NAME, which is all that check reads; they can
+    /// differ on a TYPE (a `Derive` over a function call is typed only once
+    /// expanded), and only this check reads types.
     let checkedAgainst (schemas: Fuaran.Program.Bounded.SourceSchemas) (evaluator: QueryEvaluator) : QueryEvaluator =
         { evaluator with
             Evaluate =

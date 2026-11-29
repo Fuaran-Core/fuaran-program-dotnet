@@ -402,7 +402,7 @@ its message, because the message quotes names taken from a pipeline that is host
 wire-carried after the cut.
 
 `ServerSession.initStrict`, above, is the other half of that trade — its second half. Alongside the
-coverage question it derives each pipeline's output schema statically (`Schema.ofTransform`) and checks
+coverage question it derives each pipeline's output schema statically (the evaluator package's schema walk) and checks
 it against the readers' declared columns. The two ask different questions and their findings stay apart
 (`ServerStrictFinding`): a host correcting the first edits its registry, and one correcting the second
 edits a pipeline or a grid. The refusal names the column, the reader and what the query does provide — it can, because it

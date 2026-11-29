@@ -6028,7 +6028,10 @@ place. `DecouplingTests` reads the case names of both unions from the package an
    `UnionColumnMismatch` to `PeerColumnMismatch`, carrying the step's name. A prediction's model table is held
    to `peerReadsOf` as a join's right is.
 3. **The walk is the evaluator's current one.** A `Sort` key and a `Window`'s partition and order keys are
-   required reads (the evaluator refuses them by name), and every open-walk reason is the package's wording.
+   required reads (the evaluator refuses them by name); a `Semi` or `Anti` join contributes no right-hand
+   columns, and a colliding right column takes the evaluator's first free suffix (`x_right_2` where `x_right`
+   is taken), so a reader of a column the old walk invented is refuted; and every open-walk reason is the
+   package's wording.
    Each change refuses before it runs a handler that halted when run, and no handler that ran.
 
 `STABILITY.md` 0.18.0 lists each change a consumer meets.

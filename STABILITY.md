@@ -97,11 +97,21 @@ a case of its evaluation error. The substrate pins rise to `Fuaran.Core.*` 0.46.
   - a `Sort` key, and a `Window`'s partition and order keys, are required reads of the input.
 
   Each is a handler that passed the static check and halted when run; it is now refused before it runs.
+- **A query's output is the evaluator's, so a reader can be refuted where it was not.** The knowledge a reader
+  is held to is the package's walk of the pipeline, which follows the evaluator where Program's copy did not:
+  - a `Semi` or `Anti` join contributes no right-hand columns (it keeps the left schema only), where Program's
+    copy appended them;
+  - a right column whose name collides with a left one takes the evaluator's first free suffix
+    (`DataFrame.joinRightNames`: `x_right`, then `x_right_2`, …), where Program's copy always wrote `x_right`.
+
+  A reader naming a column the old walk invented is now a `ReaderColumnMissing` finding: a reader that read
+  nothing when run.
 - **Underivable reasons are the package's wording.** An undeclared `Ref` reads `source 'x' is a Ref with no
   declared schema` (was `… no host-declared schema`).
 - **The answered-schema check is sharper.** `QueryEvaluator.checkedAgainst` holds an answer to the package's
-  knowledge: a `Derive` the typer decides is held to that type, and a join's colliding right column to the
-  evaluator's suffix rule.
+  knowledge: a `Derive` the typer decides is held to that type, and a join's columns to the rules above. It
+  walks the pipeline with its functions expanded, as the evaluator runs it; the pre-execution check walks it as
+  written, so that a finding's step is the declared one. The two agree on every column name.
 
 ### What did not move
 
