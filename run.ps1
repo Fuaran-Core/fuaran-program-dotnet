@@ -73,9 +73,10 @@ $global:LASTEXITCODE = 0
 # here that matches no runner is REFUSED below rather than ignored, so a rename cannot quietly
 # empty the lane.
 #
-# EMPTY since fuaran#2012. The two runners it named (Fuaran.Program.Bounded.Tests and
+# EMPTY since fuaran#2012. The two runners it named then (Fuaran.Program.Bounded.Tests and
 # Fuaran.Program.Runtime.Tests) were UI-typed suites and left with the UI adapters for the UI tier's
-# repository; the one runner left here, Fuaran.Program.Tests, reads the filesystem and the corpus.
+# repository. Fuaran.Program.Tests reads the filesystem and the corpus, and the Fuaran.Program.Bounded.Tests
+# here now is a NEW suite of that name (fuaran#2878) that reads the sources under src/, so neither is pure.
 # An empty list is a DECLARED state rather than a renamed one: the lane builds and runs nothing,
 # and says so below, instead of reporting a green it did not earn.
 $pureRunners = @()
