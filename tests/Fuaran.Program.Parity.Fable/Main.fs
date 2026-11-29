@@ -98,6 +98,31 @@ let private runToyFamily (root: string) : int =
 
         failures
 
+/// The demanded document's negative-integer vectors under Fable (DECISIONS.md
+/// D76): the SAME vectors the .NET suite holds under each culture, written by
+/// this host's encoder and read back by this host's reader. The corpus carries
+/// no demanded document, so this is where the two runtimes are held to one
+/// spelling of a negative integer; it reads no scenario family, and runs
+/// whatever the selection. Returns the failures.
+let private runDemandedVectors () : int =
+    let mutable failures = 0
+
+    for vector in DemandedIntegerVectors.vectors do
+        match DemandedIntegerVectors.failuresOf vector with
+        | [] -> printfn "ok   demanded vector: %s" vector.Name
+        | reasons ->
+            for reason in reasons do
+                eprintfn "FAIL demanded vector: %s" reason
+
+            failures <- failures + 1
+
+    printfn
+        "Fable leg: demanded negative-integer vectors - %d vector(s), %d failure(s)"
+        (List.length DemandedIntegerVectors.vectors)
+        failures
+
+    failures
+
 let private run () =
     let root = if argv.Length > 0 then argv.[0] else "../wire-fixtures"
 
@@ -134,6 +159,8 @@ let private run () =
         else
             printfn "-- %s: SKIPPED - not selected by %s" ToyScenarios.Family ToyScenarios.SelectionVariable
             0
+
+    let failures = failures + runDemandedVectors ()
 
     exit (if failures > 0 then 1 else 0)
 

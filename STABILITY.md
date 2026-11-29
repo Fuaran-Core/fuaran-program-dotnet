@@ -50,6 +50,44 @@ first sweep.
 | `integer-only` | profile, **PROPOSED** | 1 | `toy` |
 <!-- /witness-coverage -->
 
+## 0.18.1 — the demanded document is the same bytes under every culture (D76)
+
+**Class: no contract change.** `v0.18.0` is tagged, so this cannot ride it: the fix lands for the `0.18.1`
+slot. No public type or member moves, the demanded document's shape and version (15) do not move, and under
+the invariant culture no encoder writes a different byte. `DECISIONS.md` D76 records the defect and the sweep.
+
+### What a consumer gains
+
+- **`Demanded.encode` writes a negative integer as JSON does on every host.** It wrote its integers through
+  culture-sensitive formatting, so a host whose current culture spells the negative sign otherwise — U+2212
+  under `sv-SE`, `nb-NO` and `fi-FI`, U+061C before the sign under `ar-SA` — wrote `"limit":−40` for
+  `ServerConstraintClause.AtLeast("celsius", -40)`: bytes that are not JSON. Every integer the encoder writes
+  now has one spelling, the invariant one.
+- **Such a host reads back what it wrote, and its envelopes verify.** `Demanded.decode` refused that document
+  as `NotJson`, on the host that wrote it and on every other; `SignedEnvelope.verify` and `verifyAddressed`
+  refused an envelope signed there (`EnvelopeDrift`, `Unreadable`), and refused an envelope signed elsewhere
+  when checked there (`BadSignature`: the recomputed pre-image was the culture's). Both now hold whichever
+  culture signs and whichever checks.
+- **The .NET and the Fable builds write the same bytes on such a host.** JavaScript's number-to-string was
+  never culture-sensitive, so the two disagreed there; the Fable parity leg now holds the negative-integer
+  vectors the .NET suite holds under each culture.
+
+### What a consumer pays
+
+- **Nothing in code, and nothing under a culture whose negative sign is `-`** — the invariant culture, `en-US`
+  and most others: every document and every signed pre-image is byte for byte what `0.18.0` wrote.
+- **On a host of an affected culture, a document carrying a negative integer changes bytes** — from bytes no
+  reader accepted to the document. A stored copy of the old bytes stays unreadable; re-encode the projection.
+  No envelope that ever verified moves: one signed over the old bytes was refused by every verifier, the
+  signer's own included.
+
+### What did not move
+
+The document's members, their order and its version; `Demanded.decode`, which never read a number by the
+culture; `SignedEnvelope`'s own `kind`, `version` and pre-image form; the journal, the outcome and handler
+documents and every refusal token, whose integers were already written invariantly (`string`, `sprintf "%d"`,
+the substrate's canonical writer); the program wire and its corpus, which carries no demanded document.
+
 ## 0.18.0 — the query-schema check asks the evaluator package's schema walk (fuaran#2878)
 
 **Class: breaking.** `v0.17.0` is tagged, so the change opens 0.18.0. Public types leave `Fuaran.Program.Bounded`

@@ -94,6 +94,10 @@
     <Compile Include="EffectQuantityTests.fs" />
     <!-- Phase 2446 (D71): the closure share, one projection of the demanded document. -->
     <Compile Include="ClosureShareTests.fs" />
+    <!-- D76: the demanded document is the same bytes under every culture. The vectors are
+         shared with the Fable parity leg, which compiles the first file. -->
+    <Compile Include="DemandedIntegerVectors.fs" />
+    <Compile Include="DemandedCultureTests.fs" />
     <!-- Phase 2383: the proof models' release asset, held to its committed sha256. -->
     <Compile Include="ProofsAssetTests.fs" />
     <Compile Include="Program.fs" />

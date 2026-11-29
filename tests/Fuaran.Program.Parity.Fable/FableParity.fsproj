@@ -14,6 +14,9 @@
     <Compile Include="..\Fuaran.Program.Tests\ToyDomain.fs" Link="ToyDomain.fs" />
     <Compile Include="..\Fuaran.Program.Tests\ToyWire.fs" Link="ToyWire.fs" />
     <Compile Include="..\Fuaran.Program.Tests\ToyScenarios.fs" Link="ToyScenarios.fs" />
+    <!-- D76: the demanded document's negative-integer vectors, the same file the .NET suite
+         holds under each culture. -->
+    <Compile Include="..\Fuaran.Program.Tests\DemandedIntegerVectors.fs" Link="DemandedIntegerVectors.fs" />
     <Compile Include="Main.fs" />
   </ItemGroup>
   <ItemGroup>

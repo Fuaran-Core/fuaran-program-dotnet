@@ -6035,3 +6035,87 @@ place. `DecouplingTests` reads the case names of both unions from the package an
    Each change refuses before it runs a handler that halted when run, and no handler that ran.
 
 `STABILITY.md` 0.18.0 lists each change a consumer meets.
+
+## D76 — The demanded document's integers have ONE spelling under every culture: `Demanded.encode` writes each through an invariant number-to-string and none through a bare interpolation hole, which on .NET is the current culture's and gave a negative integer that culture's sign; the bytes under the invariant culture do not move; negative-integer vectors are held under each culture on .NET and under Fable (2026-11-29)
+
+**2026-11-29.** Reported against `v0.18.0`, and reproduced on it before anything was changed.
+
+**The defect.** `Demanded.encode` wrote its integers through bare interpolation holes
+(`$"""..."limit":{limit}..."""`). On .NET a bare hole is `ToString()` under the CURRENT culture, and a negative
+integer takes that culture's negative sign. For a server tier declaring
+`ServerConstraintClause.AtLeast("celsius", -40)`, the encoder wrote:
+
+| `CultureInfo.CurrentCulture` | bytes written | what a reader made of them |
+|---|---|---|
+| invariant, `en-US` | `"limit":-40` | the document |
+| `sv-SE`, `nb-NO`, `fi-FI` | `"limit":` U+2212 `40` | `NotJson` |
+| `ar-SA` | `"limit":` U+061C `-40` | `NotJson` |
+
+So a host of an affected culture wrote a demanded document its own `Demanded.decode` refused. The signed
+envelope fails with it, in both directions: verification recomputes the pre-image, so an envelope signed under
+`-` was refused on such a host (`BadSignature`), and one signed on such a host carried bytes no verifier reads
+(`EnvelopeDrift`, `Unreadable`), the signer's own included. The Fable build never had the defect —
+JavaScript's number-to-string is not culture-sensitive — so the two runtimes disagreed on such a host, which is
+the one disagreement the document's determinism rules out. A negative limit is a legitimate declaration:
+`AtLeast` is a floor on an integer argument, and `AtMost` / `AtLeast` take a plain `int`.
+
+**Premises checked against the tree first.** (1) *Only a bare hole is culture-sensitive.* Measured on this
+SDK under a culture whose negative sign is not `-`: `string n`, `sprintf "%d" n` and a typed hole (`%d{n}`) all
+write `-40`; a bare hole (`{n}`) and `n.ToString()` write the culture's. (2) *Only a negative integer moves a
+byte.* The culture's one contribution to an integer's default spelling is its negative sign, so no document
+without a negative integer ever differed, and under the invariant culture none differs at all. (3) *No envelope that verified moves.* One
+signed over the affected bytes was refused by every verifier, as above. (4) *The Fable parity leg did not hold
+this.* It runs the `driver-semantics-toy` scenarios; neither it nor the corpus encodes a demanded document, so
+nothing held the two runtimes to one spelling of one.
+
+**Decided: every integer the encoder writes goes through one function.** `Demanded.num` is `string` on an
+`int`, invariant on .NET and under Fable, and `encode` writes each integer member through it: the closure
+share's `inside`, `exits` and `shareBasisPoints`, an iteration's `ceiling`, a quantity's `worstCase`, a replay
+and an undo reason's `stage`, the document's `version`, and the policy clauses' `bytes`, `limit`, `count`,
+`window` and `quantity`. Most of those are counts that cannot be negative today and so could not have moved a
+byte; they go through it all the same, because which integers can be negative is a fact about the callers and
+the encoder's bytes must not rest on it.
+
+**Decided: the rule is for every text that is hashed, signed, journaled or compared byte for byte, and the
+sweep found the encoder alone in breaking it.** Read across `src/` and `tools/`:
+
+- `SignedEnvelope` writes its version with `string`; the journal's record and control lines, the durable
+  step subject and every refusal token (`ArgumentPolicy.describe`) use `sprintf "%d"` or `string`; the handler,
+  outcome, invocation and effect documents are written by the substrate's canonical writer, measured invariant
+  for an integer and a float at the pinned Core 0.46.0.
+- `Schema.describe` and `Demanded.describe` already wrote typed holes.
+- Two bare integer holes remained outside the encoder and are typed now, though neither could reach a byte
+  that is compared: the closure check's refusal `Detail` (for a human, never compared — and a document may
+  carry a negative count there), and `tools/WitnessCoverage.fs`'s family count in the row `STABILITY.md` is
+  held to (a list's length).
+
+**Decided: the vectors are literals, and both runtimes hold them.**
+`tests/Fuaran.Program.Tests/DemandedIntegerVectors.fs` states three projections with their bytes written out by
+hand — the reported floor; a negative integer in every member the reader takes one in; and a negative worst
+case, which the encoder writes and the reader refuses as `NotCanonical`, never as `NotJson`. The .NET suite
+holds them under the invariant culture, `en-US`, `sv-SE`, `nb-NO`, `fi-FI`, `ar-SA` and a CONSTRUCTED culture
+(the invariant one with `~` for its negative sign), and takes a registration with a negative floor through
+`ServerDemanded`, the reader and the envelope under each, signing under one and verifying under another. The
+constructed culture is there because the named ones need the platform's culture data: a host built without it
+reads each as the invariant culture and would pass for want of a culture that differs, where the constructed
+one differs everywhere and a premise test says so. The Fable parity leg compiles the same vector file and
+holds it under node. Before the fix the three tests that encode failed at `sv-SE`, and the premise test passed.
+
+**Version.** `v0.18.0` is tagged, so the fix advances to the patch `0.18.1`. No public type or member moves
+and the document's version stays 15: the document was always the invariant spelling, and this is the encoder
+writing it.
+
+**Not decided here.**
+
+1. *The Rust core.* `fuaran-program-rs` writes the envelope with `format!`, which is locale-independent, as
+   reported; that repository is not on this machine and was not re-checked.
+2. *The corpus.* The specification's corpus carries no demanded document, so the vectors live here, with this
+   reference. A demanded family in the corpus would be the specification's to add, and these three would be
+   its first entries.
+3. *Culture-sensitive string comparison.* The sweep read number-to-string only. It also met the
+   string-argument `StartsWith` / `EndsWith` overloads, which on .NET compare under the current culture and
+   under Fable ordinally (`ArgumentPolicy.integerOf`, `ProgramWire.isContentAddress`, the op refusal's reader in
+   `Witness.fs`, the host normalisation and the suffix rule in `EffectRegistry.fs`): a different question, with
+   its own cases to state before any of them is changed, and none is changed here.
+
+`STABILITY.md` 0.18.1 states what a consumer meets.

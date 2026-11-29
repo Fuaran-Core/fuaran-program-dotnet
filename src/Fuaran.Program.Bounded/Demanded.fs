@@ -1777,6 +1777,25 @@ module Demanded =
 
     let internal q (s: string) : string = "\"" + esc s + "\""
 
+    /// An integer as the document writes it: decimal digits, and `-` before a
+    /// negative one, on every host under every culture (DECISIONS.md D76).
+    ///
+    /// EVERY integer `encode` writes goes through here, and none through a bare
+    /// interpolation hole. A bare hole is `ToString()` under the CURRENT
+    /// culture on .NET, and a negative integer takes that culture's negative
+    /// sign: U+2212 under `sv-SE`, `nb-NO` and `fi-FI`, U+061C before the sign
+    /// under `ar-SA`. A host of such a culture wrote a negative `atLeast` limit
+    /// as bytes that are not JSON, which its own `decode` refused and whose
+    /// signed pre-image no host of another culture recomputes; Fable's
+    /// number-to-string is not culture-sensitive, so the two runtimes disagreed
+    /// as well. `string` on an integer is invariant on both.
+    ///
+    /// Only a negative integer could move a byte, and most of what is written
+    /// here is a count that cannot be one. They go through here all the same:
+    /// which integers can be negative is a fact about today's callers, and the
+    /// encoder's bytes must not rest on it.
+    let private num (value: int) : string = string value
+
     let private arr (items: string list) : string =
         "[" + (items |> String.concat ",") + "]"
 
@@ -1919,7 +1938,7 @@ module Demanded =
     /// `NotCanonical`. No other byte moves.
     let encode (projection: DemandedProjection) : string =
         let closure (share: ClosureShare) : string =
-            $"""{{"inside":{share.Inside},"exits":{share.Exits},"shareBasisPoints":{share.BasisPoints}}}"""
+            $"""{{"inside":{num share.Inside},"exits":{num share.Exits},"shareBasisPoints":{num share.BasisPoints}}}"""
 
         let effects = projection.Effects |> List.map q |> arr
 
@@ -1940,7 +1959,7 @@ module Demanded =
 
         let iterations =
             projection.Iterations
-            |> List.map (fun i -> $"""{{"collection":{q i.Collection},"ceiling":{i.Ceiling}}}""")
+            |> List.map (fun i -> $"""{{"collection":{q i.Collection},"ceiling":{num i.Ceiling}}}""")
             |> arr
 
         let opaqueLeaves =
@@ -1958,7 +1977,7 @@ module Demanded =
         let quantities =
             projection.Quantities
             |> List.map (fun d ->
-                $"""{{"name":{q d.Name},"unit":{q (Unit.render d.Unit)},"worstCase":{d.WorstCase}}}""")
+                $"""{{"name":{q d.Name},"unit":{q (Unit.render d.Unit)},"worstCase":{num d.WorstCase}}}""")
             |> arr
 
         let server =
@@ -1989,7 +2008,7 @@ module Demanded =
                     |> List.map (fun p ->
                         let reasons =
                             p.Reasons
-                            |> List.map (fun r -> $"""{{"stage":{r.Stage},"defect":{q r.Defect}}}""")
+                            |> List.map (fun r -> $"""{{"stage":{num r.Stage},"defect":{q r.Defect}}}""")
                             |> arr
 
                         $"""{{"handler":{q p.Handler},"safety":{q p.Safety},"reasons":{reasons}}}""")
@@ -2000,7 +2019,7 @@ module Demanded =
                     |> List.map (fun p ->
                         let reasons =
                             p.Reasons
-                            |> List.map (fun r -> $"""{{"stage":{r.Stage},"defect":{q r.Defect}}}""")
+                            |> List.map (fun r -> $"""{{"stage":{num r.Stage},"defect":{q r.Defect}}}""")
                             |> arr
 
                         $"""{{"handler":{q p.Handler},"undo":{q p.Undo},"reasons":{reasons}}}""")
@@ -2018,7 +2037,7 @@ module Demanded =
 
                                     $"""{{"clause":{q ClauseAllowList},"argument":{q argument},"permitted":{values}}}"""
                                 | ServerConstraintClause.Ceiling bytes ->
-                                    $"""{{"clause":{q ClauseCeiling},"bytes":{bytes}}}"""
+                                    $"""{{"clause":{q ClauseCeiling},"bytes":{num bytes}}}"""
                                 | ServerConstraintClause.Label label ->
                                     $"""{{"clause":{q ClauseLabel},"label":{q label}}}"""
                                 | ServerConstraintClause.DenyList(argument, refused) ->
@@ -2026,15 +2045,15 @@ module Demanded =
 
                                     $"""{{"clause":{q ClauseDenyList},"argument":{q argument},"refused":{values}}}"""
                                 | ServerConstraintClause.AtMost(argument, limit) ->
-                                    $"""{{"clause":{q ClauseAtMost},"argument":{q argument},"limit":{limit}}}"""
+                                    $"""{{"clause":{q ClauseAtMost},"argument":{q argument},"limit":{num limit}}}"""
                                 | ServerConstraintClause.PerWindow(count, window) ->
-                                    $"""{{"clause":{q ClausePerWindow},"count":{count},"window":{window}}}"""
+                                    $"""{{"clause":{q ClausePerWindow},"count":{num count},"window":{num window}}}"""
                                 | ServerConstraintClause.QuantityPerWindow(argument, quantity, window) ->
-                                    $"""{{"clause":{q ClauseQuantityPerWindow},"argument":{q argument},"quantity":{quantity},"window":{window}}}"""
+                                    $"""{{"clause":{q ClauseQuantityPerWindow},"argument":{q argument},"quantity":{num quantity},"window":{num window}}}"""
                                 | ServerConstraintClause.Dwell window ->
-                                    $"""{{"clause":{q ClauseDwell},"window":{window}}}"""
+                                    $"""{{"clause":{q ClauseDwell},"window":{num window}}}"""
                                 | ServerConstraintClause.AtLeast(argument, limit) ->
-                                    $"""{{"clause":{q ClauseAtLeast},"argument":{q argument},"limit":{limit}}}"""
+                                    $"""{{"clause":{q ClauseAtLeast},"argument":{q argument},"limit":{num limit}}}"""
                                 | ServerConstraintClause.Required argument ->
                                     $"""{{"clause":{q ClauseRequired},"argument":{q argument}}}""")
                             |> arr
@@ -2044,7 +2063,7 @@ module Demanded =
 
                 $"""{{"effects":{se},"capabilities":{sc},"functions":{fns},"channels":{channels},"reach":{reach},"replay":{replay},"undo":{undo},"constraints":{constraints},"closure":{closure s.Closure}}}"""
 
-        $"""{{"kind":{q Kind},"version":{Version},"effects":{effects},"hostCalls":{hostCalls},"stateNamespaces":{namespaces},"opaqueHandlers":{opaque},"iterations":{iterations},"opaqueLeaves":{opaqueLeaves},"values":{values},"quantities":{quantities},"closure":{closure projection.Closure},"server":{server}}}"""
+        $"""{{"kind":{q Kind},"version":{num Version},"effects":{effects},"hostCalls":{hostCalls},"stateNamespaces":{namespaces},"opaqueHandlers":{opaque},"iterations":{iterations},"opaqueLeaves":{opaqueLeaves},"values":{values},"quantities":{quantities},"closure":{closure projection.Closure},"server":{server}}}"""
 
     // ─── the projection as a wire document: reading one back ─────────────────
     //
@@ -2759,8 +2778,8 @@ module Demanded =
                                 DemandedDefect.NotCanonical
                                 version
                                 path
-                                ($"member '{path}' carries inside {inside}, exits {exits}, share {basisPoints}; "
-                                 + $"the tier's lists project inside {derived.Inside}, exits {derived.Exits}, share {derived.BasisPoints}")))))
+                                ($"member '%s{path}' carries inside %d{inside}, exits %d{exits}, share %d{basisPoints}; "
+                                 + $"the tier's lists project inside %d{derived.Inside}, exits %d{derived.Exits}, share %d{derived.BasisPoints}")))))
 
     /// Read a demanded document back into the projection that produced it.
     ///

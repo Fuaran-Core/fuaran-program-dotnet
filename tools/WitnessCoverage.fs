@@ -98,7 +98,7 @@ let render (coverage: Coverage list) : string =
     let row (c: Coverage) =
         let mark = if isProposed c then ", **PROPOSED**" else ""
         let families = c.Families |> List.map (sprintf "`%s`") |> String.concat ", "
-        $"| `{c.Member}` | {classToken c.Class}{mark} | {c.Families.Length} | {families} |"
+        $"| `%s{c.Member}` | %s{classToken c.Class}%s{mark} | %d{c.Families.Length} | %s{families} |"
 
     [ yield beginMarker
       yield "| Member | Class | Witnesses | Families |"
