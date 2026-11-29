@@ -339,7 +339,8 @@ query cannot satisfy its reader before the tree ever runs — the same posture t
 its pre-emit validator, applied to the compute layer. This is the most valuable single follow-on this
 note identifies.
 
-> **BUILT — the walk exists, and so does the detailed error.** `Schema.ofTransform` derives a
+> **BUILT — the walk exists, and so does the detailed error.** The schema walk (the evaluator package's
+> `SchemaWalk.ofTransform` since fuaran#2878, D75) derives a
 > pipeline's output schema over the closed verb set without evaluating anything, and a validator family
 > checks it against the tree's readers at the server placement's opt-in strict construction. A handler
 > whose query drops a column its reader needs is now refused *before* the untrusted tree runs, and the

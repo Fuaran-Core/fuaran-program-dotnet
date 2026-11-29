@@ -5991,3 +5991,36 @@ root first is what moved them.
 `unknown-effect-arm`), every other refusal class, every round-trip vector and golden, the journal and the
 demanded document. The version moves to 0.17.0 (breaking in behaviour, additive in surface), with Phase
 2828's draft riding it, as `STABILITY.md` records.
+
+## D75 — The query-schema check ASKS the evaluator package's schema walk: what a step answers (`SchemaWalk.ofTransform`), what it reads (`SchemaWalk.readsOf`) and what it is called (`Transform.verbName`) are that package's facts, and no source here names a step of its pipeline; the walk's knowledge types are that package's; the sites that still copy a fact the package does not yet publish are named, marked and held by a source test until it does (2026-11-29)
+
+**2026-11-29. fuaran#2878, over fuaran-core#739.**
+
+**Context.** `Fuaran.Program.Bounded/Schema.fs` carried its own copy of the evaluator package's pipeline
+schema reasoning, one case per step: `verbOf`, `readsOfTransform` and `ofTransform` each matched every step
+with no catch-all, and the output walk duplicated the package's public `SchemaWalk`. So every new step broke
+this repository's build: the raise to Core-Compute 0.47.0 failed (FS0025) on its two new steps. Teaching
+Program those steps would have been the wrong fix — Program would know about a clustering, and the next step
+would break it again.
+
+**The ruling.** Program names no step of the evaluator's pipeline. Every step's output knowledge, required
+columns and name come from the package (fuaran-core#739 added the last two). What stays here is Program's
+own: the report (`QuerySchemaReport`), its findings, the reader harvest (`readersOfTree`), and the check that
+holds each step's reads against the knowledge before it and the readers against the knowledge at the end, in
+the walk's general terms (closed or at-least) and never a particular step's. Program's `ColumnKnowledge`,
+`SchemaKnowledge` and `Schema` module go; the package's types take their place. `DecouplingTests` reads the
+step names from the package's union and refuses any source under `src/` that names one.
+
+**Pending on the package (named, not hidden).** Three sites still copy a fact the package does not publish,
+each marked `TODO(compute-gap …)` in its source: the argument policy's reading of the sources a step reads
+(`ServerArgumentPolicy.refsOfTransform`, an allow-list, so no wildcard), the check of a step's second table
+(a join's right-hand keys, a union's ordered peer columns, in `QuerySchema`), and an evaluation error's
+discriminator (`QueryFault.evalErrorKind`). The source test holds the first two as its only pending entries,
+exactly, so a resolved gap cannot leave its allowance behind. Each becomes a call when the package publishes
+the fact; the shapes asked for are recorded with the phase.
+
+**What moves for a consumer.** A finding names a step as the package spells it (`groupBy`, where Program
+printed `GroupBy`). A `Sort` key and a `Window`'s partition and order keys are required reads, as the
+evaluator now refuses them by name. An undeclared source's underivable reason, and every other open-walk
+reason, is the package's wording. The answered-schema check holds an answer to the package's sharper
+knowledge. `STABILITY.md` 0.18.0 lists each.

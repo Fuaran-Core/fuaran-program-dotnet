@@ -8,5 +8,6 @@
   <Folder Name="/tests/">
     <Project Path="tests/Fuaran.Program.Tests/Fuaran.Program.Tests.fsproj" />
     <Project Path="tests/Fuaran.Program.Bench/Fuaran.Program.Bench.fsproj" />
+    <Project Path="tests/Fuaran.Program.Bounded.Tests/Fuaran.Program.Bounded.Tests.fsproj" />
   </Folder>
 </Solution>

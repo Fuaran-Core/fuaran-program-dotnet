@@ -340,6 +340,12 @@ module QueryFault =
 
     /// The discriminator of a pipeline-evaluation failure. Deliberately not the
     /// full error: see `ServerDiagnostic.Failed`.
+    ///
+    /// TODO(compute-gap: an evaluation error's discriminator) — PENDING ON
+    /// COMPUTE. The case-by-case spelling is a copy of the evaluator package's
+    /// error union, and it does not compile against Core-Compute 0.48.0, which
+    /// adds two cases; it becomes a call once the package publishes the
+    /// discriminator (fuaran#2878).
     let evalErrorKind (error: Fuaran.Compute.EvalError) : string =
         match error with
         | Fuaran.Compute.UnknownColumn _ -> "UnknownColumn"
@@ -422,17 +428,17 @@ module QueryEvaluator =
 
     /// A statically derived schema, rendered: `[a:int, b]` for a closed set (a
     /// column with an undecidable type has no tag), `[a:int, …]` for an open one.
-    let renderKnowledge (knowledge: Fuaran.Program.Bounded.SchemaKnowledge) : string =
+    let renderKnowledge (knowledge: Fuaran.Compute.SchemaKnowledge) : string =
         let columns =
-            Fuaran.Program.Bounded.Schema.columns knowledge
+            Fuaran.Compute.SchemaWalk.columns knowledge
             |> List.map (fun column ->
                 match column.Type with
                 | Some ty -> column.Name + ":" + renderType ty
                 | None -> column.Name)
 
         match knowledge with
-        | Fuaran.Program.Bounded.SchemaKnowledge.Closed _ -> "[" + String.concat ", " columns + "]"
-        | Fuaran.Program.Bounded.SchemaKnowledge.AtLeast _ -> "[" + String.concat ", " (columns @ [ "…" ]) + "]"
+        | Fuaran.Compute.SchemaKnowledge.Closed _ -> "[" + String.concat ", " columns + "]"
+        | Fuaran.Compute.SchemaKnowledge.AtLeast _ -> "[" + String.concat ", " (columns @ [ "…" ]) + "]"
 
     /// An answered table's schema, rendered on `renderKnowledge`'s terms.
     let renderSchema (schema: Fuaran.Core.Schema) : string =
@@ -448,8 +454,8 @@ module QueryEvaluator =
     /// where the derivation states one; a CLOSED derivation also admits no
     /// column it does not name. Column ORDER is not compared: a reader addresses
     /// a column by name, so order is not part of the shape the seam promises.
-    let conforms (expected: Fuaran.Program.Bounded.SchemaKnowledge) (answered: Fuaran.Core.Schema) : bool =
-        let present (column: Fuaran.Program.Bounded.ColumnKnowledge) =
+    let conforms (expected: Fuaran.Compute.SchemaKnowledge) (answered: Fuaran.Core.Schema) : bool =
+        let present (column: Fuaran.Compute.ColumnKnowledge) =
             answered
             |> List.exists (fun f ->
                 f.Name = column.Name
@@ -457,28 +463,28 @@ module QueryEvaluator =
                     | Some derived -> derived = f.Type
                     | None -> true))
 
-        let named = Fuaran.Program.Bounded.Schema.columns expected
+        let named = Fuaran.Compute.SchemaWalk.columns expected
         let allPresent = named |> List.forall present
 
         match expected with
-        | Fuaran.Program.Bounded.SchemaKnowledge.Closed _ ->
+        | Fuaran.Compute.SchemaKnowledge.Closed _ ->
             allPresent
             && answered
                |> List.forall (fun f -> named |> List.exists (fun column -> column.Name = f.Name))
-        | Fuaran.Program.Bounded.SchemaKnowledge.AtLeast _ -> allPresent
+        | Fuaran.Compute.SchemaKnowledge.AtLeast _ -> allPresent
 
     /// The evaluator with the static query-schema check composed onto its
-    /// answer: the schema `Schema.ofPipeline` derives from `schemas`, the
-    /// source and the pipeline — the walk the pre-execution check runs,
-    /// unchanged — is what the answer is held to, and a disagreement is a
-    /// `SchemaMismatch` naming both. The posture is unchanged.
+    /// answer: the schema the evaluator package's walk derives from `schemas`,
+    /// the source and the pipeline (`SourceSchemas.outputOf`, the walk the
+    /// pre-execution check runs) is what the answer is held to, and a
+    /// disagreement is a `SchemaMismatch` naming both. The posture is unchanged.
     let checkedAgainst (schemas: Fuaran.Program.Bounded.SourceSchemas) (evaluator: QueryEvaluator) : QueryEvaluator =
         { evaluator with
             Evaluate =
                 fun source pipeline resolve ->
                     evaluator.Evaluate source pipeline resolve
                     |> Result.bind (fun table ->
-                        let expected = Fuaran.Program.Bounded.Schema.ofPipeline schemas source pipeline
+                        let expected = Fuaran.Program.Bounded.SourceSchemas.outputOf schemas source pipeline
 
                         if conforms expected table.Schema then
                             Ok table
@@ -982,6 +988,13 @@ module ServerArgumentPolicy =
     /// could see, so the arms are enumerated and there is deliberately no
     /// wildcard: raising the substrate pin surfaces a new source-bearing arm as
     /// an incomplete-match warning against a gate that runs at zero warnings.
+    ///
+    /// TODO(compute-gap: the sources a step reads) — PENDING ON COMPUTE. Which
+    /// second source a step reads is the evaluator package's fact, and this
+    /// enumeration is a copy of it: it does not compile against Core-Compute
+    /// 0.48.0, which admits two steps it does not name. A wildcard would be
+    /// unsound for an allow-list, so it stays enumerated until the package
+    /// publishes the reading and this becomes a call (fuaran#2878).
     let internal refsOfTransform (transform: Fuaran.Compute.Transform) : string list =
         match transform with
         | Fuaran.Compute.Join(source, _, _) -> refsOfSource source

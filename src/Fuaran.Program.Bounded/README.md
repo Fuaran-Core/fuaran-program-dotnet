@@ -157,10 +157,12 @@ UI tier's Fable-clean SHA-256 over its canonical encoding, and the key and the c
 ## Asking before running, the other half: the query-schema walk
 
 A handler declares a query as a source plus an ordered `Transform` pipeline, and lands the result in a
-named slot that some node reads. `Schema.ofTransform` derives that pipeline's **output schema from its
-input schema without evaluating anything** — the same move the demanded projection makes, one layer
-down, and possible for the same reason: the verb set is a closed DU, the expression algebra is a closed
-DU, and neither carries code.
+named slot that some node reads. The evaluator package's schema walk (`SchemaWalk.ofTransform`,
+`SchemaWalk.readsOf`) derives that pipeline's **output schema from its input schema without evaluating
+anything**, and says which columns each step reads — the same move the demanded projection makes, one
+layer down, and possible for the same reason: the verb set is a closed DU, the expression algebra is a
+closed DU, and neither carries code. The walk is that package's, never copied here, so a step it adds is
+checked here the day it is released ([`DECISIONS.md`](../../DECISIONS.md) **D75**).
 
 `QuerySchema` turns that into a verdict. It harvests each reading node's declared column names — a
 chart's axes, a grid column's field — and reports the columns a query provably fails to produce, the

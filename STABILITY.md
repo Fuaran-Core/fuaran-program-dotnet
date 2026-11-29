@@ -50,6 +50,58 @@ first sweep.
 | `integer-only` | profile, **PROPOSED** | 1 | `toy` |
 <!-- /witness-coverage -->
 
+## 0.18.0 — the query-schema check asks the evaluator package's schema walk (fuaran#2878)
+
+**Class: breaking.** `v0.17.0` is tagged, so the change opens 0.18.0. Public types leave `Fuaran.Program.Bounded`
+for the evaluator package's own, and findings change their spelling. `DECISIONS.md` D75 records the ruling:
+no source here names a step of the evaluator's pipeline. The substrate pins rise to `Fuaran.Core.*` 0.45.0 and
+`Fuaran.Compute.DataFrame` 0.48.0, the release carrying fuaran-core#739. The program wire specification does
+not move.
+
+**Pending on the evaluator package.** Three sites still copy a fact the package does not publish (D75, each
+marked `TODO(compute-gap …)`): the argument policy's reading of the sources a step reads, the check of a step's
+second table (a join's right-hand keys, a union's ordered peer columns), and an evaluation error's
+discriminator. Against 0.48.0 the first and the third do not compile, so this slot is not releasable until the
+package publishes those facts or they are ruled otherwise.
+
+### What a consumer gains
+
+- A step the evaluator package adds is checked by `QuerySchema.checkQuery` the day it is released, with no
+  release here: what it answers, reads and is called come from `SchemaWalk.ofTransform`, `SchemaWalk.readsOf`
+  and `Transform.verbName`.
+- `SourceSchemas.knowledgeOf sources source` (the knowledge before any step) and
+  `SourceSchemas.outputOf sources source pipeline` (the walk's general form over the declared schemas).
+
+### What a consumer pays
+
+- **The walk's types are the evaluator package's.** `Fuaran.Program.Bounded.ColumnKnowledge` and
+  `.SchemaKnowledge` are removed; use `Fuaran.Compute.ColumnKnowledge` and `Fuaran.Compute.SchemaKnowledge`
+  (same case names; a column carries more than a name and a type). `QueryEvaluator.renderKnowledge` and
+  `conforms` take the package's type.
+- **The `Schema` module is removed.** `columns`, `names`, `isClosed`, `typeOf`, `has` → `SchemaWalk`'s
+  functions of those names; `ofSource sources` → `SourceSchemas.knowledgeOf sources`; `ofPipeline` →
+  `SourceSchemas.outputOf`; `ofTransform sources` → `SchemaWalk.ofTransform (SchemaWalk.ofMap sources)`;
+  `readsOfTransform` → `SchemaWalk.readsOf`; `verbOf` → `Transform.verbName`; `readsOfExpr` has no
+  replacement (read a step's columns with `SchemaWalk.readsOf`).
+- **A finding names a step as the package spells it.** `QuerySchemaFinding.UnknownColumn`'s `verb`, and
+  `describe`'s `step N (<verb>)`, read `filter`, `groupBy`, `join` where they read `Filter`, `GroupBy`, `Join`.
+  `UnionColumnMismatch`'s description keeps `(Union)`.
+- **More steps are checked.** A `Sort` key and a `Window`'s partition and order keys are required reads, as the
+  evaluator refuses them by name: a closed input lacking one is now an `UnknownColumn` finding, where the
+  handler used to pass the static check and halt when run.
+- **Underivable reasons are the package's wording.** An undeclared `Ref` reads `source 'x' is a Ref with no
+  declared schema` (was `… no host-declared schema`).
+- **The answered-schema check is sharper.** `QueryEvaluator.checkedAgainst` holds an answer to the package's
+  knowledge: a `Derive` the typer decides is held to that type, and a join's colliding right column to the
+  evaluator's suffix rule.
+
+### What did not move
+
+`QuerySchemaReport`, `QuerySchema.readersOfTree`, `checkQuery`'s signature, `SourceSchemas` and its `none` /
+`declare`, the `ReaderColumnMissing` and `UnionColumnMismatch` findings and their text, which steps are refuted
+only over a CLOSED input, the strict construction that refuses on findings, the program wire, the corpus, the
+demanded document and its version (15), and the journal.
+
 ## 0.17.0 — a document names its own type at the root (Phase 2449), and what rode the draft (Phase 2828)
 
 **Class: breaking.** The draft stood at 0.16.1, untagged, carrying Phase 2828's additive change; a change of

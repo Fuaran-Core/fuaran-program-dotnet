@@ -68,6 +68,8 @@ let private shapeOf (action: ToyAction) : string =
 let certifies: (string * string list) list =
     [ // fuaran#2461: the bench times reads and a durable invocation, and reads no family.
       "Fuaran.Program.Bench", []
+      // fuaran#2878: the query-schema check and the decoupling source test, which read no family.
+      "Fuaran.Program.Bounded.Tests", []
       "Fuaran.Program.Parity.Fable", [ Family ]
       "Fuaran.Program.Tests", [ Family ] ]
 
