@@ -65,13 +65,11 @@ open Fuaran.Program.Bounded
 //  omission.
 //
 //  FORWARD-COUPLING: a new `ServerEffect` arm extends the match below, and the
-//  compiler says so. A new source-bearing arm in the substrate's pipeline
-//  vocabulary extends `ServerArgumentPolicy.refsOfTransform`, which this file
-//  reads rather than duplicating — that match carries NO catch-all precisely so
-//  raising the substrate pin surfaces the addition as an incomplete-match
-//  warning against a gate that runs at zero warnings, rather than as silent
-//  under-reporting by a walk that quietly ignored it. Deleting the arms
-//  enumerated but unused there, for tidiness, would delete the coupling.
+//  compiler says so. Which tables a pipeline step reads besides its input is
+//  the evaluator package's reading (`Transform.sourcesOf`, total over its steps
+//  with no catch-all), which `ServerArgumentPolicy.refsOfTransform` reads and
+//  this file reads through it rather than duplicating, so a new source-bearing
+//  step is reported the day the package admits it (fuaran#2878).
 // ============================================================================
 
 module ServerDemanded =

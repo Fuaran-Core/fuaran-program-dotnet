@@ -145,19 +145,31 @@ let tests =
                   "the right key, against the right's columns"
           }
 
-          test "a union whose sides order their columns differently is a finding" {
+          test "a set operation whose sides order their columns differently is a finding, for each of the three" {
               let other = embedded [ "region", StringType; "id", IntType; "amount", FloatType ]
-              let report = check orders [ Union other ] []
+
+              for step in [ Union other; Intersect other; Except other ] do
+                  let report = check orders [ step ] []
+
+                  Expect.equal
+                      report.Findings
+                      [ QuerySchemaFinding.PeerColumnMismatch(
+                            origin,
+                            0,
+                            Transform.verbName step,
+                            [ "id"; "region"; "amount" ],
+                            [ "region"; "id"; "amount" ]
+                        ) ]
+                      "the two ordered name lists, under the step's own name"
 
               Expect.equal
-                  report.Findings
-                  [ QuerySchemaFinding.UnionColumnMismatch(
-                        origin,
-                        0,
-                        [ "id"; "region"; "amount" ],
-                        [ "region"; "id"; "amount" ]
-                    ) ]
-                  "the two ordered name lists"
+                  (QuerySchema.describe (List.exactlyOne (check orders [ Union other ] []).Findings))
+                  "query 'totals' (handler 'report'): step 0 (union) combines schemas that do not match — left: id, region, amount; right: region, id, amount"
+                  "the description quotes both lists"
+          }
+
+          test "a set operation whose peer carries the same names in the same order is no finding" {
+              Expect.isEmpty (check orders [ Union orders ] []).Findings "same columns, same order"
           }
 
           test "a reader of another slot is not checked against this query" {

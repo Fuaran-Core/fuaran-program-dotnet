@@ -53,22 +53,18 @@ first sweep.
 ## 0.18.0 — the query-schema check asks the evaluator package's schema walk (fuaran#2878)
 
 **Class: breaking.** `v0.17.0` is tagged, so the change opens 0.18.0. Public types leave `Fuaran.Program.Bounded`
-for the evaluator package's own, and findings change their spelling. `DECISIONS.md` D75 records the ruling:
-no source here names a step of the evaluator's pipeline. The substrate pins rise to `Fuaran.Core.*` 0.45.0 and
-`Fuaran.Compute.DataFrame` 0.48.0, the release carrying fuaran-core#739. The program wire specification does
-not move.
-
-**Pending on the evaluator package.** Three sites still copy a fact the package does not publish (D75, each
-marked `TODO(compute-gap …)`): the argument policy's reading of the sources a step reads, the check of a step's
-second table (a join's right-hand keys, a union's ordered peer columns), and an evaluation error's
-discriminator. Against 0.48.0 the first and the third do not compile, so this slot is not releasable until the
-package publishes those facts or they are ruled otherwise.
+for the evaluator package's own, a finding case is generalised, a public function is removed, and findings change
+their spelling. `DECISIONS.md` D75 records the ruling: no source here names a step of the evaluator's pipeline or
+a case of its evaluation error. The substrate pins rise to `Fuaran.Core.*` 0.46.0 and `Fuaran.Compute.DataFrame`
+0.49.0, the release carrying fuaran-core#739 and #743. The program wire specification does not move.
 
 ### What a consumer gains
 
-- A step the evaluator package adds is checked by `QuerySchema.checkQuery` the day it is released, with no
-  release here: what it answers, reads and is called come from `SchemaWalk.ofTransform`, `SchemaWalk.readsOf`
-  and `Transform.verbName`.
+- A step or an evaluation error the evaluator package adds is handled here the day it is released, with no
+  release of this repository: what a step answers, reads of its input and of its other tables, and is called come
+  from `SchemaWalk.ofTransform`, `readsOf`, `peerReadsOf`, `namesMustMatch` and `Transform.verbName`; the tables a
+  step reads, for the argument policy and the demanded projection, from `Transform.sourcesOf`; an evaluation
+  error's discriminator from `EvalError.kind`.
 - `SourceSchemas.knowledgeOf sources source` (the knowledge before any step) and
   `SourceSchemas.outputOf sources source pipeline` (the walk's general form over the declared schemas).
 
@@ -83,12 +79,24 @@ package publishes those facts or they are ruled otherwise.
   `SourceSchemas.outputOf`; `ofTransform sources` → `SchemaWalk.ofTransform (SchemaWalk.ofMap sources)`;
   `readsOfTransform` → `SchemaWalk.readsOf`; `verbOf` → `Transform.verbName`; `readsOfExpr` has no
   replacement (read a step's columns with `SchemaWalk.readsOf`).
-- **A finding names a step as the package spells it.** `QuerySchemaFinding.UnknownColumn`'s `verb`, and
-  `describe`'s `step N (<verb>)`, read `filter`, `groupBy`, `join` where they read `Filter`, `GroupBy`, `Join`.
-  `UnionColumnMismatch`'s description keeps `(Union)`.
-- **More steps are checked.** A `Sort` key and a `Window`'s partition and order keys are required reads, as the
-  evaluator refuses them by name: a closed input lacking one is now an `UnknownColumn` finding, where the
-  handler used to pass the static check and halt when run.
+- **`QueryFault.evalErrorKind` is removed**; use `Fuaran.Compute.EvalError.kind`, which answers the same string
+  for every error the old function named, and names the package's newer ones too. A halt reason reads as it did.
+- **`QuerySchemaFinding.UnionColumnMismatch(query, step, left, right)` becomes
+  `PeerColumnMismatch(query, step, verb, left, right)`**: it is raised for every step whose input must carry its
+  peer's column names in order (`SchemaWalk.namesMustMatch`), and carries the step's name. Its description reads
+  `step N (union) combines schemas that do not match — left: …; right: …` where it read
+  `step N (Union) joins schemas that do not match — …`.
+- **A finding names a step as the package spells it — its wire tag** (an operator ruling). `UnknownColumn`'s
+  `verb`, and `describe`'s `step N (<verb>)`, read `filter`, `groupBy`, `join`, `kmeans` where they read `Filter`,
+  `GroupBy`, `Join`.
+- **More is checked, each where the evaluator refuses:**
+  - an `Intersect` and an `Except` whose peer's ordered names differ from the input's are a finding, as a
+    `Union`'s always was;
+  - a prediction's model table — its training rows, or its coefficient table's group keys, `term` and
+    `estimate` — is held to what the prediction reads of it, as a join's right-hand keys are;
+  - a `Sort` key, and a `Window`'s partition and order keys, are required reads of the input.
+
+  Each is a handler that passed the static check and halted when run; it is now refused before it runs.
 - **Underivable reasons are the package's wording.** An undeclared `Ref` reads `source 'x' is a Ref with no
   declared schema` (was `… no host-declared schema`).
 - **The answered-schema check is sharper.** `QueryEvaluator.checkedAgainst` holds an answer to the package's
@@ -98,9 +106,10 @@ package publishes those facts or they are ruled otherwise.
 ### What did not move
 
 `QuerySchemaReport`, `QuerySchema.readersOfTree`, `checkQuery`'s signature, `SourceSchemas` and its `none` /
-`declare`, the `ReaderColumnMissing` and `UnionColumnMismatch` findings and their text, which steps are refuted
-only over a CLOSED input, the strict construction that refuses on findings, the program wire, the corpus, the
-demanded document and its version (15), and the journal.
+`declare`, the `ReaderColumnMissing` finding and its text, that a table's absence of a column is concluded only
+from CLOSED knowledge, the strict construction that refuses on findings, the sources the argument policy and the
+demanded projection read (the same tables, now from `Transform.sourcesOf`), every halt reason, the program wire,
+the corpus, the demanded document and its version (15), and the journal.
 
 ## 0.17.0 — a document names its own type at the root (Phase 2449), and what rode the draft (Phase 2828)
 

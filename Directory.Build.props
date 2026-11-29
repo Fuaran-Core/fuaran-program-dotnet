@@ -256,11 +256,13 @@
          none, as `missing-member`, and all four document readers read the root
          before any other member; `ProgramWire.requireDocument` is the one
          additive member (DECISIONS.md D74). -->
-    <!-- 0.18.0 — fuaran#2878. Breaking: the query-schema check asks the evaluator
-         package's schema walk (SchemaWalk.ofTransform / readsOf, Transform.verbName)
-         and names no step of its pipeline; Program's ColumnKnowledge,
-         SchemaKnowledge and Schema module are removed for the package's own; the
-         substrate pins rise to Core 0.45.0 and Compute.DataFrame 0.48.0
+    <!-- 0.18.0 — fuaran#2878. Breaking: the query-schema check, the argument
+         policy and the halt reason ask the evaluator package (SchemaWalk,
+         Transform.verbName / sourcesOf, EvalError.kind) and name no case of its
+         pipeline or its error; Program's ColumnKnowledge, SchemaKnowledge and
+         Schema module are removed for the package's own, UnionColumnMismatch
+         becomes PeerColumnMismatch, QueryFault.evalErrorKind is removed; the
+         substrate pins rise to Core 0.46.0 and Compute.DataFrame 0.49.0
          (DECISIONS.md D75). -->
     <Version>0.18.0</Version>
     <!-- This repository's restore path is PUBLIC: it publishes to nuget.org, so

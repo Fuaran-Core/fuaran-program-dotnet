@@ -14,11 +14,12 @@
          (OpStream). Until Phase 1896 every one of these arrived only
          transitively, through the UI tier.
 
-         The evaluator is pinned at Core-Compute 0.48.0, the release whose
-         schema walk says what every step reads and what it is called
-         (fuaran-core#739), under the id it took at 0.36.0
+         The evaluator is pinned at Core-Compute 0.49.0, the release whose
+         schema walk says what every step reads, of its input and of its other
+         tables, and what it and an evaluation error are called
+         (fuaran-core#739, #743), under the id it took at 0.36.0
          (`Fuaran.Compute.DataFrame`, namespace `Fuaran.Compute`: Core-Compute's
-         DECISIONS D4), and the rest of the substrate at Core 0.45.0, the floor
+         DECISIONS D4), and the rest of the substrate at Core 0.46.0, the floor
          that release is built on (raised from 0.34.0 for 0.10.0, from 0.38.1
          for 0.11.0 / Phase 2228, from 0.40.2 for 0.15.0 in the 2026-11-09
          cohort raise, and from 0.41.0 for 0.18.0 / fuaran#2878: STABILITY.md
@@ -33,14 +34,14 @@
          UI tier left this repository for the UI tier's own, which depends on
          this core's released packages. CoreBoundaryTests fails the build if a
          `Fuaran.UI.*` pin returns, here or in any project. -->
-    <PackageVersion Include="Fuaran.Core.Wire" Version="0.45.0" />
-    <PackageVersion Include="Fuaran.Core.Column" Version="0.45.0" />
-    <PackageVersion Include="Fuaran.Compute.DataFrame" Version="0.48.0" />
-    <PackageVersion Include="Fuaran.Core.Tree" Version="0.45.0" />
-    <PackageVersion Include="Fuaran.Core.OpStream" Version="0.45.0" />
+    <PackageVersion Include="Fuaran.Core.Wire" Version="0.46.0" />
+    <PackageVersion Include="Fuaran.Core.Column" Version="0.46.0" />
+    <PackageVersion Include="Fuaran.Compute.DataFrame" Version="0.49.0" />
+    <PackageVersion Include="Fuaran.Core.Tree" Version="0.46.0" />
+    <PackageVersion Include="Fuaran.Core.OpStream" Version="0.46.0" />
     <!-- The unit algebra (Phase 2261): a leaf declares a named quantity typed by
          it, and the demanded document carries the unit as `Unit.render` writes
          it. Pinned at the substrate release the rest of Core is pinned at. -->
-    <PackageVersion Include="Fuaran.Core.Unit" Version="0.45.0" />
+    <PackageVersion Include="Fuaran.Core.Unit" Version="0.46.0" />
   </ItemGroup>
 </Project>

@@ -338,44 +338,13 @@ module QueryFault =
     [<Literal>]
     let SchemaMismatchCode = "query-schema-mismatch"
 
-    /// The discriminator of a pipeline-evaluation failure. Deliberately not the
-    /// full error: see `ServerDiagnostic.Failed`.
-    ///
-    /// TODO(compute-gap: an evaluation error's discriminator) — PENDING ON
-    /// COMPUTE. The case-by-case spelling is a copy of the evaluator package's
-    /// error union, and it does not compile against Core-Compute 0.48.0, which
-    /// adds two cases; it becomes a call once the package publishes the
-    /// discriminator (fuaran#2878).
-    let evalErrorKind (error: Fuaran.Compute.EvalError) : string =
-        match error with
-        | Fuaran.Compute.UnknownColumn _ -> "UnknownColumn"
-        | Fuaran.Compute.TypeError _ -> "TypeError"
-        | Fuaran.Compute.AggError _ -> "AggError"
-        | Fuaran.Compute.JoinError _ -> "JoinError"
-        | Fuaran.Compute.ArityError _ -> "ArityError"
-        | Fuaran.Compute.UnresolvedSource _ -> "UnresolvedSource"
-        | Fuaran.Compute.OverflowError _ -> "OverflowError"
-        | Fuaran.Compute.UnboundParam _ -> "UnboundParam"
-        // The evaluator's clock read with no pinned evaluation instant
-        // (Core-Compute 0.34.0).
-        | Fuaran.Compute.UnpinnedClock _ -> "UnpinnedClock"
-        // A unit conversion across dimensions (Core-Compute 0.40.0).
-        | Fuaran.Compute.UnitMismatch _ -> "UnitMismatch"
-        // A pipeline's own function definitions and calls (Core-Compute 0.43.0).
-        | Fuaran.Compute.FunctionError _ -> "FunctionError"
-        | Fuaran.Compute.RecursiveFunction _ -> "RecursiveFunction"
-        | Fuaran.Compute.ExpansionTooLarge _ -> "ExpansionTooLarge"
-        // A curve read's knots break the rule (Core-Compute 0.43.0).
-        | Fuaran.Compute.InvalidKnots _ -> "InvalidKnots"
-        // A fit or a prediction the evaluator refuses (Core-Compute 0.43.0).
-        | Fuaran.Compute.UnsupportedFit _ -> "UnsupportedFit"
-        | Fuaran.Compute.FitError _ -> "FitError"
-
     /// The halt reason a fault becomes. An `Eval` fault reads exactly as the
     /// in-memory fold's halt always has.
     let describe (fault: QueryFault) : string =
         match fault with
-        | QueryFault.Eval error -> evalErrorKind error
+        // The error's discriminator, deliberately not the full error (see
+        // `ServerDiagnostic.Failed`): the evaluator package's own spelling.
+        | QueryFault.Eval error -> Fuaran.Compute.EvalError.kind error
         | QueryFault.Host reason -> reason
         | QueryFault.SchemaMismatch(expected, answered) ->
             sprintf "%s: expected %s, answered %s" SchemaMismatchCode expected answered
@@ -981,44 +950,14 @@ module ServerArgumentPolicy =
         | Fuaran.Core.Embedded _ -> []
         | Fuaran.Core.Ref name -> [ name ]
 
-    /// The by-reference source names one pipeline stage reads. Four arms of the
-    /// pinned vocabulary take a second source; the rest work on the table they
-    /// are handed. A stage whose second source went unread here would be a name
-    /// reaching the host that neither the allow-list nor the demanded projection
-    /// could see, so the arms are enumerated and there is deliberately no
-    /// wildcard: raising the substrate pin surfaces a new source-bearing arm as
-    /// an incomplete-match warning against a gate that runs at zero warnings.
-    ///
-    /// TODO(compute-gap: the sources a step reads) — PENDING ON COMPUTE. Which
-    /// second source a step reads is the evaluator package's fact, and this
-    /// enumeration is a copy of it: it does not compile against Core-Compute
-    /// 0.48.0, which admits two steps it does not name. A wildcard would be
-    /// unsound for an allow-list, so it stays enumerated until the package
-    /// publishes the reading and this becomes a call (fuaran#2878).
+    /// The by-reference source names one pipeline stage reads besides the table
+    /// it is handed: the evaluator package's own reading of the tables a step
+    /// reads (`Transform.sourcesOf`, total over its steps), so a stage whose
+    /// second source went unread here — a name reaching the host that neither
+    /// the allow-list nor the demanded projection could see — cannot arise from
+    /// a step this repository has not heard of.
     let internal refsOfTransform (transform: Fuaran.Compute.Transform) : string list =
-        match transform with
-        | Fuaran.Compute.Join(source, _, _) -> refsOfSource source
-        | Fuaran.Compute.Union source
-        | Fuaran.Compute.Intersect source
-        | Fuaran.Compute.Except source -> refsOfSource source
-        // A prediction reads its model from a second source — the training rows
-        // or a coefficient table (Core-Compute 0.43.0).
-        | Fuaran.Compute.Predict spec ->
-            match spec.Model with
-            | Fuaran.Compute.PredictModel.Training source
-            | Fuaran.Compute.PredictModel.Coefficients source -> refsOfSource source
-        | Fuaran.Compute.Filter _
-        | Fuaran.Compute.Project _
-        | Fuaran.Compute.Derive _
-        | Fuaran.Compute.GroupBy _
-        | Fuaran.Compute.Window _
-        | Fuaran.Compute.Pivot _
-        | Fuaran.Compute.Unpivot _
-        | Fuaran.Compute.Sort _
-        | Fuaran.Compute.Distinct
-        | Fuaran.Compute.Limit _
-        | Fuaran.Compute.Define _
-        | Fuaran.Compute.Fit _ -> []
+        Fuaran.Compute.Transform.sourcesOf transform |> List.collect refsOfSource
 
     /// The effect's named arguments, as `argument, value` pairs.
     ///

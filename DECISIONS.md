@@ -5992,35 +5992,43 @@ root first is what moved them.
 demanded document. The version moves to 0.17.0 (breaking in behaviour, additive in surface), with Phase
 2828's draft riding it, as `STABILITY.md` records.
 
-## D75 — The query-schema check ASKS the evaluator package's schema walk: what a step answers (`SchemaWalk.ofTransform`), what it reads (`SchemaWalk.readsOf`) and what it is called (`Transform.verbName`) are that package's facts, and no source here names a step of its pipeline; the walk's knowledge types are that package's; the sites that still copy a fact the package does not yet publish are named, marked and held by a source test until it does (2026-11-29)
+## D75 — The query-schema check, the argument policy and the halt reason ASK the evaluator package: what a step answers, reads of its input and of its other tables, and is called (`SchemaWalk.ofTransform`, `readsOf`, `peerReadsOf`, `namesMustMatch`, `Transform.verbName`), which tables it reads (`Transform.sourcesOf`) and what an evaluation error is called (`EvalError.kind`) are that package's facts; no source here names a case of its pipeline or its error, and a source test holds that; a finding names a step by its wire tag; the walk's knowledge types are that package's (2026-11-29)
 
-**2026-11-29. fuaran#2878, over fuaran-core#739.**
+**2026-11-29. fuaran#2878, over fuaran-core#739 and #743.**
 
 **Context.** `Fuaran.Program.Bounded/Schema.fs` carried its own copy of the evaluator package's pipeline
 schema reasoning, one case per step: `verbOf`, `readsOfTransform` and `ofTransform` each matched every step
 with no catch-all, and the output walk duplicated the package's public `SchemaWalk`. So every new step broke
-this repository's build: the raise to Core-Compute 0.47.0 failed (FS0025) on its two new steps. Teaching
-Program those steps would have been the wrong fix — Program would know about a clustering, and the next step
-would break it again.
+this repository's build: the raise to Core-Compute 0.47.0 failed (FS0025) on its two new steps. The copy was
+wider than that file: the argument policy's reading of the tables a step reads (`refsOfTransform`), the checks
+of a step's second table (a join's right-hand keys, a union's peer columns) and the halt reason's discriminator
+(`QueryFault.evalErrorKind`, one arm per evaluation error) were copies too, hidden at first because the server
+package never compiled behind the first one's errors. Teaching Program the new steps would have been the wrong
+fix — Program would know about a clustering, and the next step would break it again.
 
-**The ruling.** Program names no step of the evaluator's pipeline. Every step's output knowledge, required
-columns and name come from the package (fuaran-core#739 added the last two). What stays here is Program's
-own: the report (`QuerySchemaReport`), its findings, the reader harvest (`readersOfTree`), and the check that
-holds each step's reads against the knowledge before it and the readers against the knowledge at the end, in
-the walk's general terms (closed or at-least) and never a particular step's. Program's `ColumnKnowledge`,
-`SchemaKnowledge` and `Schema` module go; the package's types take their place. `DecouplingTests` reads the
-step names from the package's union and refuses any source under `src/` that names one.
+**The ruling.** Program names no case of the evaluator's pipeline or of its evaluation error. Every fact about a
+step or an error comes from the package: fuaran-core#739 published what a step reads and what it is called, and
+fuaran-core#743, filed for the three remaining copies, published what a step reads of its other tables, whose
+names a set operation's input must match, which tables a step reads, and an error's discriminator. What stays
+here is Program's own: the report (`QuerySchemaReport`), its findings, the reader harvest (`readersOfTree`), and
+the check that holds each step's reads against the knowledge before it and against each peer's, and the readers
+against the knowledge at the end, in the walk's general terms (closed or at-least) and never a particular
+step's. Program's `ColumnKnowledge`, `SchemaKnowledge` and `Schema` module go, the package's types taking their
+place. `DecouplingTests` reads the case names of both unions from the package and refuses any source under
+`src/` that names one; it holds no exception.
 
-**Pending on the package (named, not hidden).** Three sites still copy a fact the package does not publish,
-each marked `TODO(compute-gap …)` in its source: the argument policy's reading of the sources a step reads
-(`ServerArgumentPolicy.refsOfTransform`, an allow-list, so no wildcard), the check of a step's second table
-(a join's right-hand keys, a union's ordered peer columns, in `QuerySchema`), and an evaluation error's
-discriminator (`QueryFault.evalErrorKind`). The source test holds the first two as its only pending entries,
-exactly, so a resolved gap cannot leave its allowance behind. Each becomes a call when the package publishes
-the fact; the shapes asked for are recorded with the phase.
+**What follows from it, recorded rather than avoided.**
 
-**What moves for a consumer.** A finding names a step as the package spells it (`groupBy`, where Program
-printed `GroupBy`). A `Sort` key and a `Window`'s partition and order keys are required reads, as the
-evaluator now refuses them by name. An undeclared source's underivable reason, and every other open-walk
-reason, is the package's wording. The answered-schema check holds an answer to the package's sharper
-knowledge. `STABILITY.md` 0.18.0 lists each.
+1. **A step's name is its wire tag.** A finding spells a step as the package does (`groupBy`, where Program
+   printed `GroupBy`); the operator ruled for the package's spelling over a Program-side re-casing, which would
+   have been a second convention for one name.
+2. **The peer check is the package's, so it is no longer the union's alone.** Program may not single out a step,
+   so the ordered-names check runs for every step `namesMustMatch` names — `Intersect` and `Except` as well as
+   `Union`, which the evaluator refuses on the same terms — and the finding is generalised from
+   `UnionColumnMismatch` to `PeerColumnMismatch`, carrying the step's name. A prediction's model table is held
+   to `peerReadsOf` as a join's right is.
+3. **The walk is the evaluator's current one.** A `Sort` key and a `Window`'s partition and order keys are
+   required reads (the evaluator refuses them by name), and every open-walk reason is the package's wording.
+   Each change refuses before it runs a handler that halted when run, and no handler that ran.
+
+`STABILITY.md` 0.18.0 lists each change a consumer meets.

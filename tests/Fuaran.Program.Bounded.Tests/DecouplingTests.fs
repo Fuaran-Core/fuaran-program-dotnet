@@ -1,25 +1,30 @@
-/// No source under `src/` names a step of the evaluator package's pipeline
-/// (fuaran#2878, DECISIONS.md D75).
+/// No source under `src/` names a step of the evaluator package's pipeline, or
+/// a case of its evaluation error (fuaran#2878, DECISIONS.md D75).
 ///
-/// What a step answers, reads and is called are the evaluator package's facts.
-/// A source here that names a step keeps a copy of one of them, and the next
-/// step that package releases breaks this repository's build — which is how the
-/// raise to Core-Compute 0.47.0 failed. So the step names are read from the
-/// package's own union (by reflection, so a step it adds is covered the day it
-/// is released) and every `.fs` under `src/` is scanned for them, in the three
-/// spellings a step can be named in: `Transform.<step>`,
-/// `Fuaran.Compute.<step>`, and a bare match arm `| <step>`.
+/// What a step answers, reads, reads of its other tables and is called, and
+/// what an evaluation error is called, are the evaluator package's facts. A
+/// source here that names a step or an error case keeps a copy of one of them,
+/// and the next one that package releases breaks this repository's build —
+/// which is how the raise to Core-Compute 0.47.0 failed. So the names are read
+/// from the package's own unions (by reflection, so a case it adds is covered
+/// the day it is released) and every `.fs` under `src/` is scanned for them.
 ///
-/// PENDING: the sites named in `pending` below copy a fact the package does not
-/// yet publish. Each is marked `TODO(compute-gap …)` in its source, and the set
-/// is held EXACTLY: a new naming anywhere fails, and so does a pending entry
-/// that no longer names anything, so a resolved gap cannot leave its allowance
-/// behind.
+/// A STEP may not be named at all, in any of the three spellings a case can take
+/// (`Transform.<case>`, `Fuaran.Compute.<case>`, a bare match arm `| <case>`):
+/// that is the operator's ruling, and a pipeline here is the host's data, never
+/// built by this repository's sources. An ERROR case may not be MATCHED — a
+/// match arm, in any of the three spellings, is the per-case copy that breaks
+/// the build — but may be constructed: `QueryEvaluatorLaws.resolverOf` answers
+/// an unbound name with the resolver protocol's own refusal
+/// (`UnresolvedSource`), which is using the union, not copying it.
 ///
 /// The scan is proven able to fail: each spelling is probed over a synthetic
-/// line that names a step, and over one that only mentions the module.
+/// line that names a case, and over lines that only mention the module, a
+/// longer name, or a union of this repository's own declaring a case of the
+/// same name.
 module Fuaran.Program.Bounded.Tests.DecouplingTests
 
+open System
 open System.IO
 open System.Text.RegularExpressions
 open Expecto
@@ -39,23 +44,37 @@ let private repoRoot =
 
     up (DirectoryInfo __SOURCE_DIRECTORY__)
 
-/// Every step the evaluator package's pipeline admits, as that package declares it.
-let private steps: string list =
-    FSharpType.GetUnionCases(typeof<Transform>) |> Array.map _.Name |> List.ofArray
+let private casesOf (union: Type) : string list =
+    FSharpType.GetUnionCases union |> Array.map _.Name |> List.ofArray
 
-let private spellings (step: string) : Regex list =
-    [ Regex($@"\bTransform\s*\.\s*{step}\b")
-      Regex($@"\bFuaran\.Compute\.{step}\b")
-      Regex($@"^\s*\|\s*{step}\b(?!\s*\.)") ]
+/// Every case the evaluator package's two unions admit, as that package
+/// declares them, each with the union that declares it.
+let private cases: (string * string) list =
+    [ for t in [ typeof<Transform>; typeof<EvalError> ] do
+          for case in casesOf t -> t.Name, case ]
 
-/// The steps a line of source names.
+let private spellings (union: string) (case: string) : Regex list =
+    // A match arm in any spelling, and not this repository's own union
+    // declaring a case of the same name (`| UnknownColumn of …`).
+    let arm =
+        Regex($@"^\s*\|\s*(?:(?:Fuaran\.Compute\.)?{union}\s*\.\s*|Fuaran\.Compute\.)?{case}\b(?!\s*\.)(?!\s+of\b)")
+
+    if union = "Transform" then
+        [ Regex($@"\b{union}\s*\.\s*{case}\b")
+          Regex($@"\bFuaran\.Compute\.{case}\b")
+          arm ]
+    else
+        [ arm ]
+
+/// The cases a line of source names, as `<Union>.<case>`.
 let private namedIn (line: string) : string list =
-    steps
-    |> List.filter (fun step -> spellings step |> List.exists (fun re -> re.IsMatch line))
+    cases
+    |> List.filter (fun (union, case) -> spellings union case |> List.exists (fun re -> re.IsMatch line))
+    |> List.map (fun (union, case) -> union + "." + case)
 
-/// Every `(file, step)` a source under `src/` names, the file relative to the
-/// repository root with forward slashes.
-let private namings () : Set<string * string> =
+/// Every `file: <Union>.<case>` a source under `src/` names, the file relative
+/// to the repository root with forward slashes.
+let private namings () : string list =
     let src = Path.Combine(repoRoot, "src")
 
     Directory.EnumerateFiles(src, "*.fs", SearchOption.AllDirectories)
@@ -64,74 +83,79 @@ let private namings () : Set<string * string> =
         not (rel.Contains "/obj/" || rel.Contains "/bin/"))
     |> Seq.collect (fun path ->
         let rel = Path.GetRelativePath(repoRoot, path).Replace('\\', '/')
-        File.ReadLines path |> Seq.collect namedIn |> Seq.map (fun step -> rel, step))
-    |> Set.ofSeq
 
-/// The sites pending on the evaluator package, each the fact it waits for.
-let private pending: Set<string * string> =
-    let at file names =
-        names |> List.map (fun step -> file, step)
-
-    // The checks of a step's SECOND table (a join's right-hand keys, a union's
-    // peer columns): what a step reads of its peer is not yet published.
-    at "src/Fuaran.Program.Bounded/Schema.fs" [ "Join"; "Union" ]
-    // The argument policy's reading of the sources a step reads: not yet
-    // published for a bare pipeline. Enumerated, because a wildcard is unsound
-    // for an allow-list.
-    @ at
-        "src/Fuaran.Program.Server/ServerEffect.fs"
-        [ "Join"
-          "Union"
-          "Intersect"
-          "Except"
-          "Predict"
-          "Filter"
-          "Project"
-          "Derive"
-          "GroupBy"
-          "Window"
-          "Pivot"
-          "Unpivot"
-          "Sort"
-          "Distinct"
-          "Limit"
-          "Define"
-          "Fit" ]
-    |> Set.ofList
+        File.ReadLines path
+        |> Seq.collect namedIn
+        |> Seq.map (fun named -> rel + ": " + named))
+    |> Seq.distinct
+    |> List.ofSeq
 
 [<Tests>]
 let tests =
     testList
-        "no source under src/ names a step of the evaluator's pipeline"
-        [ test "the step names are read from the package, and include its newest steps" {
-              Expect.contains steps "Filter" "the oldest step"
-              Expect.contains steps "KMeans" "and one this repository never named"
+        "no source under src/ names a case of the evaluator package's pipeline or error"
+        [ test "the names are read from the package, and include its newest cases" {
+              let names = cases |> List.map snd
+              Expect.contains names "Filter" "the oldest step"
+              Expect.contains names "KMeans" "a step this repository never named"
+              Expect.contains names "UnknownColumn" "the oldest error"
+              Expect.contains names "BootstrapError" "an error this repository never named"
           }
 
-          test "each spelling is caught, and a mention of the module is not" {
-              Expect.equal (namedIn "        | Transform.Filter pred -> []") [ "Filter" ] "qualified by the union"
+          test "each spelling is caught" {
+              Expect.equal
+                  (namedIn "        | Transform.Filter pred -> []")
+                  [ "Transform.Filter" ]
+                  "qualified by the union"
 
               Expect.equal
                   (namedIn "        | Fuaran.Compute.Join(source, _, _) -> x")
-                  [ "Join" ]
+                  [ "Transform.Join" ]
                   "qualified by the namespace"
 
-              Expect.equal (namedIn "    | KMeans spec -> spec.GroupBy") [ "KMeans" ] "a bare match arm"
-              Expect.isEmpty (namedIn "        Transform.verbName step") "a function of the module names no step"
+              Expect.equal (namedIn "    | KMeans spec -> spec.GroupBy") [ "Transform.KMeans" ] "a bare match arm"
 
-              Expect.isEmpty
-                  (namedIn "    | Fuaran.Compute.PredictModel.Training source")
-                  "a longer name is not the step"
+              Expect.equal
+                  (namedIn "        | Fuaran.Compute.FitError _ -> \"FitError\"")
+                  [ "EvalError.FitError" ]
+                  "an error case"
+
+              Expect.equal
+                  (namedIn "    | UnknownColumn(name, _) -> name")
+                  [ "EvalError.UnknownColumn" ]
+                  "a bare error arm"
           }
 
-          test "the only steps a source names are the sites pending on the package" {
-              let found = namings ()
-              let unexpected = Set.difference found pending
-              let resolved = Set.difference pending found
+          test "a mention that names no case is not caught" {
+              Expect.isEmpty (namedIn "        Transform.verbName step") "a function of the module"
+              Expect.isEmpty (namedIn "        Fuaran.Compute.EvalError.kind error") "a function of the error's module"
+              Expect.isEmpty (namedIn "    | Fuaran.Compute.PredictModel.Training source") "a longer name"
 
               Expect.isEmpty
-                  unexpected
-                  "a source names a step: ask the evaluator package's walk instead (SchemaWalk.ofTransform, SchemaWalk.readsOf, Transform.verbName)"
+                  (namedIn "    | QuerySchemaFinding.UnknownColumn(q, _, _, _, _) -> q")
+                  "another union's case"
 
-              Expect.isEmpty resolved "a pending site no longer names its steps: drop its entry from `pending`"
+              Expect.isEmpty
+                  (namedIn "    | UnknownColumn of query: QueryOrigin * step: int")
+                  "this repository's own union declaring a case of that name"
+
+              Expect.isEmpty
+                  (namedIn "            | None -> Error(Fuaran.Compute.UnresolvedSource name)")
+                  "an error constructed, not matched"
+          }
+
+          test "a step is caught wherever it is named, not only in a match arm" {
+              Expect.equal
+                  (namedIn "    let step = Fuaran.Compute.Distinct")
+                  [ "Transform.Distinct" ]
+                  "a step constructed by its namespace"
+
+              Expect.equal (namedIn "    [ Transform.Sort by ]") [ "Transform.Sort" ] "a step constructed by its union"
+          }
+
+          test "no source under src/ names one" {
+              Expect.equal
+                  (namings ())
+                  []
+                  "a source names a case of the evaluator package's pipeline or error: ask the package instead (SchemaWalk.ofTransform, readsOf, peerReadsOf, namesMustMatch; Transform.verbName, sourcesOf; EvalError.kind)"
           } ]

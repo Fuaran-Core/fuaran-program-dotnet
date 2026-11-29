@@ -30,15 +30,15 @@ open Fuaran.Compute
 //  What a step ANSWERS, what it READS and what it is CALLED are the evaluator
 //  package's facts, and this file asks for them rather than keeping a copy:
 //  `SchemaWalk.ofTransform` (the knowledge after a step), `SchemaWalk.readsOf`
-//  (the columns a step requires of its input) and `Transform.verbName` (the
-//  name a finding gives the step). The check below therefore names no step: it
-//  walks the knowledge forward, holds each step's reads against the knowledge
-//  before it, and holds the readers against the knowledge at the end. A new
-//  step the evaluator admits is checked here the day it is released, with
-//  nothing to edit — and a source test (`DecouplingTests`) refuses the first
-//  line that would make this file learn about one. ONE block is still pending
-//  on the evaluator package (marked `TODO(compute-gap …)` in `stepFindings`):
-//  the checks of a step's second table, whose facts it does not yet publish.
+//  (the columns a step requires of its input), `SchemaWalk.peerReadsOf` and
+//  `SchemaWalk.namesMustMatch` (what it requires of the other tables it reads)
+//  and `Transform.verbName` (the name a finding gives the step). The check
+//  below therefore names no step: it walks the knowledge forward, holds each
+//  step's reads against the knowledge before it and against each peer's, and
+//  holds the readers against the knowledge at the end. A new step the evaluator
+//  admits is checked here the day it is released, with nothing to edit — and a
+//  source test (`DecouplingTests`) refuses the first line that would make this
+//  file learn about one.
 //
 //  What the walk cannot see — a value the data decides, a source the host
 //  declares no schema for — it says in the shape of its answer: `Closed` is the
@@ -96,10 +96,12 @@ type QuerySchemaFinding =
     /// `step` is the 0-based position in the declared pipeline, and `verb` is
     /// the step's name as the evaluator package spells it (`Transform.verbName`).
     | UnknownColumn of query: QueryOrigin * step: int * verb: string * column: string * available: string list
-    /// A `Union`'s two sides do not present the same columns in the same order,
-    /// which the evaluator refuses. Order matters: it compares the two name
-    /// lists, not the two name sets.
-    | UnionColumnMismatch of query: QueryOrigin * step: int * left: string list * right: string list
+    /// A step whose input must carry exactly its peer's column names, in order
+    /// (`SchemaWalk.namesMustMatch` — the set operations), meets a peer whose
+    /// names differ, which the evaluator refuses. Order matters: it compares the
+    /// two name lists, not the two name sets. `left` is the step's input, `right`
+    /// the peer.
+    | PeerColumnMismatch of query: QueryOrigin * step: int * verb: string * left: string list * right: string list
     /// A reader needs a column the query's output does not provide. The finding
     /// this family exists for.
     | ReaderColumnMissing of query: QueryOrigin * reader: string * column: string * available: string list
@@ -167,8 +169,8 @@ module QuerySchema =
         | QuerySchemaFinding.UnknownColumn(query, step, verb, column, available) ->
             $"query '%s{query.Slot}' (handler '%s{query.Handler}'): step %d{step} (%s{verb}) reads column '%s{column}', "
             + $"which its input does not carry — available: %s{list available}"
-        | QuerySchemaFinding.UnionColumnMismatch(query, step, left, right) ->
-            $"query '%s{query.Slot}' (handler '%s{query.Handler}'): step %d{step} (Union) joins schemas that do not match — "
+        | QuerySchemaFinding.PeerColumnMismatch(query, step, verb, left, right) ->
+            $"query '%s{query.Slot}' (handler '%s{query.Handler}'): step %d{step} (%s{verb}) combines schemas that do not match — "
             + $"left: %s{list left}; right: %s{list right}"
         | QuerySchemaFinding.ReaderColumnMissing(query, reader, column, available) ->
             $"node '%s{reader}' reads column '%s{column}' from query '%s{query.Slot}' (handler '%s{query.Handler}'), "
@@ -176,10 +178,11 @@ module QuerySchema =
 
     /// The findings ONE step contributes, given what is known of its input.
     ///
-    /// A column the step requires (`SchemaWalk.readsOf`) that the input cannot
-    /// be seen to carry is a finding only when the input is CLOSED. On an open
-    /// input the column may well be there, and a check that guessed would
-    /// refuse working handlers.
+    /// A column the step requires (`SchemaWalk.readsOf` of its input,
+    /// `SchemaWalk.peerReadsOf` of each other table it reads) that the table
+    /// cannot be seen to carry is a finding only when that table's knowledge is
+    /// CLOSED. On an open table the column may well be there, and a check that
+    /// guessed would refuse working handlers.
     let private stepFindings
         (sources: SourceSchemas)
         (origin: QueryOrigin)
@@ -187,73 +190,46 @@ module QuerySchema =
         (input: SchemaKnowledge)
         (step: Transform)
         : QuerySchemaFinding list =
-        let missing =
-            if SchemaWalk.isClosed input then
-                SchemaWalk.readsOf step
-                |> List.filter (fun column -> not (SchemaWalk.has column input))
+        let verb = Transform.verbName step
+
+        let missing (table: SchemaKnowledge) (required: string list) =
+            if SchemaWalk.isClosed table then
+                required
+                |> List.filter (fun column -> not (SchemaWalk.has column table))
                 |> List.map (fun column ->
-                    QuerySchemaFinding.UnknownColumn(
-                        origin,
-                        index,
-                        Transform.verbName step,
-                        column,
-                        SchemaWalk.names input
-                    ))
+                    QuerySchemaFinding.UnknownColumn(origin, index, verb, column, SchemaWalk.names table))
             else
                 []
 
-        // TODO(compute-gap: the step's peer table) — PENDING ON COMPUTE, and
-        // the only place this file still names a step. The two checks below
-        // hold a step's SECOND table: a join's right-hand keys against the
-        // right source, and a union's ordered column names against its peer's.
-        // What a step reads of its peer, and whether a set operation's peer
-        // agrees, are the evaluator package's facts, not yet published; when
-        // they are, this block becomes a call and `DecouplingTests` drops its
-        // pending entry for this file.
-        let againstRight =
-            match step with
-            | Transform.Join(source, on, _) ->
-                let right = SourceSchemas.knowledgeOf sources source
+        let ofPeers =
+            SchemaWalk.peerReadsOf step
+            |> List.collect (fun (peer, required) -> missing (SourceSchemas.knowledgeOf sources peer) required)
 
-                if SchemaWalk.isClosed right then
-                    on
-                    |> List.map snd
-                    |> List.distinct
-                    |> List.filter (fun column -> not (SchemaWalk.has column right))
-                    |> List.map (fun column ->
-                        QuerySchemaFinding.UnknownColumn(
-                            origin,
-                            index,
-                            Transform.verbName step,
-                            column,
-                            SchemaWalk.names right
-                        ))
-                else
-                    []
+        // Both sides closed, or there is nothing to compare: the evaluator
+        // compares the ORDERED name lists, so two schemas carrying the same
+        // names in a different order are a refusal.
+        let namesDiffer =
+            match SchemaWalk.namesMustMatch step with
+            | Some peer ->
+                let right = SourceSchemas.knowledgeOf sources peer
 
-            | Transform.Union source ->
-                let right = SourceSchemas.knowledgeOf sources source
-
-                // Both sides closed, or there is nothing to compare: the
-                // evaluator compares the ORDERED name lists, so two schemas
-                // carrying the same names in a different order are a refusal.
                 if
                     SchemaWalk.isClosed input
                     && SchemaWalk.isClosed right
                     && SchemaWalk.names input <> SchemaWalk.names right
                 then
-                    [ QuerySchemaFinding.UnionColumnMismatch(
+                    [ QuerySchemaFinding.PeerColumnMismatch(
                           origin,
                           index,
+                          verb,
                           SchemaWalk.names input,
                           SchemaWalk.names right
                       ) ]
                 else
                     []
+            | None -> []
 
-            | _ -> []
-
-        missing @ againstRight
+        missing input (SchemaWalk.readsOf step) @ ofPeers @ namesDiffer
 
     /// Check one query — a source, a pipeline, and the slot it lands in —
     /// against the readers of that slot.
