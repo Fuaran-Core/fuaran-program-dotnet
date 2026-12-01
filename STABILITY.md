@@ -50,6 +50,52 @@ first sweep.
 | `integer-only` | profile, **PROPOSED** | 1 | `toy` |
 <!-- /witness-coverage -->
 
+## 0.19.0 — DRAFT (untagged) — an indeterminate step can be reconciled by the host (Phase 2904)
+
+**Class: breaking.** `v0.18.0` is tagged, so the change opens 0.19.0; the slot is a DRAFT, and tagging `v0.19.0` is
+the release gesture, a separate recorded act. The surface guard over `Fuaran.Program.Server` reports one
+added-but-breaking member, the union case `JournalPhase.Reconciled`, beside sixteen additive ones. The behaviour
+moves too: a run that stops on an undecided step is no longer complete. `DECISIONS.md` D76 records the ruling.
+The program wire specification does not move, and the staging model does not: the reconciliation is recorded on
+the proof ladder as not claimed. A later change riding this draft appends a `### Rides the draft:` section below
+and names its phase in this heading.
+
+### What a consumer gains
+
+- **A third course for an undecided step.** `Journal.reconcile journal invocation step actor verdict` records
+  what the host learned from the system the effect commits in, and who decided it. With
+  `Reconciliation.Committed answer`, a resume serves `answer` as a completed step's and reaches no performer.
+  With `Reconciliation.NotCommitted`, a resume performs the step once at its ordinal. It answers `Ok ()`, or
+  `Error` with one of `Reconciliation.NotIndeterminate`, `.AlreadyReconciled`, `.RunComplete` or `.NoActor`,
+  and a refusal appends nothing.
+- **`Journal.indeterminate entries`**, the undecided ordinals of a run that has not completed, read from the
+  store alone, as `Journal.retryable` reads the retryable ones.
+- The record is its own arm, `JournalPhase.Reconciled(actor, verdict)`, stored as `ReconciledCommitted` /
+  `ReconciledNotCommitted` and described as `reconciled-committed` / `reconciled-not-committed`, so a reader of
+  the journal tells it apart from a completion and from an override.
+
+### What a consumer pays
+
+- **`JournalPhase` gains the case `Reconciled`.** An exhaustive match over it needs the arm; `JournalPhase.tag`
+  and `Journal.encode` / `decode` cover it here.
+- **A run that stops on an undecided step writes no invocation marker.** On 0.18.0 it wrote `"uncommitted"`, so
+  `Journal.isComplete` was true and `JournalStore.Close` retired it. Now the run stays resumable, as one that stops
+  on a retryable refusal does: `Journal.isComplete` is false and `Close` answers
+  `Error JournalStore.RunIncomplete` until the host reconciles the step (or re-invokes it under
+  `acceptingIndeterminateReplay`) and a resume completes the run. A host that read "uncommitted, `Retryable`
+  empty" as "this will never pass" reads `Indeterminate` too. A journal 0.18.0 sealed this way is not reopened:
+  reconciling it is refused `journal-reconcile-run-complete`.
+- **An older reader refuses the new arms** as an unknown journal phase, so a store holding a reconciliation is
+  resumed only by 0.19.0 or later.
+
+### What did not move
+
+The default refusal and its code, `acceptingIndeterminateReplay` and its override record, `JournaledStep`,
+`DurableOutcome`, `DurableServices`, the facet derivation (a reconcilable performer is not raised to
+`ExactlyOnceEffective`; `Facets.ofEffect` says why), every staging theorem and every `.fst`, the program wire, the
+corpus, and every journal that holds no reconciliation, which reads, renders and describes byte for byte as
+before.
+
 ## 0.18.0 — the query-schema check asks the evaluator package's schema walk (fuaran#2878)
 
 **Class: breaking.** `v0.17.0` is tagged, so the change opens 0.18.0. Public types leave `Fuaran.Program.Bounded`

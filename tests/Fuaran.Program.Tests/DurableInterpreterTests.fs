@@ -29,6 +29,11 @@
 ///     re-invoking while one inside a push is refused, under one declaration.
 ///   * **contracts composed by Program** (F-CONTRACTS): a list, checked in
 ///     order, the first that rejects naming the refusal.
+///   * **a reconciled step** (Phase 2904, D76): a run that died inside a
+///     performer stops refused and resumable; the host records whether the
+///     effect committed, and the resume serves the answer or performs the step
+///     once; a reconciliation of a step that is not undecided, or of one
+///     already reconciled, is refused and appends nothing.
 module Fuaran.Program.Tests.DurableInterpreterTests
 
 open Expecto
@@ -1413,6 +1418,330 @@ let private retry =
                   "a final refusal keeps its stored form"
           } ]
 
+// ─── an indeterminate step reconciled by the host (Phase 2904, D76) ──────────
+
+/// A land, then a push whose answer the handler binds — so a served answer is
+/// visible on the outcome's store.
+let private landThenPushInto: Handler<ToyAction, ToyOp> =
+    { Name = "land"
+      Stages =
+        [ Effect(ServerEffect.HostCall("land", JStr "main", None))
+          Effect(ServerEffect.HostCall("push", JStr "store", Some "pushed")) ] }
+
+/// The interruption the phase is about: the land performs and is recorded, the
+/// push is attempted and performed, and the process dies before the push's
+/// result is recorded. The journal holds the push attempted with no result.
+let private diedInsidePush (journal: EffectJournal) (lands: int ref) (pushes: int ref) =
+    let died =
+        crashing (fun () ->
+            runLand
+                (DurableServices.create |> DurableServices.withJournal journal)
+                lands
+                (fun _ ->
+                    pushes.Value <- pushes.Value + 1
+                    raise (ProcessDied "inside the push"))
+                OpPerformance.InMemory
+                landThenPushInto)
+
+    Expect.isTrue died "the fixture's process died inside the push"
+    Expect.equal (lands.Value, pushes.Value) (1, 1) "the land and the push both reached the world"
+
+/// A resume under the default policy, with a push that answers.
+let private resumeLand (journal: EffectJournal) (lands: int ref) (pushes: int ref) =
+    runLand
+        (DurableServices.create |> DurableServices.withJournal journal)
+        lands
+        (pushing pushes [])
+        OpPerformance.InMemory
+        landThenPushInto
+
+let private rendered (journal: EffectJournal) =
+    journal.Read "inv" |> List.map Journal.render
+
+let private reconciliation =
+    testList
+        "an indeterminate step can be reconciled by the host (Phase 2904, D76)"
+        [ test "the premise: a run that dies inside a performer resumes refused naming the step, and stays resumable" {
+              let store = JournalStore.inMemory ()
+              let lands = ref 0
+              let pushes = ref 0
+              diedInsidePush store.Journal lands pushes
+
+              let resumed = resumeLand store.Journal lands pushes
+
+              Expect.isFalse resumed.Outcome.Committed "the resume is refused"
+              Expect.equal resumed.Indeterminate [ 1 ] "naming the push's ordinal"
+              Expect.equal pushes.Value 1 "and the push is not performed again"
+
+              Expect.isTrue
+                  (resumed.Outcome.Diagnostics
+                   |> List.exists (function
+                       | ServerDiagnostic.PerformFailed(_, code) -> code = DurableCode.IndeterminateStep
+                       | _ -> false))
+                  "under durable-indeterminate-step"
+
+              Expect.isFalse (Journal.isComplete (store.Journal.Read "inv")) "no invocation marker is written"
+              Expect.equal (Journal.indeterminate (store.Journal.Read "inv")) [ 1 ] "the store alone names the step"
+
+              Expect.equal
+                  (store.Close "inv")
+                  (Error JournalStore.RunIncomplete)
+                  "so the store keeps the run for its reconciliation"
+
+              let again = resumeLand store.Journal lands pushes
+              Expect.equal again.Indeterminate [ 1 ] "a second resume, unreconciled, refuses the same step"
+              Expect.equal pushes.Value 1 "and performs nothing"
+          }
+
+          test "reconciled as COMMITTED, the resume serves the recorded answer and reaches no performer" {
+              let store = JournalStore.inMemory ()
+              let lands = ref 0
+              let pushes = ref 0
+              diedInsidePush store.Journal lands pushes
+              resumeLand store.Journal lands pushes |> ignore
+
+              Expect.equal
+                  (Journal.reconcile store.Journal "inv" 1 "operator:ana" (Reconciliation.Committed(JStr "pushed:abc")))
+                  (Ok())
+                  "the host records what the remote says"
+
+              let resumed = resumeLand store.Journal lands pushes
+
+              Expect.isTrue resumed.Outcome.Committed "the run commits"
+              Expect.equal (lands.Value, pushes.Value) (1, 1) "neither the land nor the push is performed again"
+              Expect.equal resumed.Replayed [ 0; 1 ] "both steps are served"
+              Expect.isEmpty resumed.Invoked "no performer is reached"
+              Expect.isEmpty resumed.Indeterminate "nothing is undecided"
+
+              Expect.equal
+                  (Map.tryFind "pushed" resumed.Outcome.Store.Bindings)
+                  (Some(JStr "pushed:abc"))
+                  "the push's answer is the reconciled one"
+
+              Expect.isTrue
+                  (Journal.isComplete (store.Journal.Read "inv"))
+                  "the marker is written once the run completes"
+
+              let replay = resumeLand store.Journal lands pushes
+              Expect.equal (lands.Value, pushes.Value) (1, 1) "a complete run's replay performs nothing"
+              Expect.equal replay.Replayed [ 0; 1 ] "and serves the reconciled answer again"
+              Expect.equal (store.Close "inv") (Ok()) "the completed run is retired"
+          }
+
+          test "reconciled as NOT COMMITTED, the resume performs the step once at its ordinal" {
+              let journal = freshJournal ()
+              let lands = ref 0
+              let pushes = ref 0
+              diedInsidePush journal lands pushes
+              resumeLand journal lands pushes |> ignore
+
+              Expect.equal
+                  (Journal.reconcile journal "inv" 1 "reconciler" Reconciliation.NotCommitted)
+                  (Ok())
+                  "the host records that the push never landed"
+
+              Expect.isEmpty (Journal.indeterminate (journal.Read "inv")) "nothing is undecided now"
+
+              let resumed = resumeLand journal lands pushes
+
+              Expect.isTrue resumed.Outcome.Committed "the run commits"
+              Expect.equal lands.Value 1 "the land is served, never performed again"
+              Expect.equal pushes.Value 2 "the push is performed once more, once"
+              Expect.equal resumed.Replayed [ 0 ] "the land is served"
+              Expect.equal resumed.Invoked [ 1 ] "the push is performed at its own ordinal"
+              Expect.isEmpty resumed.Overrides "and it is no override"
+
+              Expect.equal
+                  (Map.tryFind "pushed" resumed.Outcome.Store.Bindings)
+                  (Some(JStr "pushed"))
+                  "its answer is the performance's"
+
+              Expect.equal (Journal.attemptsOf (journal.Read "inv") 1) 2 "the journal keeps both attempts"
+          }
+
+          test "a step reconciled as not committed and attempted again since is undecided again, and may be reconciled" {
+              let journal = freshJournal ()
+              let lands = ref 0
+              let pushes = ref 0
+              diedInsidePush journal lands pushes
+
+              Journal.reconcile journal "inv" 1 "reconciler" Reconciliation.NotCommitted
+              |> Result.defaultWith failwith
+
+              let diedAgain =
+                  crashing (fun () ->
+                      runLand
+                          (DurableServices.create |> DurableServices.withJournal journal)
+                          lands
+                          (fun _ ->
+                              pushes.Value <- pushes.Value + 1
+                              raise (ProcessDied "inside the push, again"))
+                          OpPerformance.InMemory
+                          landThenPushInto)
+
+              Expect.isTrue diedAgain "the re-performance died inside the push too"
+              Expect.equal (Journal.indeterminate (journal.Read "inv")) [ 1 ] "the new attempt is undecided"
+
+              Expect.equal
+                  (Journal.reconcile journal "inv" 1 "reconciler" (Reconciliation.Committed(JStr "pushed:def")))
+                  (Ok())
+                  "and the new attempt is reconciled in its own right"
+
+              let resumed = resumeLand journal lands pushes
+              Expect.isTrue resumed.Outcome.Committed "the run commits on the second reconciliation"
+              Expect.equal pushes.Value 2 "with no third push"
+          }
+
+          test "the reconciliation is its own record, naming who decided, apart from a completion and an override" {
+              let reconciled = freshJournal ()
+              diedInsidePush reconciled (ref 0) (ref 0)
+
+              Journal.reconcile reconciled "inv" 1 "operator:ana" (Reconciliation.Committed(JStr "pushed:abc"))
+              |> Result.defaultWith failwith
+
+              let overridden = freshJournal ()
+              let pushes = ref 0
+              diedInsidePush overridden (ref 0) pushes
+
+              runLand
+                  (DurableServices.create
+                   |> DurableServices.withJournal overridden
+                   |> DurableServices.acceptingIndeterminateReplay)
+                  (ref 0)
+                  (pushing pushes [])
+                  OpPerformance.InMemory
+                  landThenPushInto
+              |> ignore
+
+              let completed = freshJournal ()
+              resumeLand completed (ref 0) (ref 0) |> ignore
+
+              let pushRecords (journal: EffectJournal) =
+                  Journal.describe (journal.Read "inv")
+                  |> List.filter (fun line -> line.StartsWith "1 ")
+
+              Expect.equal
+                  (pushRecords reconciled)
+                  [ "1 host:push attempted"; "1 host:push reconciled-committed" ]
+                  "a reconciliation reads as one"
+
+              Expect.equal
+                  (pushRecords overridden)
+                  [ "1 host:push attempted"; "1 host:push attempted"; "1 host:push completed" ]
+                  "an override is a second attempt and the performer's answer"
+
+              Expect.equal
+                  (pushRecords completed)
+                  [ "1 host:push attempted"; "1 host:push completed" ]
+                  "a completion is the performer's answer"
+
+              Expect.contains
+                  (reconciled.Read "inv" |> List.map _.Phase)
+                  (JournalPhase.Reconciled("operator:ana", Reconciliation.Committed(JStr "pushed:abc")))
+                  "the record names the actor and carries the answer"
+          }
+
+          test "a reconciliation is stored as its own document, both arms, and read back whole" {
+              let committed =
+                  entry 1 "host:push" None (JournalPhase.Reconciled("operator:ana", Reconciliation.Committed(JStr "x")))
+
+              let notCommitted =
+                  entry 1 "host:push" None (JournalPhase.Reconciled("operator:ana", Reconciliation.NotCommitted))
+
+              for record in [ committed; notCommitted ] do
+                  Expect.equal (Journal.decode (Journal.encode record)) (Ok record) "round-trips"
+
+              Expect.stringContains (Journal.render committed) "\"$type\":\"ReconciledCommitted\"" "committed arm"
+              Expect.stringContains (Journal.render notCommitted) "\"$type\":\"ReconciledNotCommitted\"" "other arm"
+
+              let blank =
+                  entry 1 "host:push" None (JournalPhase.Reconciled("", Reconciliation.NotCommitted))
+
+              Expect.isError (Journal.decode (Journal.encode blank)) "a stored reconciliation naming nobody is refused"
+          }
+
+          test "reconciling a step that is not indeterminate is refused, and the journal is unchanged" {
+              let journal = freshJournal ()
+              let lands = ref 0
+              let pushes = ref 0
+              diedInsidePush journal lands pushes
+              let before = rendered journal
+
+              let refused step actor code =
+                  Expect.equal
+                      (Journal.reconcile journal "inv" step actor (Reconciliation.Committed(JStr "x")))
+                      (Error code)
+                      (sprintf "step %d by '%s' is refused %s" step actor code)
+
+                  Expect.equal (rendered journal) before "and nothing is appended"
+
+              refused 0 "operator:ana" Reconciliation.NotIndeterminate
+              refused 2 "operator:ana" Reconciliation.NotIndeterminate
+              refused Journal.InvocationStep "operator:ana" Reconciliation.NotIndeterminate
+              refused 1 "" Reconciliation.NoActor
+              refused 1 "   " Reconciliation.NoActor
+
+              Expect.equal
+                  (Journal.reconcile journal "other" 1 "operator:ana" Reconciliation.NotCommitted)
+                  (Error Reconciliation.NotIndeterminate)
+                  "a run the journal does not hold has nothing to reconcile"
+
+              let complete = freshJournal ()
+              resumeLand complete (ref 0) (ref 0) |> ignore
+              let completeBefore = rendered complete
+
+              Expect.equal
+                  (Journal.reconcile complete "inv" 1 "operator:ana" Reconciliation.NotCommitted)
+                  (Error Reconciliation.RunComplete)
+                  "a completed run is refused"
+
+              Expect.equal (rendered complete) completeBefore "and left as it was"
+          }
+
+          test "a step reconciled twice is refused, and the journal is unchanged" {
+              for first in [ Reconciliation.Committed(JStr "pushed:abc"); Reconciliation.NotCommitted ] do
+                  let journal = freshJournal ()
+                  diedInsidePush journal (ref 0) (ref 0)
+
+                  Journal.reconcile journal "inv" 1 "operator:ana" first
+                  |> Result.defaultWith failwith
+
+                  let before = rendered journal
+
+                  for second in [ Reconciliation.Committed(JStr "other"); Reconciliation.NotCommitted ] do
+                      Expect.equal
+                          (Journal.reconcile journal "inv" 1 "operator:bo" second)
+                          (Error Reconciliation.AlreadyReconciled)
+                          (sprintf "%A after %A is refused" second first)
+
+                  Expect.equal (rendered journal) before "and nothing is appended"
+          }
+
+          test "a reconciled step reads to the model as the decided step the staging theorems cover" {
+              let journal = freshJournal ()
+              diedInsidePush journal (ref 0) (ref 0)
+              let undecided = journal.Read "inv"
+
+              let committed =
+                  undecided
+                  @ [ entry 1 "host:push" None (JournalPhase.Reconciled("a", Reconciliation.Committed(JStr "x"))) ]
+
+              let notCommitted =
+                  undecided
+                  @ [ entry 1 "host:push" None (JournalPhase.Reconciled("a", Reconciliation.NotCommitted)) ]
+
+              let attemptedAgain =
+                  notCommitted @ [ entry 1 "host:push" None JournalPhase.Attempted ]
+
+              let modelStep entries =
+                  (ToyStagingOracleTests.keyedJournal entries).j_step (bigint 1)
+
+              Expect.equal (modelStep undecided) Staging.JIndeterminate "undecided: indeterminate_refused_by_default"
+              Expect.equal (modelStep committed) (Staging.JValue(JStr "x")) "committed: replay_serves_completed"
+              Expect.equal (modelStep notCommitted) Staging.JUnrun "not committed: replay_unrun_is_perform"
+              Expect.equal (modelStep attemptedAgain) Staging.JIndeterminate "attempted again: undecided again"
+          } ]
+
 // ─── a served answer checked against the present world (Phase 2793, D70) ─────
 
 /// The world the worked case runs in: the target branch's head, the tree the
@@ -1956,4 +2285,12 @@ let private oracle =
 let tests =
     testList
         "Phase 2165 - the durable tier at the toy witness: the entry read, the prefix, per-kind facets and composed contracts"
-        [ entryRead; planAct; prefix; facet; contracts; retry; standingTests; oracle ]
+        [ entryRead
+          planAct
+          prefix
+          facet
+          contracts
+          retry
+          reconciliation
+          standingTests
+          oracle ]

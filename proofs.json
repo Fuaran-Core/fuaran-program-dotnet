@@ -1772,6 +1772,36 @@
       }
     },
     {
+      "id": "durable-reconciled-step-read-as-decided",
+      "level": "tested",
+      "phase": "Phase 2904",
+      "claim": "A step the host RECONCILED (Journal.reconcile, DECISIONS.md D76) reads as decided: reconciled as committed it reads as the step's value and a resume serves it, reaching no performer; reconciled as not committed it reads as unrun and a resume performs it once at its ordinal; attempted again after that, it is undecided again. The extracted model's journal adaptor reads the same three journals as JValue, JUnrun and JIndeterminate, so replay_serves_completed, replay_unrun_is_perform and indeterminate_refused_by_default govern the resume over them. A reconciliation of a step that is not undecided, of one already reconciled, of a completed run or naming nobody is refused and appends nothing.",
+      "evidence": {
+        "family": "Phase 2165 - the durable tier at the toy witness: the entry read, the prefix, per-kind facets and composed contracts / an indeterminate step can be reconciled by the host (Phase 2904, D76)",
+        "host": "tests/Fuaran.Program.Tests/DurableInterpreterTests.fs",
+        "cases": [
+          "the premise: a run that dies inside a performer resumes refused naming the step, and stays resumable",
+          "reconciled as COMMITTED, the resume serves the recorded answer and reaches no performer",
+          "reconciled as NOT COMMITTED, the resume performs the step once at its ordinal",
+          "a step reconciled as not committed and attempted again since is undecided again, and may be reconciled",
+          "the reconciliation is its own record, naming who decided, apart from a completion and an override",
+          "reconciling a step that is not indeterminate is refused, and the journal is unchanged",
+          "a step reconciled twice is refused, and the journal is unchanged",
+          "a reconciled step reads to the model as the decided step the staging theorems cover"
+        ]
+      }
+    },
+    {
+      "id": "durable-reconciliation-not-modelled",
+      "level": "policy",
+      "phase": "Phase 2904",
+      "claim": "The reconcile act and Journal.stepOf's reading of its record are NOT modelled: no theorem states what a reconciliation records or that a reconciled step is read as decided.",
+      "evidence": {
+        "document": "proofs/README.md"
+      },
+      "reason": "the staging model takes the journal as a decided reading per ordinal (j_step) and leaves its writes to the host's port, as it always has; a reconciliation is a write, and what it decides is the host's word about a system this host does not own. indeterminate_reinvoked_only_by_name is unchanged and still pins the only two routes by which a step the journal READS as undecided is re-invoked; a reconciled step is not read as undecided."
+    },
+    {
       "id": "durable-divergence-refused",
       "level": "proved",
       "phase": "Phase 1980",

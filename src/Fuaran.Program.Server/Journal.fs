@@ -40,7 +40,9 @@ open Fuaran.Program.Bounded
 //
 //  The third state is not a defect in this design; it is where "exactly once"
 //  genuinely ends, and `Facets.fs` beside this file is the vocabulary for saying
-//  so out loud rather than rounding it up.
+//  so out loud rather than rounding it up. What CAN decide it is the system the
+//  effect committed in, and a host that has asked it records the answer
+//  (`Journal.reconcile`, Phase 2904): a record of its own, naming who decided.
 //
 //  ── What a journal entry may carry ──────────────────────────────────────────
 //  The same rule the rest of this placement keeps: the CAPABILITY, never the
@@ -50,6 +52,20 @@ open Fuaran.Program.Bounded
 //  `PerformFailed` already surfaces verbatim. A journal never records a
 //  handler's arguments, a pipeline, or an endpoint.
 // ============================================================================
+
+/// What a host decided about a step the journal holds as attempted with no
+/// result (Phase 2904, D76), having learned it from the system the effect
+/// commits in. How it learned is the host's: Program records the decision and
+/// who made it, never the evidence.
+[<RequireQualifiedAccess>]
+type Reconciliation =
+    /// The effect committed, and `answer` is what its performer would have
+    /// answered. A resume serves it as it serves a completed step's answer
+    /// and reaches no performer.
+    | Committed of answer: Fuaran.Core.JVal
+    /// The effect did not commit. A resume performs the step once at its
+    /// ordinal, as it performs a step never run.
+    | NotCommitted
 
 /// How far one journaled step got.
 ///
@@ -90,6 +106,15 @@ type JournalPhase =
     /// or a later one (`Journal.current`): the answer is performed again,
     /// and the plan re-made from there.
     | Checked of condition: string * stands: bool
+    /// The host RECONCILED the step (Phase 2904, D76): it was attempted with no
+    /// result, and `actor` — the host's own name for whoever answers for the
+    /// decision — recorded the `verdict`. Written by `Journal.reconcile`, never
+    /// by the interpreter, and only over an indeterminate step. A result for
+    /// the attempt it reconciles: committed reads as the step's answer, not
+    /// committed as a step never run. Distinguishable afterwards from a
+    /// completion, which the performer answered, and from an override, which
+    /// re-invoked without knowing.
+    | Reconciled of actor: string * verdict: Reconciliation
 
 /// A refusal as the host classes it (Phase 2792, D69): the step as the journal
 /// files it — its derived capability and its subject, where the arm has one —
@@ -158,6 +183,33 @@ module JournalPhase =
         | JournalPhase.RefusedRetryable _ -> "refused-retryable"
         | JournalPhase.Checked(_, true) -> "checked-stands"
         | JournalPhase.Checked(_, false) -> "checked-fell"
+        | JournalPhase.Reconciled(_, Reconciliation.Committed _) -> "reconciled-committed"
+        | JournalPhase.Reconciled(_, Reconciliation.NotCommitted) -> "reconciled-not-committed"
+
+/// The refusals of a reconciliation (Phase 2904, D76). Each leaves the journal
+/// unchanged.
+[<RequireQualifiedAccess>]
+module Reconciliation =
+
+    /// The step does not read as indeterminate: never attempted, or decided
+    /// by a result the performer answered.
+    [<Literal>]
+    let NotIndeterminate = "journal-reconcile-not-indeterminate"
+
+    /// The step's attempt has already been reconciled. A step reconciled as not
+    /// committed and attempted again since is indeterminate again, and the new
+    /// attempt may be reconciled.
+    [<Literal>]
+    let AlreadyReconciled = "journal-reconcile-already-reconciled"
+
+    /// The run holds its invocation marker: it completed, and a complete run's
+    /// replay reaches no performer.
+    [<Literal>]
+    let RunComplete = "journal-reconcile-run-complete"
+
+    /// The reconciliation names nobody as having decided it.
+    [<Literal>]
+    let NoActor = "journal-reconcile-no-actor"
 
 /// What the journal knows about one step, after the records for it are read
 /// together. This is the three-state reading the header describes, as a value —
@@ -300,24 +352,33 @@ module Journal =
     /// D70) — and a journal is shared storage, so "read the newest" is the only
     /// rule that is total against a host that also writes. A check record is
     /// not a result; a step whose only records are checks reads as unrun.
+    ///
+    /// A RECONCILIATION (Phase 2904, D76) is a result for the attempt it
+    /// reconciled: committed reads as the step's value; not committed reads as
+    /// a step never run — unless the step was attempted again after it, when
+    /// that new attempt is indeterminate in its own right.
     let stepOf (entries: JournalEntry list) (step: int) : JournaledStep =
-        let forStep = current entries |> List.filter (fun e -> e.Step = step)
+        // Newest first; `attempt` is the capability of the oldest attempt
+        // seen since the newest result, so an undecided step names it.
+        let rec read (attempt: string option) (newestFirst: JournalEntry list) =
+            let undecided () =
+                match attempt with
+                | Some capability -> JournaledStep.Indeterminate capability
+                | None -> JournaledStep.Unrun
 
-        let result =
-            forStep
-            |> List.rev
-            |> List.tryPick (fun e ->
+            match newestFirst with
+            | [] -> undecided ()
+            | e :: older ->
                 match e.Phase with
-                | JournalPhase.Completed value -> Some(JournaledStep.Value value)
-                | JournalPhase.Refused(reason, partial) -> Some(JournaledStep.Refusal(reason, partial))
-                | JournalPhase.RefusedRetryable(reason, partial) -> Some(JournaledStep.Retryable(reason, partial))
-                | JournalPhase.Attempted
-                | JournalPhase.Checked _ -> None)
+                | JournalPhase.Completed value -> JournaledStep.Value value
+                | JournalPhase.Refused(reason, partial) -> JournaledStep.Refusal(reason, partial)
+                | JournalPhase.RefusedRetryable(reason, partial) -> JournaledStep.Retryable(reason, partial)
+                | JournalPhase.Reconciled(_, Reconciliation.Committed answer) -> JournaledStep.Value answer
+                | JournalPhase.Reconciled(_, Reconciliation.NotCommitted) -> undecided ()
+                | JournalPhase.Attempted -> read (Some e.Capability) older
+                | JournalPhase.Checked _ -> read attempt older
 
-        match result, forStep |> List.filter (fun e -> e.Phase = JournalPhase.Attempted) with
-        | Some decided, _ -> decided
-        | None, [] -> JournaledStep.Unrun
-        | None, attempted -> JournaledStep.Indeterminate (List.head attempted).Capability
+        current entries |> List.filter (fun e -> e.Step = step) |> List.rev |> read None
 
     /// The capability recorded against `step`, if the journal's `current`
     /// records have seen it. Read by the replay-divergence check, which compares
@@ -354,12 +415,9 @@ module Journal =
         |> List.filter (fun e -> e.Step = step && e.Phase = JournalPhase.Attempted)
         |> List.length
 
-    /// The ordinals a resume of this run would perform again (Phase 2792,
-    /// D69): those whose latest record is a RETRYABLE refusal, in ordinal
-    /// order — empty for a run that has completed, whose replay serves every
-    /// refusal. Non-empty is "resume later"; a host that sees only the store
-    /// tells it from "this will never pass" here.
-    let retryable (entries: JournalEntry list) : int list =
+    /// The ordinals, in ordinal order, whose reading answers `holds` — none for
+    /// a run that has completed, which no resume goes on with.
+    let private resumableWhere (holds: JournaledStep -> bool) (entries: JournalEntry list) : int list =
         if isComplete entries then
             []
         else
@@ -367,10 +425,87 @@ module Journal =
             |> List.map _.Step
             |> List.distinct
             |> List.sort
-            |> List.filter (fun step ->
+            |> List.filter (fun step -> holds (stepOf entries step))
+
+    /// The ordinals a resume of this run would perform again (Phase 2792,
+    /// D69): those whose latest record is a RETRYABLE refusal, in ordinal
+    /// order — empty for a run that has completed, whose replay serves every
+    /// refusal. Non-empty is "resume later"; a host that sees only the store
+    /// tells it from "this will never pass" here.
+    let retryable (entries: JournalEntry list) : int list =
+        resumableWhere
+            (function
+            | JournaledStep.Retryable _ -> true
+            | _ -> false)
+            entries
+
+    /// The ordinals a resume of this run meets UNDECIDED (Phase 2904, D76):
+    /// attempted with no result, in ordinal order — empty for a run that has
+    /// completed. What a host reconciles (`reconcile`) before a resume, where
+    /// the default policy would refuse the step; a host that sees only the
+    /// store finds them here.
+    let indeterminate (entries: JournalEntry list) : int list =
+        resumableWhere
+            (function
+            | JournaledStep.Indeterminate _ -> true
+            | _ -> false)
+            entries
+
+    /// **Reconcile an INDETERMINATE step** (Phase 2904, D76): record, at the
+    /// step's ordinal, what the host has learned about the attempt the journal
+    /// cannot decide, and who decided it. An act on the journal, taken between
+    /// runs — the stopped run's `DurableOutcome.Indeterminate`, or
+    /// `indeterminate` over its record, names the step — and read by the next
+    /// resume as any record is: committed is served and reaches no performer;
+    /// not committed is performed once at its ordinal.
+    ///
+    /// Refused, appending nothing, where the actor is blank
+    /// (`Reconciliation.NoActor`), the run has completed
+    /// (`Reconciliation.RunComplete`), the step's attempt was reconciled
+    /// already (`Reconciliation.AlreadyReconciled`), or the step does not read
+    /// as indeterminate (`Reconciliation.NotIndeterminate`). The record carries
+    /// the capability and subject the step was attempted under, so the
+    /// replay's divergence check reads it as it reads the attempt. It reads
+    /// and then appends: under the file store the read takes the process's
+    /// hold on the run (D72), and a host that resumes the run from the same
+    /// process while reconciling it carries the one-writer obligation itself.
+    let reconcile
+        (journal: EffectJournal)
+        (invocation: string)
+        (step: int)
+        (actor: string)
+        (verdict: Reconciliation)
+        : Result<unit, string> =
+        if System.String.IsNullOrWhiteSpace actor then
+            Error Reconciliation.NoActor
+        else
+            let entries = journal.Read invocation
+
+            let forStep () =
+                current entries
+                |> List.filter (fun e ->
+                    e.Step = step
+                    && (match e.Phase with
+                        | JournalPhase.Checked _ -> false
+                        | _ -> true))
+
+            if isComplete entries then
+                Error Reconciliation.RunComplete
+            else
                 match stepOf entries step with
-                | JournaledStep.Retryable _ -> true
-                | _ -> false)
+                | JournaledStep.Indeterminate _ ->
+                    let attempt =
+                        forStep () |> List.findBack (fun e -> e.Phase = JournalPhase.Attempted)
+
+                    journal.Append
+                        { attempt with
+                            Phase = JournalPhase.Reconciled(actor, verdict) }
+
+                    Ok()
+                | _ ->
+                    match forStep () |> List.tryLast with
+                    | Some { Phase = JournalPhase.Reconciled _ } -> Error Reconciliation.AlreadyReconciled
+                    | _ -> Error Reconciliation.NotIndeterminate
 
     /// A log-safe rendering of one invocation's journal — ordinals, capabilities,
     /// an op stage's subject (a content address, so it is log-safe by
@@ -416,6 +551,10 @@ module Journal =
             | JournalPhase.RefusedRetryable(reason, partial) -> "RefusedRetryable", refusal reason partial
             | JournalPhase.Checked(condition, stands) ->
                 "Checked", [ "condition", Fuaran.Core.JStr condition; "stands", Fuaran.Core.JBool stands ]
+            | JournalPhase.Reconciled(actor, Reconciliation.Committed answer) ->
+                "ReconciledCommitted", [ "actor", Fuaran.Core.JStr actor; "value", answer ]
+            | JournalPhase.Reconciled(actor, Reconciliation.NotCommitted) ->
+                "ReconciledNotCommitted", [ "actor", Fuaran.Core.JStr actor ]
 
         Fuaran.Core.Canonical.typed
             arm
@@ -475,6 +614,18 @@ module Journal =
                 |> Result.bind (fun condition ->
                     ProgramWire.requireBool "stands" v
                     |> Result.map (fun stands -> JournalPhase.Checked(condition, stands))))
+        // A reconciliation (Phase 2904, D76): who decided, both arms; the
+        // answer, for a committed one, rides whole as a completion's does.
+        | Some "ReconciledCommitted" ->
+            entry [ "actor"; "value" ] (fun v ->
+                JournalWire.requireNonEmpty "actor" v
+                |> Result.bind (fun actor ->
+                    ProgramWire.requireMember "value" v
+                    |> Result.map (fun answer -> JournalPhase.Reconciled(actor, Reconciliation.Committed answer))))
+        | Some "ReconciledNotCommitted" ->
+            entry [ "actor" ] (fun v ->
+                JournalWire.requireNonEmpty "actor" v
+                |> Result.map (fun actor -> JournalPhase.Reconciled(actor, Reconciliation.NotCommitted)))
         | Some other -> ProgramWire.refuse RefusalClass.UnknownEffectArm ("'" + other + "' is not a journal phase")
 
 // ============================================================================

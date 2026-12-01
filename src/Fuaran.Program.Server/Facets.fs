@@ -186,7 +186,8 @@ type ReplayDiscipline =
         /// Whether an INDETERMINATE step — attempted, no recorded result — is
         /// re-invoked rather than refused. This is the single knob that decides
         /// whether the placement may lose an effect or may duplicate one, and it
-        /// cannot avoid both.
+        /// cannot avoid both. A host's reconciliation of a refused step (Phase
+        /// 2904) is an act on one run, not a setting, and is not read here.
         ReinvokeIndeterminate: bool
     }
 
@@ -690,6 +691,18 @@ module Facets =
     /// voided answer, because a later effect PINS it and it is then served
     /// unasked. The derivation reads no plan-phase act (D63) and no condition,
     /// so what it claims of a handler's arms is unchanged.
+    ///
+    /// **Nor does a reconciliation** (Phase 2904, D76). A host that has learned
+    /// from the system the effect commits in whether an undecided step
+    /// committed records it (`Journal.reconcile`), and the resume serves the
+    /// committed answer or performs the uncommitted step once — so that run
+    /// observes the step's effect once. That rests on the HOST's word about one
+    /// step of one run, which nothing here can check, and not on the placement:
+    /// under the refusing policy a run that stops on an undecided step stays
+    /// stopped until a host acts, which is the loss `AtMostOnce` names. So a
+    /// performer not declared idempotent does not reach `ExactlyOnceEffective`
+    /// by being reconcilable; the derivation reads no reconciliation, and what
+    /// it claims of a handler's arms is unchanged.
     ///
     /// **Every claim here assumes ONE WRITER per run** (Phase 2797, D72). A
     /// resume serves what the journal holds as the run's own record, so a

@@ -1162,7 +1162,11 @@ verdict, in one statement rather than one list at a time); is usable by a caller
 members off `DurableOutcome`; and is visible — here, in the ladder and in `proofs.json`.
 `indeterminate_reinvoked_only_by_name` is the one stated stronger than the shard asked: the shard
 asks that an indeterminate step be refused by default; the theorem also pins the ONLY two ways it is
-not, so a third route in would be a proof failure rather than a quiet widening.
+not, so a third route in would be a proof failure rather than a quiet widening. The host's
+reconciliation (Phase 2904, D76) is not a third route: it does not re-invoke an undecided step, it
+records a decision about it, and the journal then reads the step as decided — committed as its value,
+not committed as unrun — so `replay_serves_completed` and `replay_unrun_is_perform` govern the resume.
+Neither theorem's statement moves, and the reconciliation itself sits under *Not claimed* below.
 
 **Model parameters, and what the theorems assume of them.** The journal snapshot `j_step` /
 `j_recorded` is an arbitrary pair of arrows — the theorems assume only the shape their hypotheses
@@ -1337,6 +1341,13 @@ ordinal, an op stage recorded at the ordinal — with the snapshot built from pr
 the same three readers. A GO RED case feeds the model another subject and requires the comparison to
 lose.
 
+**A reconciled step is read through the same adaptor** (Phase 2904; `DurableInterpreterTests`, "an
+indeterminate step can be reconciled by the host"): the journal a crash inside a host call leaves, and
+that journal reconciled as committed, as not committed, and as not committed then attempted again, read
+through the production-to-model journal adaptor, give `JIndeterminate`, `JValue`, `JUnrun` and
+`JIndeterminate`. That ties the reading to the model's input; the reconciliation is not modelled (see
+*Not claimed*).
+
 #### Assumed, and stated
 
 - **The performer is a function of the call.** The model's `r_perf` is pure, so a stateful
@@ -1388,6 +1399,14 @@ lose.
   decided may have happened and may not. What is proved (15, 16) is what the replay DOES with such a
   step — refuses it by default, re-invokes it only by name — never whether the effect happened: the
   effect commits in a system this host does not own, and no proof here narrows that window.
+- **The host's reconciliation of that window** (Phase 2904, D76). `Journal.reconcile` records what the
+  host learned from that system and who decided it, and `Journal.stepOf` reads the record as decided:
+  committed as the step's value, not committed as unrun. Both are journal WRITES and READINGS, outside
+  the model on the terms of the first bullet; what the decision rests on is the host's word. What is
+  tested, not proved: `DurableInterpreterTests` ("an indeterminate step can be reconciled by the host")
+  pins the resume over each reading, the refusals, and that the extracted model's journal adaptor reads
+  the three reconciled journals as `JValue`, `JUnrun` and `JIndeterminate` — the readings 13, 12 and 15
+  are stated over. No `.fst` changed for it.
 - **The performer's own effect.** What a host function does when invoked is the host's. The
   theorem bounds what the handler reports and when it stops asking; it cannot bound what an
   invocation did.

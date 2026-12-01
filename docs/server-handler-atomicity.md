@@ -289,6 +289,30 @@ seam; it is the seam both other placements already have, used deliberately.
 > refuses the run (`JournalStore.HoldUnavailable`) rather than writing on a hold that is not there. The
 > in-memory store holds by construction: no other process can reach it. A journal a host supplies itself
 > carries the obligation itself.
+>
+> **An undecided step can be RECONCILED by the host, since [D76](../DECISIONS.md) (Phase 2904).** A step
+> the journal holds as attempted with no result had two courses on a resume: the default refuses it
+> (`durable-indeterminate-step`), and `acceptingIndeterminateReplay` performs it again, recording an
+> override — the first may lose the effect, the second may duplicate it. A host that has since asked the
+> system the effect commits in has a third: it records the answer (`Journal.reconcile`, an act on the
+> run's journal, taken between runs) and names who decided. Reconciled as COMMITTED, with the answer the
+> performer would have given, a resume serves it as it serves a completed step and reaches no performer;
+> reconciled as NOT COMMITTED, a resume performs the step once at its ordinal, as it performs a step
+> never run. The record is its own arm (`JournalPhase.Reconciled`, stored as `ReconciledCommitted` /
+> `ReconciledNotCommitted`), so the journal tells it apart afterwards from a completion, which the
+> performer answered, and from an override, which is a second attempt with the performer's answer. For
+> the resume to follow it, a run that stops on an undecided step now writes no invocation marker, as one
+> that stops on a retryable refusal does: its store keeps it, its outcome names the step
+> (`DurableOutcome.Indeterminate`), and `Journal.indeterminate` reads the same from the store. The
+> reconciliation is refused, appending nothing, for a step that is not undecided, for one whose attempt
+> was reconciled already, for a completed run and for a blank actor. **Against the three courses beside
+> it:** a REFUSAL is the default and stays it; an OVERRIDE re-invokes without knowing and may duplicate;
+> a RETRY (D69) performs again a step whose refusal the host classed as passing, and is never a step the
+> performer did not answer. A reconciliation is the only one that rests on knowledge of what happened,
+> and that knowledge is the host's word, which Program records and does not check. **What it does to
+> exactly-once:** a reconciled step is observed once in that run on the host's word; the facet
+> derivation reads no reconciliation, so a performer not declared idempotent is not raised to
+> `ExactlyOnceEffective` by being reconcilable (`Facets.ofEffect`).
 
 **What remains open.**
 

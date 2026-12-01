@@ -6035,3 +6035,89 @@ place. `DecouplingTests` reads the case names of both unions from the package an
    Each change refuses before it runs a handler that halted when run, and no handler that ran.
 
 `STABILITY.md` 0.18.0 lists each change a consumer meets.
+
+## D76 — An INDETERMINATE step can be RECONCILED by the host: an act on the run's journal (`Journal.reconcile`), taken between runs, records at the step's ordinal who decided and whether the effect committed (`JournalPhase.Reconciled`, with the answer for a committed one); a resume serves a committed answer and reaches no performer, and performs a step not committed once at its ordinal; the evidence stays the host's and the answer is carried as its word, unchecked; a reconciliation of a step that is not undecided, of one already reconciled, of a completed run, or naming nobody, is refused and appends nothing; a run that stops on an undecided step writes no invocation marker, so it stays resumable; the facets read no reconciliation; the staging model does not move (2026-12-01)
+
+**2026-12-01. Phase 2904.**
+
+**Context.** A step the journal holds as `Attempted` with no result is INDETERMINATE (D12): the effect may have
+committed and may not, and the journal and the effect are not one transaction. A resume that met one had three
+courses, keyed by the performer's declaration and one setting (`Durable.fs`, the `JournaledStep.Indeterminate`
+arm): a performer declared `Idempotent` is re-invoked freely; under `acceptingIndeterminateReplay` any other is
+re-invoked and an override recorded; otherwise the step is refused, `durable-indeterminate-step`. The last two
+are the two hazards D12 names: refusing may lose, re-invoking may duplicate. A host that has since learned what
+happened, from the system the effect commits in, had no way to say so. The append port would take a
+hand-written `Completed` record, which a resume serves, but that record is indistinguishable from a performer's
+answer and names nobody; it is the forgery this decision replaces. And a run that stopped on the refusal wrote
+the invocation marker ("uncommitted"), so it was COMPLETE: the store could retire it, and nothing could resume it.
+
+**The ruling.**
+
+1. **The record.** `JournalPhase.Reconciled of actor * Reconciliation`, where `Reconciliation` is
+   `Committed of answer` or `NotCommitted`. `actor` is the host's own name for whoever answers for the
+   decision: a person, a reconciler process, a runbook. It is required and never blank. The record carries the
+   capability and subject the step was attempted under, so the divergence check reads it as it reads the
+   attempt. It is stored as its own arms, `ReconciledCommitted` (`actor`, `value`) and `ReconciledNotCommitted`
+   (`actor`), and `describe` tags it `reconciled-committed` / `reconciled-not-committed`. So the journal tells
+   it apart from a completion (the performer answered: `completed`) and from an override (a second
+   `attempted`, then the performer's answer), which re-invoked without knowing.
+2. **The reading.** `Journal.stepOf` reads a reconciliation as a result for the attempt it reconciled, under the
+   rule that the newest result wins: committed reads as the step's value (`JournaledStep.Value`), not committed
+   as a step never run (`JournaledStep.Unrun`). A step attempted again after a not-committed reconciliation is
+   indeterminate again, in its own right, and that attempt may be reconciled. `JournaledStep` gains no case.
+   The interpreter needs nothing new: it already serves a value, and performs an unrun step through the
+   divergence check, the operator controls and the attempt record an unrun step meets. A committed answer to a
+   plan-phase step with a standing condition (D70) is checked as any served answer is.
+3. **The evidence: the host's, and not carried.** Program does not learn how the host came to know, and records
+   no evidence. A committed reconciliation carries the ANSWER, the value the resume serves, as the host's word.
+   It is not checked by a contract declared at registration, as an op performer's receipt is (D24): the receipt
+   contract is over the planned state, the op and the receipt, the planned state exists only inside a run, and
+   the reconciliation is taken between runs, where there is none. Nor is a served answer ever re-checked,
+   whoever recorded it. What stands in for the check is accountability: the actor is named, the record is its
+   own arm, and an answer a resume cannot use fails there as a recorded one does (an op stage's answer that is
+   not an encoded receipt is refused `op-receipt-malformed`).
+4. **The entry point: an act on the journal, not a service on the run.** `Journal.reconcile journal invocation
+   step actor verdict`, over the `EffectJournal` port, so over any store's journal (`JournalStore.Journal`).
+   The knowledge arrives out of band and after the run stopped, and the stopped run's outcome already names
+   the step. A service asked during a resume, as a standing condition is, would make every resume ask a host
+   that may not know yet. Under the file store the act's read takes the process's hold on the run (D72). The
+   act reads, then appends; a host that resumes the same run from the same process while reconciling it
+   carries the one-writer obligation, as for any journal it writes itself.
+5. **The refusals.** Each appends nothing and names its class: `journal-reconcile-no-actor` (a blank actor),
+   `journal-reconcile-run-complete` (the run holds its invocation marker: a complete run's replay reaches no
+   performer, and the marker would no longer say what the run did), `journal-reconcile-already-reconciled`
+   (the step's newest record is a reconciliation), and `journal-reconcile-not-indeterminate` (the step reads
+   as unrun, or as decided by its performer).
+6. **A run that stops on an undecided step stays RESUMABLE.** It writes no invocation marker, as a run that
+   stops on a retryable refusal does (D69 §5), so `JournalStore.Close` refuses to retire it
+   (`journal-store-run-incomplete`) and the resume after a reconciliation goes on with it. A resume of it that
+   is not reconciled refuses the same step again and performs nothing. `Journal.indeterminate` reads the
+   undecided ordinals from the store alone, as `Journal.retryable` reads the retryable ones. This amends D69
+   §5's three ends: the uncommitted run that will never pass is the one with `Retryable` AND `Indeterminate`
+   empty. A journal an earlier version sealed this way is not reopened: its reconciliation is refused
+   `journal-reconcile-run-complete`.
+7. **The facets read no reconciliation.** A reconciled step is observed once in its run, ON THE HOST'S WORD
+   about that step, which nothing here can check. The derivation is a claim about the placement. Under the
+   refusing policy a run that stops on an undecided step stays stopped until a host acts, which is the loss
+   `AtMostOnce` names. So a performer that is not declared idempotent does NOT reach `ExactlyOnceEffective` by
+   being reconcilable, and `Facets.ofEffect` says so. A host declaration that it reconciles every undecided
+   step was considered and refused: it would be a promise about future acts with no deadline, which the facet
+   could neither check nor bound.
+8. **The model is not moved; the reconciliation is recorded on the ladder as NOT CLAIMED.** The staging model
+   takes the journal as a decided reading per ordinal (`j_step`, `Journal.stepOf`), and the journal's writes
+   are the host's port, outside it. A reconciled step reads to it as `JValue` or `JUnrun`, which
+   `replay_serves_completed` and `replay_unrun_is_perform` already govern; `indeterminate_refused_by_default`
+   and `indeterminate_reinvoked_only_by_name` are untouched and stay true of every step still undecided. The
+   reconcile act and `stepOf`'s reading of its record are production's, pinned by `DurableInterpreterTests`
+   (one case feeds each reading to the extracted model's journal adaptor), not proved. Every `.fst` is
+   unchanged.
+
+**What did not move.** The default still refuses; `acceptingIndeterminateReplay` still re-invokes and records an
+override; `JournaledStep`, `DurableOutcome` and `DurableServices` keep their shapes; the program wire
+specification does not move, since a journal is a host document (D61); a journal with no reconciliation reads,
+renders and describes byte for byte as before. An older reader refuses the new arms as an unknown journal phase
+rather than serving them.
+
+**Class.** Breaking: `JournalPhase`, a closed union a consumer matches, gains a case, and a run that stops on an
+undecided step is no longer complete. `v0.18.0` is tagged, so the slot advances to 0.19.0. `STABILITY.md` 0.19.0
+lists what a consumer meets.

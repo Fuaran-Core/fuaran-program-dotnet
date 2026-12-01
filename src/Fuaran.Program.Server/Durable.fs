@@ -175,7 +175,8 @@ module DurableCode =
     /// A step the journal shows as ATTEMPTED with no recorded result. The effect
     /// may have happened and may not, and nothing here can tell the difference —
     /// the effect and the record are not one transaction. Refused under the
-    /// default policy.
+    /// default policy, until the host reconciles it (`Journal.reconcile`,
+    /// Phase 2904).
     [<Literal>]
     let IndeterminateStep = "durable-indeterminate-step"
 
@@ -698,7 +699,10 @@ type DurableOutcome<'Node, 'Store, 'Op, 'Effect> =
         /// Ordinals whose performer this run actually invoked.
         Invoked: int list
         /// Ordinals refused because the journal could not decide whether they
-        /// had already run.
+        /// had already run. Non-empty leaves the run RESUMABLE (Phase 2904,
+        /// D76): no invocation marker is written, so its store keeps it, and a
+        /// host that has learned what happened records it (`Journal.reconcile`)
+        /// and resumes.
         Indeterminate: int list
         /// Ordinals re-invoked under an explicit override of that refusal.
         Overrides: DurableOverrideRecord list
@@ -709,7 +713,9 @@ type DurableOutcome<'Node, 'Store, 'Op, 'Effect> =
         /// non-empty exactly when the run did not commit and recorded a
         /// retryable refusal. Then the run is RESUMABLE — no invocation marker
         /// was written, so its store keeps it — and this is how a host tells
-        /// "resume later" from an uncommitted run that will never pass.
+        /// "resume later" from an uncommitted run that will never pass. A run
+        /// that stopped on an undecided step is resumable on the same terms and
+        /// says so in `Indeterminate` (Phase 2904, D76).
         Retryable: int list
         /// Ordinals PERFORMED AGAIN because the standing condition of the
         /// answer they had journaled fell on this resume (Phase 2793, D70) —
@@ -1287,6 +1293,9 @@ module Durable =
                     Error(reason, partial)
                 | JournaledStep.Retryable _ -> attempt (fun () -> retried.Add step)
                 | JournaledStep.Unrun -> attempt ignore
+                // A step the host RECONCILED (Phase 2904, D76) never reaches
+                // this arm for the attempt it reconciled: the journal reads it
+                // as a value or as unrun, above.
                 | JournaledStep.Indeterminate _ ->
                     if declared = IdempotencyFacet.Idempotent then
                         // Re-invoking costs nothing by the performer's own
@@ -1645,8 +1654,11 @@ module Durable =
         // performer. Written once: the snapshot read at entry is what decides.
         // Withheld from a run that stopped on a RETRYABLE refusal (Phase 2792,
         // D69): its resume WILL reach a performer, and an incomplete journal is
-        // what keeps the run in its store for that resume.
-        let resumable = not outcome.Committed && retryable.Count > 0
+        // what keeps the run in its store for that resume. Withheld too from
+        // one that stopped on an INDETERMINATE step (Phase 2904, D76): the host
+        // may reconcile it and resume, and a marker would seal the run first.
+        let resumable =
+            not outcome.Committed && (retryable.Count > 0 || indeterminate.Count > 0)
 
         if not complete && not resumable then
             append
