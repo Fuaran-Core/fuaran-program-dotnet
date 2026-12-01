@@ -50,7 +50,7 @@ first sweep.
 | `integer-only` | profile, **PROPOSED** | 1 | `toy` |
 <!-- /witness-coverage -->
 
-## 0.19.0 — DRAFT (untagged) — an indeterminate step can be reconciled by the host (Phase 2904)
+## 0.19.0 — DRAFT (untagged) — an indeterminate step can be reconciled by the host (Phase 2904), and what rode the draft (Phase 2905)
 
 **Class: breaking.** `v0.18.0` is tagged, so the change opens 0.19.0; the slot is a DRAFT, and tagging `v0.19.0` is
 the release gesture, a separate recorded act. The surface guard over `Fuaran.Program.Server` reports one
@@ -95,6 +95,48 @@ The default refusal and its code, `acceptingIndeterminateReplay` and its overrid
 `ExactlyOnceEffective`; `Facets.ofEffect` says why), every staging theorem and every `.fst`, the program wire, the
 corpus, and every journal that holds no reconciliation, which reads, renders and describes byte for byte as
 before.
+
+### Rides the draft: the signed envelope says where and when it is valid (Phase 2905)
+
+**Class: breaking — rides `0.19.0`**, whose class is already breaking, so the slot does not advance. The
+surface guard over `Fuaran.Program.Bounded` reports ten members removed or retyped (the two records' shapes
+and every sign and verify function's signature) and eleven added-but-breaking (two record fields, one
+`SignRefusal` case, five `VerifyRefusal` cases); over `Fuaran.Program.Server`, the four signed-envelope
+functions retyped. `DECISIONS.md` D77 records the design. The demanded document does not move, and the program
+wire specification does not carry the signed record.
+
+**What a consumer gains.**
+
+- **A binding.** `EnvelopeBinding { Audience; NotBefore; NotAfter }`: the audience the signer vouched for and
+  the half-open interval `[NotBefore, NotAfter)`, in seconds since the Unix epoch, UTC. A bound pair is signed
+  over version 2 of the record, so the binding is inside the preimage and a tampered audience or interval is a
+  `BadSignature`.
+- **A check.** `BindingCheck.Within(audience, now)` verifies a bound pair only for that audience at that
+  clock reading, refusing `WrongAudience(expected, signedFor)`, `NotYetValid(now, notBefore)` or
+  `Expired(now, notAfter)`. `VerifiedEnvelope.Binding` is the binding that verified.
+- **`SignedEnvelope.BoundVersion`** (2), beside `Version` (1, the unbound record, unchanged).
+
+**What a consumer pays.**
+
+- **Every sign takes a binding and every verify a check.** `SignedEnvelope.sign state sink binding project root`,
+  `signAddressed sink binding address projection`, `ServerDemanded.sign witness sink binding handlers root`,
+  `signWithRegistry witness sink binding registry handlers root`; `verify state crypto key check project root
+  signed`, `verifyAddressed crypto key check address projection signed`, and `ServerDemanded.verify` /
+  `verifyWithRegistry` with `check` after `key`. `SignedEnvelope.preimage treeHash envelope binding`. To keep
+  today's behaviour, pass `None` and `BindingCheck.Neither`.
+- **`SignedEnvelope` and `VerifiedEnvelope` gain `Binding`.** A record literal needs the field (`Binding = None`).
+- **Exhaustive matches meet new cases:** `SignRefusal.BindingUnusable` (an empty audience, an interval holding no
+  instant, or an instant beyond ±(10^18 − 1), refused before the sink is asked) and `VerifyRefusal.Unbound`,
+  `.UncheckedBinding`, `.WrongAudience`, `.NotYetValid`, `.Expired`.
+- **A bound pair verified with `BindingCheck.Neither` is refused** (`UncheckedBinding`), and an unbound pair
+  verified with `Within` is refused (`Unbound`): a host that starts binding must start checking, and a host that
+  checks must be handed bound pairs.
+- **An older reader refuses a bound record** as an unknown version (`"version":2`), never reading it as unbound.
+  A version-1 record carrying a binding member is refused by this reader, too.
+
+**What did not move.** Every unbound pair: its preimage, its encoded record and its signature are byte for byte
+as before, and it verifies under `BindingCheck.Neither` as it did. D15's ruling, the demanded document and its
+wire, `Demanded.check`, and the corpus.
 
 ## 0.18.0 — the query-schema check asks the evaluator package's schema walk (fuaran#2878)
 

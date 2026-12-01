@@ -79,6 +79,8 @@
     <!-- Phase 2797 (D72): the file journal store across processes: one live process holds a run. -->
     <Compile Include="JournalStoreProcessTests.fs" />
     <Compile Include="OpaqueLeafTests.fs" />
+    <!-- Phase 2905 (D77): the signed envelope binds an audience and a validity interval. -->
+    <Compile Include="SignedEnvelopeBindingTests.fs" />
     <Compile Include="TypedReadTests.fs" />
     <Compile Include="ReceiptTests.fs" />
     <Compile Include="ReportTests.fs" />

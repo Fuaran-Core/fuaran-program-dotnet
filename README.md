@@ -45,23 +45,32 @@ exactly-once claim ships with its boundary attached rather than in general.
 `Demanded.ofTree` answers what a program can ever ask for as a document. Since Phase 1744 that
 document can be **signed**, and the signed pair verified **cold** — no host, no performer, no model:
 
-- `SignedEnvelope.sign sink project tree` signs the pair (canonical tree hash, demanded document
-  bytes) through a **host-supplied sink** consumed by shape (`Fuaran.Core.IAttestationSink`); the key
-  never crosses it. The server placement's `ServerDemanded.sign` is the same call with the two-tier
-  walk.
-- `SignedEnvelope.verify crypto key project tree signed` verifies by **recomputation**: it re-derives
-  the envelope from the tree, compares, and only then checks the signature over the pair it just
-  recomputed, under a public key the host supplies. The envelope is never trusted from the
+- `SignedEnvelope.sign state sink binding project tree` signs the pair (canonical tree hash, demanded
+  document bytes) through a **host-supplied sink** consumed by shape (`Fuaran.Core.IAttestationSink`);
+  the key never crosses it. The server placement's `ServerDemanded.sign` is the same call with the
+  two-tier walk.
+- `SignedEnvelope.verify state crypto key check project tree signed` verifies by **recomputation**: it
+  re-derives the envelope from the tree, compares, and only then checks the signature over the pair it
+  just recomputed, under a public key the host supplies. The envelope is never trusted from the
   signature — it is proof-carrying data the verifier can produce itself.
+- **Where and when (Phase 2905).** `binding` is `Some { Audience; NotBefore; NotAfter }` to bind the pair
+  to the host or deployment the signer vouched for and a half-open validity interval in seconds since the
+  Unix epoch, or `None` for an unbound pair. The binding rides inside the preimage (version 2 of the
+  record), so a tampered audience or interval is a bad signature. `check` is `BindingCheck.Within(audience,
+  now)`, the audience this host is and its own clock reading, or `BindingCheck.Neither`, under which an
+  unbound pair verifies as before. No clock is read here: the instant is the host's.
 
 Three failures are named distinctly, never as a boolean: **drift** (the document does not describe
 this tree — a tree whose effects exceed its envelope is this, with the excess enumerated), a **bad
 signature** (the document is exact, but this is not the pair the signer made), and a **foreign key**.
-A verify with no key **refuses** rather than skipping the signature check. What the signature attests
+A verify with no key **refuses** rather than skipping the signature check. Over a verified signature the
+binding is judged: a **wrong audience**, a reading **not yet valid** and an **expired** one are each
+refused by name, and so are a check an unbound pair cannot answer and a bound pair verified with neither
+check. What the signature attests
 is the *pairing* — that a named key vouched for this tree with this envelope — and not that the
 effects are safe; that remains `Demanded.check`'s question, asked of a host's coverage afterwards.
 The demanded wire is unchanged: a consumer that ignores the signature reads what it read before. See
-[DECISIONS.md](DECISIONS.md) D15.
+[DECISIONS.md](DECISIONS.md) D15 and D77.
 
 ## The gate decides on arguments, not only on the effect name
 

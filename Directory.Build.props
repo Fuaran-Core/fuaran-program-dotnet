@@ -268,7 +268,12 @@
          indeterminate step the host reconciles through Journal.reconcile, and
          a run that stops on an undecided step writes no invocation marker, so
          it stays resumable; Reconciliation, Journal.indeterminate and the four
-         refusal codes are additive (DECISIONS.md D76). -->
+         refusal codes are additive (DECISIONS.md D76). Rides it, Phase 2905
+         (breaking, D77): a signed pair may bind an audience and a validity
+         interval (EnvelopeBinding, record version 2); SignedEnvelope and
+         VerifiedEnvelope gain Binding, every sign takes a binding and every
+         verify a BindingCheck, SignRefusal gains BindingUnusable and
+         VerifyRefusal five cases; an unbound pair is byte for byte as before. -->
     <Version>0.19.0</Version>
     <!-- This repository's restore path is PUBLIC: it publishes to nuget.org, so
          a consumer of the published packages reaches the registry and nothing

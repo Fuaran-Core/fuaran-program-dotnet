@@ -58,6 +58,24 @@ open Fuaran.Core
 //  witness), so the same preimage is computed on every runtime the
 //  interpreter runs on.
 //
+//  ── Where and when (Phase 2905, DECISIONS.md D77) ───────────────────────────
+//  An unbound pair verifies on any host that holds the key, at any time: a
+//  pair signed for a test host verifies in production, and one signed last
+//  year verifies today. A signer may therefore BIND the pair to an audience
+//  (the host or deployment it vouched for) and a validity interval (a
+//  not-before and an exclusive not-after instant, in seconds since the Unix
+//  epoch), and the binding rides INSIDE the preimage — as version 2 of the
+//  record, so a bound preimage and an unbound one differ in a member every
+//  reader reads first and can never be the same bytes. Verification takes
+//  what the host expects as one value (`BindingCheck`): neither check, or the
+//  audience this host is together with its own clock reading. The binding is
+//  judged only after the signature has made it the signer's, so a tampered
+//  audience or interval is a bad signature, never a wrong audience. An
+//  unbound record verifies as before when the host asks for neither check; a
+//  host that asks for a check an unbound record cannot answer is refused, and
+//  so is a bound record verified by a host that supplied neither value. No
+//  clock is read here: the instant is the host's, handed in as a number.
+//
 //  ── What this deliberately is not ───────────────────────────────────────────
 //  A new envelope shape. `Demanded.encode` / `decode` are unchanged and the
 //  signed record carries the demanded document's bytes VERBATIM beside the
@@ -67,6 +85,19 @@ open Fuaran.Core
 //  host's key directory's question, answered before the key is handed here.
 // ============================================================================
 
+/// Where and when a signed pair is valid (Phase 2905, D77): the audience the
+/// signer vouched for, and the half-open interval `[NotBefore, NotAfter)`.
+///
+/// Instants are SECONDS since the Unix epoch, UTC. The unit is fixed here
+/// rather than left to the host, because the signer and the verifier are
+/// different hosts and must read one number the same way. Within ±(10^18 - 1),
+/// the range the wire's canonical decimal text carries; the audience is
+/// compared as an exact string and is never empty.
+type EnvelopeBinding =
+    { Audience: string
+      NotBefore: int64
+      NotAfter: int64 }
+
 /// The signed pair, with the signature beside it.
 ///
 /// `Envelope` is the demanded document's bytes exactly as `Demanded.encode`
@@ -75,9 +106,14 @@ open Fuaran.Core
 /// address of the tree's canonical encoding, carried so a reader can tell WHICH
 /// tree the record is about without holding it; it is diagnostic, never
 /// trusted — `verify` recomputes it.
+///
+/// `Binding` is the audience and interval the signer vouched for (Phase 2905),
+/// or `None` for an unbound pair. Unlike the tree hash it cannot be recomputed:
+/// it is the signer's statement, and the signature is what makes it so.
 type SignedEnvelope =
     { TreeHash: string
       Envelope: string
+      Binding: EnvelopeBinding option
       KeyId: string
       Signature: string }
 
@@ -91,6 +127,25 @@ type SignRefusal =
     /// A signature over something else is not a signature over this pair, and
     /// recording it would be recording a claim the bytes do not cover.
     | SinkAnsweredForAnotherHead
+    /// The binding could never verify (Phase 2905): an empty audience, an
+    /// interval that holds no instant (`NotAfter` at or before `NotBefore`), or
+    /// an instant beyond the range the record carries. Refused before the sink
+    /// is asked, so no key vouches for a record no host could accept.
+    | BindingUnusable of binding: EnvelopeBinding
+
+/// What a host asks of a pair's binding when it verifies (Phase 2905, D77).
+/// The request and the value it needs are ONE argument, so a host cannot ask
+/// for a check and omit what the check reads.
+[<RequireQualifiedAccess>]
+type BindingCheck =
+    /// Neither check is asked for. An unbound record verifies as it did
+    /// before the binding existed; a BOUND record is refused, because it
+    /// names an audience and an interval this host supplied nothing to check.
+    | Neither
+    /// This host is `audience`, and its clock reads `now` (seconds since the
+    /// Unix epoch, UTC). Only a record bound to that audience, inside its
+    /// interval at that instant, verifies.
+    | Within of audience: string * now: int64
 
 /// What the tree demands beyond its signed envelope, and what the envelope
 /// names that the tree does not — both as projections, so a reader sees the
@@ -120,7 +175,8 @@ type EnvelopeDrift =
 /// first refusal is the answer: a key must be offered before anything is
 /// checked, the key must be the signer's before the signature can mean
 /// anything, the envelope must describe the tree before the pairing is worth
-/// attesting, and only then is the signature itself examined.
+/// attesting, then the signature itself is examined, and only over a verified
+/// signature is the binding judged against what the host asked (Phase 2905).
 [<RequireQualifiedAccess>]
 type VerifyRefusal =
     /// No public key was offered. REFUSED, never skipped — see the header.
@@ -138,13 +194,30 @@ type VerifyRefusal =
     /// hashes are carried so a reader can tell "the tree moved without moving a
     /// demand" (they differ) from "the bytes are forged" (they agree).
     | BadSignature of carriedTreeHash: string * recomputedTreeHash: string
+    /// The host asked to check an audience and an instant, and the record is
+    /// unbound: it names neither, so neither can be checked. Carries what the
+    /// host expected. REFUSED, as `NoKey` is — never read as "nothing to check".
+    | Unbound of expectedAudience: string * now: int64
+    /// The record is bound and the host asked for neither check
+    /// (`BindingCheck.Neither`), so the audience and interval the signer named
+    /// would go unchecked. Carries what was signed.
+    | UncheckedBinding of signed: EnvelopeBinding
+    /// The record was signed for another audience than the one this host is.
+    | WrongAudience of expected: string * signedFor: string
+    /// The host's clock reads before the record's interval opens.
+    | NotYetValid of now: int64 * notBefore: int64
+    /// The host's clock reads at or after the record's interval closes.
+    | Expired of now: int64 * notAfter: int64
 
 /// A pair that verified: the RECOMPUTED facts, never the carried ones. A
 /// consumer that goes on to check coverage does so against `Projection`, which
-/// the verifier derived from the tree itself.
+/// the verifier derived from the tree itself. `Binding` is the one carried
+/// fact here, and it is here only because the signature verified over it and
+/// the host's check accepted it (Phase 2905).
 type VerifiedEnvelope =
     { TreeHash: string
       Projection: DemandedProjection
+      Binding: EnvelopeBinding option
       KeyId: string }
 
 module SignedEnvelope =
@@ -155,8 +228,18 @@ module SignedEnvelope =
     [<Literal>]
     let Kind = "signed-demanded"
 
+    /// The UNBOUND record's version: the record as Phase 1744 wrote it, byte
+    /// for byte, so every pair signed before the binding existed still reads
+    /// and still verifies.
     [<Literal>]
     let Version = 1
+
+    /// The BOUND record's version (Phase 2905, D77): version 1's members, then
+    /// the binding's three. A pair is written at this version exactly when it
+    /// carries a binding, so the version a reader reads first already says
+    /// which preimage it is.
+    [<Literal>]
+    let BoundVersion = 2
 
     /// The content address of a tree: the tier's SHA-256 over the tier's
     /// canonical encoding, rendered in the `sha256:` form `ProgramWire` pins.
@@ -165,24 +248,55 @@ module SignedEnvelope =
     let treeHash (state: StateWitness<'Node, 'Op>) (root: 'Node) : string =
         ProgramWire.ContentAddressPrefix + Hash.sha256Hex (state.Canonical root)
 
+    /// The largest instant magnitude the record carries: eighteen decimal
+    /// digits, the canonical integer text `ArgumentPolicy.integerOf` reads.
+    let private maxInstant = 999999999999999999L
+
+    /// A binding some host could accept: a named audience, an interval holding
+    /// at least one instant, and both instants in the range the record carries.
+    let private usable (binding: EnvelopeBinding) : bool =
+        let inRange (instant: int64) =
+            instant >= -maxInstant && instant <= maxInstant
+
+        binding.Audience <> ""
+        && binding.NotBefore < binding.NotAfter
+        && inRange binding.NotBefore
+        && inRange binding.NotAfter
+
     /// The members the signature covers, rendered once so the preimage and the
-    /// record it sits in cannot spell them differently.
-    let private signedMembers (treeHash: string) (envelope: string) : string =
+    /// record it sits in cannot spell them differently. Instants ride as
+    /// canonical decimal TEXT, because the document's integer is 32-bit and a
+    /// clock reading is not (the windowed limit's counters made the same call).
+    let private signedMembers (treeHash: string) (envelope: string) (binding: EnvelopeBinding option) : string =
+        let version, bound =
+            match binding with
+            | None -> Version, ""
+            | Some binding ->
+                BoundVersion,
+                ",\"audience\":"
+                + Demanded.q binding.Audience
+                + ",\"notBefore\":"
+                + Demanded.q (string binding.NotBefore)
+                + ",\"notAfter\":"
+                + Demanded.q (string binding.NotAfter)
+
         "\"kind\":"
         + Demanded.q Kind
         + ",\"version\":"
-        + string Version
+        + string version
         + ",\"treeHash\":"
         + Demanded.q treeHash
         + ",\"envelope\":"
         + Demanded.q envelope
+        + bound
 
     /// The canonical preimage of a pair — the string the sink signs and the
     /// verifier recomputes. Self-describing (kind and version ride in it), so
     /// the bytes cannot be mistaken for any other attestation this seam is
-    /// asked to sign.
-    let preimage (treeHash: string) (envelope: string) : string =
-        "{" + signedMembers treeHash envelope + "}"
+    /// asked to sign. An unbound pair's preimage is version 1's, unchanged; a
+    /// bound pair's is version 2's, so the two can never be the same string.
+    let preimage (treeHash: string) (envelope: string) (binding: EnvelopeBinding option) : string =
+        "{" + signedMembers treeHash envelope binding + "}"
 
     /// Sign a CONTENT ADDRESS paired with a demanded projection (Phase 1982,
     /// H1): `sign` without the tree, for a program whose identity is a
@@ -193,33 +307,41 @@ module SignedEnvelope =
     /// differs, and `sign` is this with the tree's hash.
     let signAddressed
         (sink: Fuaran.Core.IAttestationSink)
+        (binding: EnvelopeBinding option)
         (address: string)
         (projection: DemandedProjection)
         : Result<SignedEnvelope, SignRefusal> =
-        let envelope = Demanded.encode projection
-        let head = preimage address envelope
+        match binding with
+        | Some unusable when not (usable unusable) -> Error(SignRefusal.BindingUnusable unusable)
+        | _ ->
+            let envelope = Demanded.encode projection
+            let head = preimage address envelope binding
 
-        match sink.Sign head with
-        | None -> Error SignRefusal.SinkDeclined
-        | Some attestation when attestation.Head <> head -> Error SignRefusal.SinkAnsweredForAnotherHead
-        | Some attestation ->
-            Ok
-                { TreeHash = address
-                  Envelope = envelope
-                  KeyId = attestation.KeyId
-                  Signature = attestation.Signature }
+            match sink.Sign head with
+            | None -> Error SignRefusal.SinkDeclined
+            | Some attestation when attestation.Head <> head -> Error SignRefusal.SinkAnsweredForAnotherHead
+            | Some attestation ->
+                Ok
+                    { TreeHash = address
+                      Envelope = envelope
+                      Binding = binding
+                      KeyId = attestation.KeyId
+                      Signature = attestation.Signature }
 
     /// Sign a tree paired with its demanded envelope, through a host-supplied
     /// sink. `project` is the walk that produces the envelope — `Demanded.ofTree`
     /// for the client tier, or a placement's own two-tier walk — so the same
     /// function serves every placement and the walk is named at the call site.
+    /// `binding` is the audience and interval the signer vouches for, or `None`
+    /// for an unbound pair (Phase 2905).
     let sign
         (state: StateWitness<'Node, 'Op>)
         (sink: Fuaran.Core.IAttestationSink)
+        (binding: EnvelopeBinding option)
         (project: 'Node -> DemandedProjection)
         (root: 'Node)
         : Result<SignedEnvelope, SignRefusal> =
-        signAddressed sink (treeHash state root) (project root)
+        signAddressed sink binding (treeHash state root) (project root)
 
     // ─── drift ───────────────────────────────────────────────────────────────
 
@@ -300,6 +422,7 @@ module SignedEnvelope =
     let verifyAddressed
         (crypto: ClaimVerifier<'Key>)
         (key: 'Key option)
+        (check: BindingCheck)
         (address: string)
         (projection: DemandedProjection)
         (signed: SignedEnvelope)
@@ -316,18 +439,38 @@ module SignedEnvelope =
                 | Some drift -> return Error(VerifyRefusal.EnvelopeDrift drift)
                 | None ->
                     // Over the RECOMPUTED preimage — the carried tree hash and
-                    // envelope bytes have no say in what is checked.
-                    let head = preimage hash (Demanded.encode projection)
+                    // envelope bytes have no say in what is checked. The
+                    // binding cannot be recomputed, so the carried one goes
+                    // into the preimage and the signature decides whether it
+                    // is the signer's: a tampered one fails HERE.
+                    let head = preimage hash (Demanded.encode projection) signed.Binding
                     let! verified = crypto.Verify head signed.Signature key
 
-                    if verified then
+                    if not verified then
+                        return Error(VerifyRefusal.BadSignature(signed.TreeHash, hash))
+                    else
+                        // Only now is the binding the signer's, so only now is
+                        // it judged against what the host asked.
+                        let judged =
+                            match check, signed.Binding with
+                            | BindingCheck.Neither, None -> Ok None
+                            | BindingCheck.Neither, Some binding -> Error(VerifyRefusal.UncheckedBinding binding)
+                            | BindingCheck.Within(audience, now), None -> Error(VerifyRefusal.Unbound(audience, now))
+                            | BindingCheck.Within(audience, _), Some binding when audience <> binding.Audience ->
+                                Error(VerifyRefusal.WrongAudience(audience, binding.Audience))
+                            | BindingCheck.Within(_, now), Some binding when now < binding.NotBefore ->
+                                Error(VerifyRefusal.NotYetValid(now, binding.NotBefore))
+                            | BindingCheck.Within(_, now), Some binding when now >= binding.NotAfter ->
+                                Error(VerifyRefusal.Expired(now, binding.NotAfter))
+                            | BindingCheck.Within _, Some binding -> Ok(Some binding)
+
                         return
-                            Ok
+                            judged
+                            |> Result.map (fun binding ->
                                 { TreeHash = hash
                                   Projection = projection
-                                  KeyId = crypto.KeyId key }
-                    else
-                        return Error(VerifyRefusal.BadSignature(signed.TreeHash, hash))
+                                  Binding = binding
+                                  KeyId = crypto.KeyId key })
         }
 
     /// Verify a signed pair by recomputation, under a public key.
@@ -339,26 +482,30 @@ module SignedEnvelope =
     /// defect. `key` is optional only so that its absence can be REFUSED: there
     /// is no path through this function that checks the envelope and not the
     /// signature. Asynchronous because the crypto seam is — browser crypto is —
-    /// and a synchronous host adapts trivially.
+    /// and a synchronous host adapts trivially. `check` is what the host asks
+    /// of the binding (Phase 2905): `BindingCheck.Neither` verifies an unbound
+    /// pair exactly as before the binding existed.
     let verify
         (state: StateWitness<'Node, 'Op>)
         (crypto: ClaimVerifier<'Key>)
         (key: 'Key option)
+        (check: BindingCheck)
         (project: 'Node -> DemandedProjection)
         (root: 'Node)
         (signed: SignedEnvelope)
         : Async<Result<VerifiedEnvelope, VerifyRefusal>> =
-        verifyAddressed crypto key (treeHash state root) (project root) signed
+        verifyAddressed crypto key check (treeHash state root) (project root) signed
 
     // ─── the record as a wire document ───────────────────────────────────────
 
-    /// Encode the signed record as a self-describing JSON document: the four
-    /// signed members exactly as the preimage renders them, then the key id and
-    /// the signature beside them. Deterministic, and the demanded document rides
-    /// inside as a string so its bytes survive verbatim.
+    /// Encode the signed record as a self-describing JSON document: the signed
+    /// members exactly as the preimage renders them (four, or seven for a bound
+    /// record), then the key id and the signature beside them. Deterministic,
+    /// and the demanded document rides inside as a string so its bytes survive
+    /// verbatim.
     let encode (signed: SignedEnvelope) : string =
         "{"
-        + signedMembers signed.TreeHash signed.Envelope
+        + signedMembers signed.TreeHash signed.Envelope signed.Binding
         + ",\"keyId\":"
         + Demanded.q signed.KeyId
         + ",\"signature\":"
@@ -368,8 +515,57 @@ module SignedEnvelope =
     let private declared =
         [ "kind"; "version"; "treeHash"; "envelope"; "keyId"; "signature" ]
 
-    /// Read a signed record back. Total over its input, never partial, one
-    /// version, every undeclared member refused — the discipline
+    let private declaredBound = declared @ [ "audience"; "notBefore"; "notAfter" ]
+
+    /// A bound record's instant, in canonical decimal text only — the reading
+    /// the windowed limit's counters use, so one number has one spelling.
+    let private requireInstant (name: string) root : Result<int64, DemandedDecodeFailure> =
+        Demanded.requireString (Some BoundVersion) name name root
+        |> Result.bind (fun text ->
+            match ArgumentPolicy.integerOf text with
+            | Some instant -> Ok instant
+            | None ->
+                Demanded.failWith
+                    DemandedDefect.WrongType
+                    (Some BoundVersion)
+                    name
+                    ("member '" + name + "' is not an instant in canonical decimal text"))
+
+    /// The binding a record of `version` carries: none at version 1, and at
+    /// version 2 the three members, refused whole when no host could accept
+    /// them — a record no signer here writes.
+    let private bindingOf (version: int) root : Result<EnvelopeBinding option, DemandedDecodeFailure> =
+        if version = Version then
+            Ok None
+        else
+            Demanded.requireString (Some BoundVersion) "audience" "audience" root
+            |> Result.bind (fun audience ->
+                requireInstant "notBefore" root
+                |> Result.bind (fun notBefore ->
+                    requireInstant "notAfter" root
+                    |> Result.map (fun notAfter ->
+                        { Audience = audience
+                          NotBefore = notBefore
+                          NotAfter = notAfter })))
+            |> Result.bind (fun binding ->
+                if usable binding then
+                    Ok(Some binding)
+                elif binding.Audience = "" then
+                    Demanded.failWith
+                        DemandedDefect.NotCanonical
+                        (Some BoundVersion)
+                        "audience"
+                        "the binding names an empty audience; no signer writes one"
+                else
+                    Demanded.failWith
+                        DemandedDefect.NotCanonical
+                        (Some BoundVersion)
+                        "notAfter"
+                        "the binding's interval holds no instant; no signer writes one")
+
+    /// Read a signed record back. Total over its input, never partial, two
+    /// versions (unbound and bound, each with its own member set), every
+    /// undeclared member refused — the discipline
     /// `Demanded.decode` sets, under its failure vocabulary, because this record
     /// is the same class of untrusted document.
     ///
@@ -394,13 +590,15 @@ module SignedEnvelope =
                 else
                     Demanded.requireInt None "version" "version" root)
             |> Result.bind (fun version ->
-                if version <> Version then
+                if version <> Version && version <> BoundVersion then
                     Demanded.failWith
                         DemandedDefect.UnknownVersion
                         (Some version)
                         "version"
-                        ("this reader reads version "
+                        ("this reader reads versions "
                          + string Version
+                         + " and "
+                         + string BoundVersion
                          + "; the document declares "
                          + string version)
                 else
@@ -409,34 +607,41 @@ module SignedEnvelope =
                     // no such member, so an erased one is a member of the wrong
                     // shape rather than a document this reader can read whole.
                     match erased with
-                    | [] -> Ok()
+                    | [] -> Ok version
                     | key :: _ ->
                         Demanded.failWith
                             DemandedDefect.WrongType
-                            (Some Version)
+                            (Some version)
                             key
                             ("member '" + key + "' is null; this document declares no nullable member"))
-            |> Result.bind (fun () -> Demanded.declaredOnly (Some Version) "" declared root)
-            |> Result.bind (fun () -> Demanded.requireString (Some Version) "treeHash" "treeHash" root)
-            |> Result.bind (fun hash ->
-                if ProgramWire.isContentAddress hash then
-                    Ok hash
-                else
-                    Demanded.failWith
-                        DemandedDefect.WrongType
-                        (Some Version)
-                        "treeHash"
-                        ("member 'treeHash' is not a '"
-                         + ProgramWire.ContentAddressPrefix
-                         + "' content address"))
-            |> Result.bind (fun hash ->
-                Demanded.requireString (Some Version) "envelope" "envelope" root
-                |> Result.bind (fun envelope ->
-                    Demanded.requireString (Some Version) "keyId" "keyId" root
-                    |> Result.bind (fun keyId ->
-                        Demanded.requireString (Some Version) "signature" "signature" root
-                        |> Result.map (fun signature ->
-                            { TreeHash = hash
-                              Envelope = envelope
-                              KeyId = keyId
-                              Signature = signature })))))
+            |> Result.bind (fun version ->
+                // Version 1 declares no binding member, so a version-1 record
+                // carrying one is refused rather than read as unbound: the
+                // binding would otherwise be dropped unseen.
+                Demanded.declaredOnly (Some version) "" (if version = Version then declared else declaredBound) root
+                |> Result.bind (fun () -> Demanded.requireString (Some version) "treeHash" "treeHash" root)
+                |> Result.bind (fun hash ->
+                    if ProgramWire.isContentAddress hash then
+                        Ok hash
+                    else
+                        Demanded.failWith
+                            DemandedDefect.WrongType
+                            (Some version)
+                            "treeHash"
+                            ("member 'treeHash' is not a '"
+                             + ProgramWire.ContentAddressPrefix
+                             + "' content address"))
+                |> Result.bind (fun hash ->
+                    Demanded.requireString (Some version) "envelope" "envelope" root
+                    |> Result.bind (fun envelope ->
+                        bindingOf version root
+                        |> Result.bind (fun binding ->
+                            Demanded.requireString (Some version) "keyId" "keyId" root
+                            |> Result.bind (fun keyId ->
+                                Demanded.requireString (Some version) "signature" "signature" root
+                                |> Result.map (fun signature ->
+                                    { TreeHash = hash
+                                      Envelope = envelope
+                                      Binding = binding
+                                      KeyId = keyId
+                                      Signature = signature })))))))

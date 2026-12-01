@@ -262,11 +262,12 @@ let envelope =
               let signed: SignedEnvelope =
                   { TreeHash = "address"
                     Envelope = Demanded.encode signedOver
+                    Binding = None
                     KeyId = "k"
                     Signature = "" }
 
               match
-                  SignedEnvelope.verifyAddressed verifier (Some "k") "address" recomputed signed
+                  SignedEnvelope.verifyAddressed verifier (Some "k") BindingCheck.Neither "address" recomputed signed
                   |> Async.RunSynchronously
               with
               | Error(VerifyRefusal.EnvelopeDrift drift) ->

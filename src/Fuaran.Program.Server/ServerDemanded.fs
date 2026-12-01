@@ -525,13 +525,16 @@ module ServerDemanded =
     /// and those of every handler it can name — through a host-supplied sink.
     /// `SignedEnvelope.sign` with THIS placement's walk, so the signed envelope
     /// carries a server tier and a verifier using the same walk recomputes it.
+    /// `binding` is the audience and interval the signer vouches for, or `None`
+    /// for an unbound pair (Phase 2905).
     let sign
         (witness: FullWitness<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect>)
         (sink: Fuaran.Core.IAttestationSink)
+        (binding: EnvelopeBinding option)
         (handlers: Map<string, Handler<'Action, 'Op>>)
         (root: 'Node)
         : Result<SignedEnvelope, SignRefusal> =
-        SignedEnvelope.sign witness.State sink (ofTreeAndHandlers witness handlers) root
+        SignedEnvelope.sign witness.State sink binding (ofTreeAndHandlers witness handlers) root
 
     /// Verify a signed two-tier pair by recomputation against THIS registration.
     ///
@@ -542,15 +545,20 @@ module ServerDemanded =
     /// an EMPTY tier here, so a record signed at this placement and verified
     /// through the client-tier walk alone reports that tier as shortfall — the
     /// `None`-versus-empty distinction survives, rather than collapsing.
+    ///
+    /// `check` is what this host asks of the binding — neither check, or the
+    /// audience it is and its own clock reading (Phase 2905) — judged exactly
+    /// as `SignedEnvelope.verify` judges it.
     let verify
         (witness: FullWitness<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect>)
         (crypto: ClaimVerifier<'Key>)
         (key: 'Key option)
+        (check: BindingCheck)
         (handlers: Map<string, Handler<'Action, 'Op>>)
         (root: 'Node)
         (signed: SignedEnvelope)
         : Async<Result<VerifiedEnvelope, VerifyRefusal>> =
-        SignedEnvelope.verify witness.State crypto key (ofTreeAndHandlers witness handlers) root signed
+        SignedEnvelope.verify witness.State crypto key check (ofTreeAndHandlers witness handlers) root signed
 
     /// Sign a tree paired with the two-tier document AND the host's declared
     /// argument policy. `sign` with `ofTreeHandlersAndRegistry` as its walk.
@@ -562,11 +570,12 @@ module ServerDemanded =
     let signWithRegistry
         (witness: FullWitness<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect>)
         (sink: Fuaran.Core.IAttestationSink)
+        (binding: EnvelopeBinding option)
         (registry: ServerEffectRegistry)
         (handlers: Map<string, Handler<'Action, 'Op>>)
         (root: 'Node)
         : Result<SignedEnvelope, SignRefusal> =
-        SignedEnvelope.sign witness.State sink (ofTreeHandlersAndRegistry witness registry handlers) root
+        SignedEnvelope.sign witness.State sink binding (ofTreeHandlersAndRegistry witness registry handlers) root
 
     /// Verify a signed record by recomputation against THIS registration and
     /// THIS registry.
@@ -589,9 +598,17 @@ module ServerDemanded =
         (witness: FullWitness<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect>)
         (crypto: ClaimVerifier<'Key>)
         (key: 'Key option)
+        (check: BindingCheck)
         (registry: ServerEffectRegistry)
         (handlers: Map<string, Handler<'Action, 'Op>>)
         (root: 'Node)
         (signed: SignedEnvelope)
         : Async<Result<VerifiedEnvelope, VerifyRefusal>> =
-        SignedEnvelope.verify witness.State crypto key (ofTreeHandlersAndRegistry witness registry handlers) root signed
+        SignedEnvelope.verify
+            witness.State
+            crypto
+            key
+            check
+            (ofTreeHandlersAndRegistry witness registry handlers)
+            root
+            signed

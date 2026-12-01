@@ -178,12 +178,12 @@ let tests =
               let projection = projectionOf registry migrate
 
               let signed =
-                  match SignedEnvelope.signAddressed sink address projection with
+                  match SignedEnvelope.signAddressed sink None address projection with
                   | Ok signed -> signed
                   | Error refusal -> failtestf "sign refused: %A" refusal
 
               let verify (address: string) (projection: DemandedProjection) =
-                  SignedEnvelope.verifyAddressed verifier (Some key) address projection signed
+                  SignedEnvelope.verifyAddressed verifier (Some key) BindingCheck.Neither address projection signed
                   |> Async.RunSynchronously
 
               match verify (addressOf migrate) (projectionOf registry migrate) with

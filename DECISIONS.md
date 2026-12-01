@@ -6121,3 +6121,77 @@ rather than serving them.
 **Class.** Breaking: `JournalPhase`, a closed union a consumer matches, gains a case, and a run that stops on an
 undecided step is no longer complete. `v0.18.0` is tagged, so the slot advances to 0.19.0. `STABILITY.md` 0.19.0
 lists what a consumer meets.
+
+## D77 — A signed pair can say WHERE and WHEN it is valid: the signer may bind it to an audience and a half-open validity interval in seconds since the Unix epoch, carried inside the preimage as version 2 of the signed record, so a bound and an unbound pair can never share a preimage; verification takes what the host asks as one value (`BindingCheck`: neither check, or the audience it is with its own clock reading) and judges the binding only after the signature has made it the signer's; a wrong audience, an early reading and an expired one are refused by name, and so is a check an unbound pair cannot answer and a bound pair verified with neither check; an unbound pair verifies as before when neither check is asked for; no clock and no cryptography enter this repository (2026-12-01)
+
+**2026-12-01. Phase 2905.**
+
+**Context.** D15 signs the PAIR (canonical tree hash, demanded document bytes) and nothing else. Its preimage,
+`{"kind":"signed-demanded","version":1,"treeHash":…,"envelope":…}`, names no host and no instant, and `verify`
+reads none, so a pair verified on every host that held the key, at any time: one signed for a test host verified
+in production, and one signed last year verified today. The signature said that a key vouched for the pairing;
+it could not say for whom, or for how long. A person who co-signs a plan before it performs vouches for a host and
+a period, and the record had nowhere to put either.
+
+**The ruling.**
+
+1. **The binding is one block, all of it or none.** `EnvelopeBinding` is `{ Audience; NotBefore; NotAfter }`,
+   and a record carries `Binding: EnvelopeBinding option`. Two independent members were considered and refused:
+   an audience without an interval leaves "signed last year, verifies today" open, an interval without an
+   audience leaves "signed for test, verifies in production" open, and the four shapes of two optional members
+   would each need its own reading at every verifier. A signer that wants a long-lived pair says so with a long
+   interval, in the record, rather than by leaving a member out.
+2. **The units.** The audience is an exact string, compared byte for byte; Program reads no structure in it.
+   Instants are SECONDS since the Unix epoch, UTC, as `int64`: the signer and the verifier are different hosts,
+   so the unit is fixed here rather than left to the host as the windowed limit's is (D52 reads its own host's
+   clock in its own unit; this number crosses hosts). The interval is half-open, `NotBefore <= now < NotAfter`.
+   On the wire an instant is canonical decimal TEXT, read by `ArgumentPolicy.integerOf`, because the document's
+   integer is 32-bit and a clock reading is not; that is the call the windowed limit's counters made, and the
+   reading is the same Fable-clean one, so the bounded package stays Fable-clean and one number has one
+   spelling. The range is the eighteen digits that reading admits, ±(10^18 − 1).
+3. **The preimage: version 2 of the same record.** An unbound pair's preimage is version 1's, byte for byte, so
+   every pair signed before this ruling still verifies. A bound pair is written at `BoundVersion` = 2 with the
+   three members after `envelope`: `"audience"`, `"notBefore"`, `"notAfter"`. A bound and an unbound preimage
+   therefore differ in the `version` member, which every reader reads before any other, and could not coincide
+   even without it, since each member is an escaped string in a fixed order. A new kind was considered and
+   refused: the record is still the signed demanded pair, and an older reader meeting version 2 is told the
+   truth ("this reader reads version 1; the document declares 2"), which is the refusal it should give.
+4. **The decoder reads both versions, each with its own member set.** A version-1 record carrying a binding
+   member is refused `undeclared-member`, never read as unbound, since the binding would be dropped unseen. A
+   version-2 record carries all three members, its instants in canonical text only (`wrong-type` otherwise),
+   and a binding no host could accept, an empty audience or an interval holding no instant, is refused
+   `not-canonical`: no signer here writes one.
+5. **Signing.** `sign`, `signAddressed`, `ServerDemanded.sign` and `ServerDemanded.signWithRegistry` take
+   `binding: EnvelopeBinding option`. A binding that could never verify is refused before the sink is asked,
+   `SignRefusal.BindingUnusable`, so no key vouches for a record no host could accept.
+6. **Verification takes what the host asks as ONE value.** `verify`, `verifyAddressed`, `ServerDemanded.verify`
+   and `ServerDemanded.verifyWithRegistry` take `check: BindingCheck`, which is `Neither` or
+   `Within(audience, now)`. The request and the value it reads are one argument, so a host cannot ask for a
+   check and leave out what the check reads; the clock reading is the host's, passed as a number, so no clock is
+   read here (D15).
+7. **The order, and why the binding comes last.** `NoKey`, `ForeignKey`, `EnvelopeDrift` and `BadSignature` keep
+   their order. The binding cannot be recomputed, so the CARRIED binding goes into the recomputed preimage and
+   the signature decides whether it is the signer's; only then is it judged against the check. So a tampered
+   audience or interval is a `BadSignature`, even when the tamper would have passed the check, and nothing
+   carried is judged before the signature has made it the signer's. Grafting a binding onto an unbound
+   signature, or stripping one from a bound signature, is a `BadSignature` for the same reason.
+8. **The refusals, five, each carrying what was expected and what was signed.** `WrongAudience(expected,
+   signedFor)`, `NotYetValid(now, notBefore)` and `Expired(now, notAfter)` are the three the binding exists for.
+   `Unbound(expectedAudience, now)` refuses a host that asked to check what an unbound pair cannot answer, and
+   `UncheckedBinding(signed)` a bound pair verified with `Neither`: the record asks for checks the host supplied
+   nothing to make. Both are refused rather than passed, on `NoKey`'s ground: a check that degrades quietly is the
+   check an operator believes they ran. An unbound pair under `Neither` verifies exactly as it did before this
+   ruling. `VerifiedEnvelope` gains `Binding`, the one carried fact it holds, there only because the signature
+   verified over it and the check accepted it.
+
+**What did not move.** D15 stands: verification is by recomputation, the signature attests the pairing (now the
+pairing and its binding) and not the effects, the signer is the host's sink and the crypto the host's verifier, and
+no cryptography enters this repository. No trust decision about the key, or about who may claim an audience, is
+made here. The demanded document and its wire do not move; the program wire specification does not carry the
+signed record and does not move.
+
+**Class.** Breaking: the signed record and `VerifiedEnvelope` each gain a field, `SignRefusal` gains one case and
+`VerifyRefusal` five, and every sign and verify function gains an argument. The surface guard over
+`Fuaran.Program.Bounded` reports ten members removed or retyped and eleven added-but-breaking, and over
+`Fuaran.Program.Server` four retyped. It rides the 0.19.0 draft (Phase 2904), whose class is already breaking.
+`STABILITY.md` 0.19.0 lists what a consumer meets.
