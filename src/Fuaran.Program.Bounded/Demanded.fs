@@ -1154,7 +1154,9 @@ type DemandedDefect =
     /// would not compare by value, which is the property the whole encoding
     /// exists to provide. Also a tier's `closure` whose counts disagree with
     /// the lists they are a projection of (Phase 2446): the canonical document
-    /// carries the counts its lists give, and no other.
+    /// carries the counts its lists give, and no other. Also, in a signed
+    /// record, a binding no signer writes (Phase 2905, D77): an empty audience,
+    /// or an interval holding no instant.
     | NotCanonical
 
 /// One refusal: the class, the member it is at, the version it was read under,
