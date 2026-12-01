@@ -59,6 +59,12 @@ document can be **signed**, and the signed pair verified **cold** — no host, n
   record), so a tampered audience or interval is a bad signature. `check` is `BindingCheck.Within(audience,
   now)`, the audience this host is and its own clock reading, or `BindingCheck.Neither`, under which an
   unbound pair verifies as before. No clock is read here: the instant is the host's.
+- **What it replaces (Phase 2906).** A bound pair may name the signed pair it replaces:
+  `Predecessor = Some (SignedEnvelope.digest replaced)` in its binding, the SHA-256 of the replaced pair's
+  preimage in the tree hash's `sha256:` form, carried inside the preimage so a tampered predecessor is a bad
+  signature. `SignedEnvelope.lineage successor predecessor` answers whether the successor names exactly the
+  pair a host holds, refusing a wrong predecessor and a missing one by name. It verifies neither signature:
+  verify both pairs first. Which pair is current, and any longer chain, are the host's.
 
 Three failures are named distinctly, never as a boolean: **drift** (the document does not describe
 this tree — a tree whose effects exceed its envelope is this, with the excess enumerated), a **bad
@@ -70,7 +76,7 @@ check. What the signature attests
 is the *pairing* — that a named key vouched for this tree with this envelope — and not that the
 effects are safe; that remains `Demanded.check`'s question, asked of a host's coverage afterwards.
 The demanded wire is unchanged: a consumer that ignores the signature reads what it read before. See
-[DECISIONS.md](DECISIONS.md) D15 and D77.
+[DECISIONS.md](DECISIONS.md) D15, D77 and D78.
 
 ## The gate decides on arguments, not only on the effect name
 

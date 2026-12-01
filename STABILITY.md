@@ -50,7 +50,7 @@ first sweep.
 | `integer-only` | profile, **PROPOSED** | 1 | `toy` |
 <!-- /witness-coverage -->
 
-## 0.19.0 — DRAFT (untagged) — an indeterminate step can be reconciled by the host (Phase 2904), and what rode the draft (Phase 2905)
+## 0.19.0 — DRAFT (untagged) — an indeterminate step can be reconciled by the host (Phase 2904), and what rode the draft (Phases 2905, 2906)
 
 **Class: breaking.** `v0.18.0` is tagged, so the change opens 0.19.0; the slot is a DRAFT, and tagging `v0.19.0` is
 the release gesture, a separate recorded act. The surface guard over `Fuaran.Program.Server` reports one
@@ -137,6 +137,37 @@ wire specification does not carry the signed record.
 **What did not move.** Every unbound pair: its preimage, its encoded record and its signature are byte for byte
 as before, and it verifies under `BindingCheck.Neither` as it did. D15's ruling, the demanded document and its
 wire, `Demanded.check`, and the corpus.
+
+### Rides the draft: a signed envelope names the one it replaces (Phase 2906)
+
+**Class: breaking — rides `0.19.0`**, whose class is already breaking, so the slot does not advance. The surface
+guard over `Fuaran.Program.Bounded` reports one member retyped (`EnvelopeBinding`'s constructor) and one
+added-but-breaking (the record field `EnvelopeBinding.Predecessor`), beside eleven additive ones (the
+`LineageRefusal` union, `SignedEnvelope.digest` and `SignedEnvelope.lineage`); `Fuaran.Program.Server` does not
+move. `DECISIONS.md` D78 records the design.
+
+**What a consumer gains.**
+
+- **A predecessor.** `EnvelopeBinding.Predecessor = Some (SignedEnvelope.digest replaced)` signs a bound pair as
+  the successor of `replaced`. The digest is the tree hash's SHA-256 over the replaced pair's preimage, in the
+  same `sha256:` form, and it rides inside the successor's preimage as the binding's last member, so a tampered
+  predecessor is a `BadSignature`.
+- **A lineage check.** `SignedEnvelope.lineage successor predecessor` answers `Ok ()` when the successor names
+  exactly that predecessor, and otherwise `LineageRefusal.NoPredecessor held` or
+  `LineageRefusal.WrongPredecessor(named, held)`. It verifies neither signature: verify both pairs first.
+
+**What a consumer pays.**
+
+- **`EnvelopeBinding` gains `Predecessor`.** A record literal needs the field (`Predecessor = None` keeps the
+  record as Phase 2905 wrote it).
+- **A predecessor that is not a `sha256:` content address is refused at sign**, `SignRefusal.BindingUnusable`,
+  and at read, `wrong-type` at `predecessor`.
+- **Only a bound pair names one.** A version-1 record carrying a `predecessor` member is refused as an undeclared
+  member, never read as unbound.
+
+**What did not move.** Every pair signed before this change: version 1, and version 2 naming no predecessor, are
+byte for byte as before in the preimage, the encoded record and the signature. `BindingCheck`, `VerifyRefusal`,
+`VerifiedEnvelope`'s shape, the demanded document and the program wire specification.
 
 ## 0.18.0 — the query-schema check asks the evaluator package's schema walk (fuaran#2878)
 

@@ -76,6 +76,17 @@ open Fuaran.Core
 //  so is a bound record verified by a host that supplied neither value. No
 //  clock is read here: the instant is the host's, handed in as a number.
 //
+//  ── What it replaces (Phase 2906, DECISIONS.md D78) ─────────────────────────
+//  Two signed pairs for two versions of one program were unrelated documents:
+//  nothing said the second replaced the first. A bound pair may therefore NAME
+//  the pair it replaces, by the digest of that pair's preimage (`digest`: the
+//  tree's own SHA-256, in the same `sha256:` form), as an optional last member
+//  of the binding — inside the preimage, so a tampered predecessor is a bad
+//  signature. `lineage` answers whether a successor names exactly the
+//  predecessor a host holds. It reads carried members only and verifies
+//  neither signature: each pair is `verify`'s, first. Which pair is current,
+//  and any chain longer than one step, are the host's.
+//
 //  ── What this deliberately is not ───────────────────────────────────────────
 //  A new envelope shape. `Demanded.encode` / `decode` are unchanged and the
 //  signed record carries the demanded document's bytes VERBATIM beside the
@@ -86,17 +97,25 @@ open Fuaran.Core
 // ============================================================================
 
 /// Where and when a signed pair is valid (Phase 2905, D77): the audience the
-/// signer vouched for, and the half-open interval `[NotBefore, NotAfter)`.
+/// signer vouched for, and the half-open interval `[NotBefore, NotAfter)`;
+/// and, optionally, the signed pair it replaces (Phase 2906, D78).
 ///
 /// Instants are SECONDS since the Unix epoch, UTC. The unit is fixed here
 /// rather than left to the host, because the signer and the verifier are
 /// different hosts and must read one number the same way. Within ±(10^18 - 1),
 /// the range the wire's canonical decimal text carries; the audience is
 /// compared as an exact string and is never empty.
+///
+/// `Predecessor` is the `digest` of the pair this one replaces, a `sha256:`
+/// content address, or `None` when the signer names none — which says only
+/// that this record claims to replace nothing, never that nothing came before.
+/// Only a bound pair can name one: a replacement is a statement to an audience
+/// from an instant on (D78).
 type EnvelopeBinding =
     { Audience: string
       NotBefore: int64
-      NotAfter: int64 }
+      NotAfter: int64
+      Predecessor: string option }
 
 /// The signed pair, with the signature beside it.
 ///
@@ -128,8 +147,9 @@ type SignRefusal =
     /// recording it would be recording a claim the bytes do not cover.
     | SinkAnsweredForAnotherHead
     /// The binding could never verify (Phase 2905): an empty audience, an
-    /// interval that holds no instant (`NotAfter` at or before `NotBefore`), or
-    /// an instant beyond the range the record carries. Refused before the sink
+    /// interval that holds no instant (`NotAfter` at or before `NotBefore`), an
+    /// instant beyond the range the record carries, or a predecessor that is
+    /// not a `sha256:` content address (Phase 2906). Refused before the sink
     /// is asked, so no key vouches for a record no host could accept.
     | BindingUnusable of binding: EnvelopeBinding
 
@@ -209,6 +229,16 @@ type VerifyRefusal =
     /// The host's clock reads at or after the record's interval closes.
     | Expired of now: int64 * notAfter: int64
 
+/// Why a successor's lineage did not hold against the predecessor a host
+/// holds (Phase 2906, D78). Both carry the digest of the pair the host holds.
+[<RequireQualifiedAccess>]
+type LineageRefusal =
+    /// The successor names no predecessor: it is unbound, or bound without
+    /// one, so it claims to replace nothing.
+    | NoPredecessor of held: string
+    /// The successor names a predecessor, and not the one the host holds.
+    | WrongPredecessor of named: string * held: string
+
 /// A pair that verified: the RECOMPUTED facts, never the carried ones. A
 /// consumer that goes on to check coverage does so against `Projection`, which
 /// the verifier derived from the tree itself. `Binding` is the one carried
@@ -262,11 +292,15 @@ module SignedEnvelope =
         && binding.NotBefore < binding.NotAfter
         && inRange binding.NotBefore
         && inRange binding.NotAfter
+        && binding.Predecessor |> Option.forall ProgramWire.isContentAddress
 
     /// The members the signature covers, rendered once so the preimage and the
     /// record it sits in cannot spell them differently. Instants ride as
     /// canonical decimal TEXT, because the document's integer is 32-bit and a
     /// clock reading is not (the windowed limit's counters made the same call).
+    /// A predecessor (Phase 2906) is the binding's optional LAST member, so a
+    /// bound pair that names none renders version 2's bytes exactly as Phase
+    /// 2905 wrote them.
     let private signedMembers (treeHash: string) (envelope: string) (binding: EnvelopeBinding option) : string =
         let version, bound =
             match binding with
@@ -279,6 +313,9 @@ module SignedEnvelope =
                 + Demanded.q (string binding.NotBefore)
                 + ",\"notAfter\":"
                 + Demanded.q (string binding.NotAfter)
+                + (match binding.Predecessor with
+                   | None -> ""
+                   | Some predecessor -> ",\"predecessor\":" + Demanded.q predecessor)
 
         "\"kind\":"
         + Demanded.q Kind
@@ -297,6 +334,34 @@ module SignedEnvelope =
     /// bound pair's is version 2's, so the two can never be the same string.
     let preimage (treeHash: string) (envelope: string) (binding: EnvelopeBinding option) : string =
         "{" + signedMembers treeHash envelope binding + "}"
+
+    /// The digest a successor names its predecessor by (Phase 2906, D78): the
+    /// SHA-256 of the pair's preimage — the members its signature covers, as
+    /// the record carries them — in the tree hash's own `sha256:` form. Not
+    /// over the key id or the signature, which the preimage does not cover:
+    /// the digest names WHAT was vouched for; whether it was, and by whom, is
+    /// `verify`'s answer.
+    let digest (signed: SignedEnvelope) : string =
+        ProgramWire.ContentAddressPrefix
+        + Hash.sha256Hex (preimage signed.TreeHash signed.Envelope signed.Binding)
+
+    /// Does `successor` name exactly `predecessor` as the pair it replaces?
+    /// Total over both records (Phase 2906, D78).
+    ///
+    /// It verifies NEITHER signature: it compares the predecessor named inside
+    /// the successor's binding with the `digest` of the predecessor's carried
+    /// members, and nothing else. A host verifies each pair with `verify`
+    /// first — the successor's signature is what makes the name it carries the
+    /// signer's, and the predecessor's is what makes the digest name a pair
+    /// someone vouched for. Nor does it say which pair is current, or follow a
+    /// chain: those are the host's.
+    let lineage (successor: SignedEnvelope) (predecessor: SignedEnvelope) : Result<unit, LineageRefusal> =
+        let held = digest predecessor
+
+        match successor.Binding |> Option.bind (fun binding -> binding.Predecessor) with
+        | None -> Error(LineageRefusal.NoPredecessor held)
+        | Some named when named <> held -> Error(LineageRefusal.WrongPredecessor(named, held))
+        | Some _ -> Ok()
 
     /// Sign a CONTENT ADDRESS paired with a demanded projection (Phase 1982,
     /// H1): `sign` without the tree, for a program whose identity is a
@@ -499,8 +564,8 @@ module SignedEnvelope =
     // ─── the record as a wire document ───────────────────────────────────────
 
     /// Encode the signed record as a self-describing JSON document: the signed
-    /// members exactly as the preimage renders them (four, or seven for a bound
-    /// record), then the key id and the signature beside them. Deterministic,
+    /// members exactly as the preimage renders them (four, seven for a bound
+    /// record, or eight when it names a predecessor), then the key id and the signature beside them. Deterministic,
     /// and the demanded document rides inside as a string so its bytes survive
     /// verbatim.
     let encode (signed: SignedEnvelope) : string =
@@ -515,7 +580,27 @@ module SignedEnvelope =
     let private declared =
         [ "kind"; "version"; "treeHash"; "envelope"; "keyId"; "signature" ]
 
-    let private declaredBound = declared @ [ "audience"; "notBefore"; "notAfter" ]
+    let private declaredBound =
+        declared @ [ "audience"; "notBefore"; "notAfter"; "predecessor" ]
+
+    /// A bound record's predecessor (Phase 2906): an optional member, absent
+    /// when the signer named none, and a `sha256:` content address when present.
+    let private predecessorOf root : Result<string option, DemandedDecodeFailure> =
+        match root with
+        | JObj fields when fields |> List.exists (fun (name, _) -> name = "predecessor") ->
+            Demanded.requireString (Some BoundVersion) "predecessor" "predecessor" root
+            |> Result.bind (fun predecessor ->
+                if ProgramWire.isContentAddress predecessor then
+                    Ok(Some predecessor)
+                else
+                    Demanded.failWith
+                        DemandedDefect.WrongType
+                        (Some BoundVersion)
+                        "predecessor"
+                        ("member 'predecessor' is not a '"
+                         + ProgramWire.ContentAddressPrefix
+                         + "' content address"))
+        | _ -> Ok None
 
     /// A bound record's instant, in canonical decimal text only — the reading
     /// the windowed limit's counters use, so one number has one spelling.
@@ -532,7 +617,7 @@ module SignedEnvelope =
                     ("member '" + name + "' is not an instant in canonical decimal text"))
 
     /// The binding a record of `version` carries: none at version 1, and at
-    /// version 2 the three members, refused whole when no host could accept
+    /// version 2 the three members and an optional predecessor, refused whole when no host could accept
     /// them — a record no signer here writes.
     let private bindingOf (version: int) root : Result<EnvelopeBinding option, DemandedDecodeFailure> =
         if version = Version then
@@ -543,10 +628,13 @@ module SignedEnvelope =
                 requireInstant "notBefore" root
                 |> Result.bind (fun notBefore ->
                     requireInstant "notAfter" root
-                    |> Result.map (fun notAfter ->
-                        { Audience = audience
-                          NotBefore = notBefore
-                          NotAfter = notAfter })))
+                    |> Result.bind (fun notAfter ->
+                        predecessorOf root
+                        |> Result.map (fun predecessor ->
+                            { Audience = audience
+                              NotBefore = notBefore
+                              NotAfter = notAfter
+                              Predecessor = predecessor }))))
             |> Result.bind (fun binding ->
                 if usable binding then
                     Ok(Some binding)

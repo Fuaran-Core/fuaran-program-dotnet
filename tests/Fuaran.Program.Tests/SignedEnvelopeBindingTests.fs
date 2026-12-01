@@ -77,18 +77,23 @@ let private year = 365L * day
 let private binding: EnvelopeBinding =
     { Audience = "deploy:production"
       NotBefore = t0
-      NotAfter = t0 + 30L * day }
+      NotAfter = t0 + 30L * day
+      Predecessor = None }
 
-let private signWith (binding: EnvelopeBinding option) =
+let private signTree (binding: EnvelopeBinding option) (root: ToyNode) =
     let sink, _ = signer "operator" "secret"
 
-    match SignedEnvelope.sign witness.State sink binding project tree with
+    match SignedEnvelope.sign witness.State sink binding project root with
     | Ok signed -> signed
     | Error refusal -> failtestf "sign refused: %A" refusal
 
-let private verifyWith (check: BindingCheck) (signed: SignedEnvelope) =
-    SignedEnvelope.verify witness.State (verifierFor ()) (Some key) check project tree signed
+let private signWith (binding: EnvelopeBinding option) = signTree binding tree
+
+let private verifyTree (check: BindingCheck) (root: ToyNode) (signed: SignedEnvelope) =
+    SignedEnvelope.verify witness.State (verifierFor ()) (Some key) check project root signed
     |> Async.RunSynchronously
+
+let private verifyWith (check: BindingCheck) (signed: SignedEnvelope) = verifyTree check tree signed
 
 let private refusalOf (result: Result<VerifiedEnvelope, VerifyRefusal>) =
     match result with
@@ -406,4 +411,298 @@ let tests =
                    |> refusalOf)
                   (VerifyRefusal.Expired(t0 + year, binding.NotAfter))
                   "the registry form judges the interval too"
+          } ]
+
+// ─── a signed envelope names the one it replaces (Phase 2906, D78) ───────────
+//
+// Two signed pairs for two versions of one program were unrelated documents. A
+// bound pair may now name the pair it replaces, by the digest of that pair's
+// preimage, inside its own preimage; `lineage` answers whether a successor
+// names exactly the predecessor a host holds. This pins:
+//
+//  1. Pairs signed before this phase, at version 1 and version 2, verify
+//     unchanged: their preimages are pinned as Phase 2905 wrote them.
+//  2. A successor passes the lineage check against its predecessor and is
+//     refused against any other, and one naming none is refused by name.
+//  3. A tampered, grafted or stripped predecessor fails the SIGNATURE.
+//  4. A pair with a predecessor and one without never share a preimage.
+//  5. The check verifies neither signature, and the digest is the tree's hash
+//     over the preimage.
+//  6. Only a bound pair names one: the wire, and the sign-time refusal.
+
+/// JSON string escaping for the hand-built preimages below: the toy tree's
+/// strings carry quotes and nothing else that needs escaping.
+let private quoted (s: string) =
+    "\"" + s.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\""
+
+/// A replanned tree: the same root with one more handler.
+let private replanned: ToyNode =
+    { tree with
+        Handlers = [ "tap", Beep 2; "hold", Hush ] }
+
+/// The successor's binding: the next thirty days, naming `predecessor`.
+let private successorBinding (predecessor: SignedEnvelope) : EnvelopeBinding =
+    { binding with
+        NotBefore = binding.NotAfter
+        NotAfter = binding.NotAfter + 30L * day
+        Predecessor = Some(SignedEnvelope.digest predecessor) }
+
+[<Tests>]
+let lineageTests =
+    testList
+        "a signed envelope names the one it replaces (Phase 2906, D78)"
+        [ test "pairs signed before this phase verify unchanged, at version 1 and version 2" {
+              let address = SignedEnvelope.treeHash witness.State tree
+              let envelope = Demanded.encode (project tree)
+
+              let v1 =
+                  "{\"kind\":\"signed-demanded\",\"version\":1,\"treeHash\":"
+                  + quoted address
+                  + ",\"envelope\":"
+                  + quoted envelope
+                  + "}"
+
+              let v2 =
+                  "{\"kind\":\"signed-demanded\",\"version\":2,\"treeHash\":"
+                  + quoted address
+                  + ",\"envelope\":"
+                  + quoted envelope
+                  + ",\"audience\":\"deploy:production\",\"notBefore\":\"1764547200\",\"notAfter\":\"1767139200\"}"
+
+              Expect.equal (SignedEnvelope.preimage address envelope None) v1 "version 1's preimage, byte for byte"
+
+              Expect.equal
+                  (SignedEnvelope.preimage address envelope (Some binding))
+                  v2
+                  "version 2's preimage without a predecessor, byte for byte as Phase 2905 wrote it"
+
+              // Records as a signer wrote them before this phase: the signature
+              // over the pinned bytes, not over anything this phase renders.
+              let old (binding: EnvelopeBinding option) (head: string) =
+                  { TreeHash = address
+                    Envelope = envelope
+                    Binding = binding
+                    KeyId = "operator"
+                    Signature = signatureOf "secret" head }
+
+              match verifyWith BindingCheck.Neither (old None v1) with
+              | Ok verified -> Expect.isNone verified.Binding "the version-1 pair verifies, unbound"
+              | Error refusal -> failtestf "a version-1 pair refused: %A" refusal
+
+              match verifyWith (BindingCheck.Within(binding.Audience, t0 + day)) (old (Some binding) v2) with
+              | Ok verified -> Expect.equal verified.Binding (Some binding) "the version-2 pair verifies, naming none"
+              | Error refusal -> failtestf "a version-2 pair refused: %A" refusal
+
+              for record in [ old None v1; old (Some binding) v2 ] do
+                  let text = SignedEnvelope.encode record
+                  Expect.isFalse (text.Contains "predecessor") "neither record carries a predecessor member"
+                  Expect.equal (SignedEnvelope.decode text) (Ok record) "and each reads back as it was"
+          }
+
+          test "a successor naming its predecessor passes against that predecessor and is refused against any other" {
+              let predecessor = signWith (Some binding)
+              let successor = signTree (Some(successorBinding predecessor)) replanned
+
+              Expect.equal (SignedEnvelope.lineage successor predecessor) (Ok()) "the predecessor it names"
+
+              match verifyTree (BindingCheck.Within(binding.Audience, binding.NotAfter + day)) replanned successor with
+              | Ok verified ->
+                  Expect.equal
+                      (verified.Binding |> Option.bind (fun b -> b.Predecessor))
+                      (Some(SignedEnvelope.digest predecessor))
+                      "the verified binding names the predecessor"
+              | Error refusal -> failtestf "the successor refused: %A" refusal
+
+              let others =
+                  [ "an unbound pair of the same tree", signWith None
+                    "a pair bound for another audience",
+                    signWith (
+                        Some
+                            { binding with
+                                Audience = "deploy:test" }
+                    )
+                    "a pair of the replanned tree", signTree (Some binding) replanned
+                    "the successor itself", successor ]
+
+              for name, other in others do
+                  Expect.equal
+                      (SignedEnvelope.lineage successor other)
+                      (Error(
+                          LineageRefusal.WrongPredecessor(
+                              SignedEnvelope.digest predecessor,
+                              SignedEnvelope.digest other
+                          )
+                      ))
+                      name
+          }
+
+          test "a successor that names no predecessor is refused when one is expected" {
+              let predecessor = signWith (Some binding)
+              let held = SignedEnvelope.digest predecessor
+
+              Expect.equal
+                  (SignedEnvelope.lineage (signTree None replanned) predecessor)
+                  (Error(LineageRefusal.NoPredecessor held))
+                  "an unbound pair names none"
+
+              Expect.equal
+                  (SignedEnvelope.lineage (signTree (Some binding) replanned) predecessor)
+                  (Error(LineageRefusal.NoPredecessor held))
+                  "nor does a bound pair that does not say"
+          }
+
+          test "a tampered, grafted or stripped predecessor fails the signature" {
+              let predecessor = signWith (Some binding)
+              let other = signWith None
+              let named = successorBinding predecessor
+              let successor = signTree (Some named) replanned
+              let check = BindingCheck.Within(binding.Audience, binding.NotAfter + day)
+
+              let forged =
+                  [ "tampered",
+                    { successor with
+                        Binding =
+                            Some
+                                { named with
+                                    Predecessor = Some(SignedEnvelope.digest other) } }
+                    "stripped",
+                    { successor with
+                        Binding = Some { named with Predecessor = None } } ]
+
+              for name, record in forged do
+                  match verifyTree check replanned record with
+                  | Error(VerifyRefusal.BadSignature(carried, recomputed)) ->
+                      Expect.equal carried recomputed "the tree did not move; the bytes are forged"
+                  | other -> failtestf "a %s predecessor: %A" name other
+
+              // A tampered predecessor also fails the lineage check: the name the
+              // signature no longer covers is not the predecessor's either.
+              Expect.equal
+                  (SignedEnvelope.lineage (snd forged.Head) predecessor)
+                  (Error(
+                      LineageRefusal.WrongPredecessor(SignedEnvelope.digest other, SignedEnvelope.digest predecessor)
+                  ))
+                  "the tampered name is refused by the lineage check too"
+
+              let unnamed = signTree (Some { named with Predecessor = None }) replanned
+
+              match verifyTree check replanned { unnamed with Binding = Some named } with
+              | Error(VerifyRefusal.BadSignature _) -> ()
+              | other -> failtestf "a grafted predecessor: %A" other
+          }
+
+          test "a pair with a predecessor and one without never share a preimage" {
+              let predecessor = signWith (Some binding)
+              let named = successorBinding predecessor
+              let unnamed = { named with Predecessor = None }
+              let address = SignedEnvelope.treeHash witness.State replanned
+              let envelope = Demanded.encode (project replanned)
+
+              let withHead = SignedEnvelope.preimage address envelope (Some named)
+              let withoutHead = SignedEnvelope.preimage address envelope (Some unnamed)
+
+              Expect.notEqual withHead withoutHead "the predecessor is inside the preimage"
+              Expect.stringStarts withHead "{\"kind\":\"signed-demanded\",\"version\":2," "still version 2"
+
+              Expect.stringEnds
+                  withHead
+                  (",\"predecessor\":" + quoted (SignedEnvelope.digest predecessor) + "}")
+                  "the predecessor is the binding's last member"
+
+              Expect.notEqual
+                  (SignedEnvelope.preimage address envelope None)
+                  withHead
+                  "nor does an unbound pair's preimage"
+
+              // An audience spelled to imitate a predecessor is still one
+              // escaped string.
+              let imitating =
+                  { unnamed with
+                      Audience = "a\",\"predecessor\":\"" + SignedEnvelope.digest predecessor }
+
+              Expect.notEqual
+                  (SignedEnvelope.preimage address envelope (Some imitating))
+                  withHead
+                  "an audience cannot forge a predecessor"
+          }
+
+          test "the lineage check verifies neither signature, and the digest is the tree's hash over the preimage" {
+              let predecessor = signWith (Some binding)
+              let successor = signTree (Some(successorBinding predecessor)) replanned
+
+              Expect.equal
+                  (SignedEnvelope.digest predecessor)
+                  ("sha256:"
+                   + Hash.sha256Hex (
+                       SignedEnvelope.preimage predecessor.TreeHash predecessor.Envelope predecessor.Binding
+                   ))
+                  "the SHA-256 the tree hash uses, over the preimage"
+
+              Expect.isTrue
+                  (ProgramWire.isContentAddress (SignedEnvelope.digest predecessor))
+                  "a content address in the tree hash's form"
+
+              let unsigned (signed: SignedEnvelope) =
+                  { signed with
+                      KeyId = "nobody"
+                      Signature = "not a signature" }
+
+              Expect.equal
+                  (SignedEnvelope.digest (unsigned predecessor))
+                  (SignedEnvelope.digest predecessor)
+                  "the digest covers neither the key id nor the signature"
+
+              Expect.equal
+                  (SignedEnvelope.lineage (unsigned successor) (unsigned predecessor))
+                  (Ok())
+                  "it pairs two records and nothing more: whether each was vouched for is verify's answer, asked first"
+          }
+
+          test "only a bound pair names a predecessor: the wire, and the refusal at sign" {
+              let predecessor = signWith (Some binding)
+              let successor = signTree (Some(successorBinding predecessor)) replanned
+              let text = SignedEnvelope.encode successor
+
+              Expect.equal (SignedEnvelope.decode text) (Ok successor) "a successor round-trips"
+
+              let defectOf (text: string) =
+                  match SignedEnvelope.decode text with
+                  | Error failure -> failure.Defect, failure.Field
+                  | Ok signed -> failtestf "decoded: %A" signed
+
+              let unboundText = SignedEnvelope.encode (signWith None)
+
+              Expect.equal
+                  (defectOf (
+                      unboundText.Replace(
+                          ",\"keyId\"",
+                          ",\"predecessor\":" + quoted (SignedEnvelope.digest predecessor) + ",\"keyId\""
+                      )
+                  ))
+                  (DemandedDefect.UndeclaredMember, "predecessor")
+                  "a version-1 record naming a predecessor is refused, never read as unbound"
+
+              let named = quoted (SignedEnvelope.digest predecessor)
+
+              Expect.equal
+                  (defectOf (text.Replace("\"predecessor\":" + named, "\"predecessor\":\"replaces the last one\"")))
+                  (DemandedDefect.WrongType, "predecessor")
+                  "a predecessor is a content address"
+
+              Expect.equal
+                  (defectOf (text.Replace("\"predecessor\":" + named, "\"predecessor\":null")))
+                  (DemandedDefect.WrongType, "predecessor")
+                  "and never null"
+
+              let sink, asked = signer "operator" "secret"
+
+              let unusable =
+                  { binding with
+                      Predecessor = Some "the last one" }
+
+              match SignedEnvelope.sign witness.State sink (Some unusable) project tree with
+              | Error(SignRefusal.BindingUnusable refused) -> Expect.equal refused unusable "the binding is named"
+              | other -> failtestf "a predecessor that is no digest signed: %A" other
+
+              Expect.isEmpty asked "the sink was never asked"
           } ]

@@ -6195,3 +6195,70 @@ signed record and does not move.
 `Fuaran.Program.Bounded` reports ten members removed or retyped and eleven added-but-breaking, and over
 `Fuaran.Program.Server` four retyped. It rides the 0.19.0 draft (Phase 2904), whose class is already breaking.
 `STABILITY.md` 0.19.0 lists what a consumer meets.
+
+## D78 — A bound signed pair can NAME the pair it replaces: the binding gains an optional last member, `Predecessor`, the digest of the replaced pair's preimage in the tree hash's own `sha256:` form, inside the preimage, so a tampered predecessor is a bad signature and a pair that names one never shares a preimage with one that does not; only a bound pair can name one, and a pair that names none claims to replace nothing; a total lineage check (`SignedEnvelope.lineage`) answers whether a successor names exactly the predecessor a host holds, refusing a wrong one and a missing one by name, and verifies neither signature; every pair signed before this ruling, at version 1 and version 2, is byte for byte as it was (2026-12-01)
+
+**2026-12-01. Phase 2906.**
+
+**Context.** D77 lets a signer say where and when a pair is valid. Two signed pairs for two versions of one program
+were still unrelated documents: nothing in either said that the second replaced the first, so a host holding both
+could not tell a replanned program from an unrelated one signed by the same key. The premise was checked at the
+working head, with Phase 2905 landed: the record, its binding, the preimage and the decoder's member sets named
+no other signed pair.
+
+**The ruling.**
+
+1. **What the digest is taken over: the predecessor's PREIMAGE, not its signature.** `SignedEnvelope.digest` is
+   `sha256:` and the SHA-256 of `preimage treeHash envelope binding`, over the members the record carries. The
+   preimage is exactly what the predecessor's signer vouched for, and nothing else: the key id and the signature
+   are outside it. Taking the signature too was considered and refused. A signature is the host's crypto's bytes
+   and need not be deterministic, so one statement re-signed, or counter-signed under a second key, would answer
+   to several digests; and whether a pair was vouched for, and by whom, is `verify`'s answer, which the host asks
+   of the predecessor separately. The digest names WHAT was vouched for. The hash is the one the record already
+   uses for the tree, `Fuaran.Core.Hash.sha256Hex`, rendered as the tree hash is (`ProgramWire.ContentAddressPrefix`),
+   so it is Fable-clean and the same bytes on every runtime; no new hash and no cryptography enter this
+   repository. A record whose carried bytes were re-serialised after signing is a different record, and its
+   digest says so.
+2. **Where it enters the preimage: the binding's optional LAST member.** `EnvelopeBinding` gains
+   `Predecessor: string option`, rendered after `notAfter` as `"predecessor"` when present and not at all when
+   absent. The record stays at version 2: a bound pair that names no predecessor renders version 2's bytes
+   exactly as D77 wrote them, so every bound pair signed before this ruling still verifies, and a pair that names
+   one renders a strict extension of them, each member an escaped string in a fixed order, so the two can never be
+   the same preimage. A version 3 for the same fact was considered and refused: it would add a version for one
+   optional member, and the next optional member would need a fourth. Unlike D77's block, the predecessor is
+   optional within its block, because "this replaces nothing" is a true and common statement, where an audience
+   without an interval was a hole.
+3. **Only a bound pair names a predecessor.** A replacement is a statement made to an audience from an instant
+   on: the successor's interval is what tells a host when the replacement holds, and its audience for whom. An
+   unbound pair is valid for every host at every instant, so "this replaces that" would be claimed for all of
+   them forever, and a host could act on nothing in it but the digest. Carrying the predecessor inside the
+   binding makes an unbound successor unrepresentable rather than refused, and it leaves version 1 closed: its
+   member set does not move, and a version-1 record carrying a `predecessor` member is refused
+   `undeclared-member`, never read as unbound, on D77's ground. A signer that wants a long-lived successor says so
+   with a long interval.
+4. **What a host reads when none is named.** `Predecessor = None`, and every unbound pair, claims to replace
+   nothing. That is the record's statement, not evidence that nothing came before it: an origin of a line and a
+   signer that did not say read alike. The lineage check refuses such a successor `NoPredecessor` when the host
+   expected a predecessor.
+5. **The lineage check.** `SignedEnvelope.lineage successor predecessor : Result<unit, LineageRefusal>` is total
+   over both records. It compares the predecessor named in the successor's binding with `digest predecessor`, and
+   answers `Ok ()`, `NoPredecessor held` (the successor names none) or `WrongPredecessor(named, held)` (it names
+   another), each carrying the digest of the pair the host holds. It verifies NEITHER signature, and its doc
+   comment says so: a host verifies each pair with `verify` first, the successor's signature being what makes the
+   name it carries the signer's and the predecessor's what makes the digest name a pair someone vouched for. It
+   keeps no chain, decides no current pair and carries no state forward: those are the host's.
+6. **Signing and reading.** A predecessor that is not a `sha256:` content address is refused at sign,
+   `SignRefusal.BindingUnusable`, before the sink is asked (D77's rule 5, extended); the decoder reads the member
+   only at version 2, as a content address, and refuses any other value `wrong-type` at `predecessor`.
+   Verification does not move: the carried binding, now with its predecessor, goes into the recomputed preimage,
+   so a tampered, grafted or stripped predecessor is a `BadSignature`, judged before anything carried is believed.
+
+**What did not move.** D15 and D77 stand. Version 1 and version 2 without a predecessor are byte for byte as they
+were, in the preimage, the encoded record and the signature; `BindingCheck`, `VerifyRefusal` and
+`VerifiedEnvelope`'s shape do not move. The demanded document, its wire and the program wire specification do not
+move.
+
+**Class.** Breaking, riding the 0.19.0 draft, whose class is already breaking (D76, D77): `EnvelopeBinding` gains a
+record field, which the surface guard over `Fuaran.Program.Bounded` reports as one constructor retyped and one
+field added-but-breaking; `LineageRefusal`, `SignedEnvelope.digest` and `SignedEnvelope.lineage` are additive. The
+surface over `Fuaran.Program.Server` does not move. `STABILITY.md` 0.19.0 lists what a consumer meets.
