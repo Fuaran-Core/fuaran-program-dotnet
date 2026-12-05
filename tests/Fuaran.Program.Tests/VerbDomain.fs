@@ -501,6 +501,38 @@ let witness: ProgramWitness<FileMap, FileOp, Unfilled, Unfilled> =
       Walk = Unfilled
       Dispatch = Unfilled }
 
+// ─── handlers the tests share ───────────────────────────────────────────────
+
+/// Handlers written in the verb, shared by the tests that run them
+/// (`VerbWitnessTests`) and the tests that read them (`OutlineTests`).
+module Handlers =
+    /// The verb: check the note exists, read it, write the archive copy, delete
+    /// the old one, check it is gone, publish.
+    let archive: Handler<Nothing, FileOp> =
+        { Name = "archive"
+          Stages =
+            [ Effect(ServerEffect.ApplyOps [ Check(Exists "notes/x.md"); Read "notes/x.md" ])
+              Effect(ServerEffect.ApplyOps [ Write("notes/archive/x.md", "archived"); Delete "notes/x.md" ])
+              Effect(ServerEffect.ApplyOps [ Check(Missing "notes/x.md"); Publish "origin" ]) ] }
+
+    /// The verb's two-arm construct, IN Program: migrate the note if it is
+    /// there, create it (and leave a marker) if not, then publish. The exit
+    /// assertion — no marker — holds after the true arm and fails after the
+    /// false arm, which is the Janus discipline the inverse rests on.
+    let migrate: Handler<Nothing, FileOp> =
+        { Name = "migrate"
+          Stages =
+            [ Effect(
+                  ServerEffect.ApplyOps
+                      [ Branch(
+                            Exists "notes/x.md",
+                            [ Write("notes/x.md", "migrated") ],
+                            [ Write("notes/x.md", "created"); Write("notes/created.marker", "") ],
+                            Some(Missing "notes/created.marker")
+                        )
+                        Publish "origin" ]
+              ) ] }
+
 // ─── the world, and the performer over it ───────────────────────────────────
 
 /// The receipt vocabulary the verb's performer answers in, and the contract

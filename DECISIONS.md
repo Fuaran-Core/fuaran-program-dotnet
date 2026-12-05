@@ -6546,3 +6546,107 @@ phase's file.
 
 **Additive.** Eight module functions; no union case, record field or existing member moves. `Demanded.Version`,
 the program wire and every `.fst` are as they were.
+
+## D83 — A handler document reads as an OUTLINE: `HandlerWire.outline` decodes the document as a received handler is decoded and walks every stage and every op through the state witness's `View`, producing a structured form (`HandlerOutline`) and its text (`HandlerOutline.render`) from that one value; the words for an op are the DOMAIN's, supplied to the projection as a function (`'Op -> string`) rather than added to the state witness; every string the outline did not write is rendered as data, quoted and cut at 120 characters; the reach beside each op is the argument policy's own reading, so the outline, the gate and the demanded document agree by construction and a test holds them to it; a compute stage is named and not opened; additive (2026-12-05)
+
+**2026-12-05. Phase 2834.**
+
+**Context.** A handler document shows SHAPE and not meaning. `{"$type":"Require","check":"not-draft"}` says nothing
+about what `not-draft` tests, and the answer lives in the witness, in another file, in another process. A reviewer
+asked to approve a received program, or a signed act over one, needed its source. The demanded document says what
+a handler may reach, but not in what order, under which condition, or what it refuses.
+
+**Premises checked against the tree first.**
+
+- **Held:** `OpView` has seven cases, `Load` last (Phase 2829, D79). The outline names a load as a step planned and
+  never performed, and still shows its reach: the policy reads a load's reach as it reads an edit's.
+- **Held:** `StateWitness.simple` (D81) and `ProgramWire.steps` (D82) are on the tree; the worked example's
+  vocabulary is re-declared in the tests on the second and its witness built with the first.
+- **Held:** a wire-carried handler's strings are untrusted (the placement's rule, `HandlerWire`'s header), and a
+  document outside the domain's vocabulary is refused at decode (`ProgramWire.decodeOp`,
+  `malformed-referenced-value`).
+- **Sharpened: "the outline and the demanded document agree on reach".** The demanded document reads an op's reach
+  over the op and every op `OpView.beneath` it, and for a LITERAL `Each` that is the lowered body, every element
+  substituted, never the body as written. An outline shows the body as written, placeholder standing, because that
+  is what a reviewer reads. The two are reconciled by carrying the lowered reach on the `Each` itself
+  (`OutlineCollection.Literal`), shown on its line as "over its elements it reaches …"; the body's own reach lines
+  show the standing addresses and are not counted again.
+- **Sharpened: the demanded document carries reach as REACH only for the arms whose arguments are names an op or a
+  finding reaches** (`ApplyOps`, `EmitPatch`, `Report`). A host call's arguments, a query's sources and a
+  notification's channel are carried as functions and channels. The outline shows each arm's arguments as the
+  argument policy reads them (`ServerArgumentPolicy.arguments`), and the join is asserted against the policy for
+  every arm and against the document's reach for the arms it states reach for.
+- **Held, with a scope boundary: the worked example's handler outlines as its legacy function reads.** The example
+  (`samples/archive-report/Program.fs`) is not this phase's file. It views its load as an edit and keys its steps by
+  member name; its vocabulary is mirrored step for step in `OutlineTests.fs`, its load viewed as a load (D79), and
+  its outline pinned: a load, two guards with their refusals, a branch whose true arm writes, deletes and appends at
+  named paths, and the exit assertion the example's branch carries.
+- **Refuted: `tests/Fuaran.Program.Tests/` is new.** It is the repository's test project; a file is added to it.
+
+**Where the words come from: a function supplied to the projection.** Two places were considered.
+
+(a) **A member on the state witness** (`Describe: 'Op -> string`). The words would travel with the witness, and a
+host holding one would always have the other. But the state witness is what PLANS: every member is read by the
+handler, the policy, the undo run or the durable interpreter, and a description is read by none of them. A record
+field is breaking for every domain (every witness literal needs it), and `StateWitness.simple` would take a sixth
+argument for a member nothing that runs reads.
+
+(b) **A function the projection takes** (`HandlerWire.outline witness describe document`). Additive: no witness
+moves. The words sit beside the witness, where a domain that wants its programs reviewed writes them once, as the
+example's tests do. A host that outlines with no words of the domain's can pass `fun _ -> ""`, and the outline is
+still the shape, the reach and the refusals, which is what Program can state without the domain.
+
+**The ruling is (b).** The description is a presentation of the op for a reader, not a fact the plan reads, and the
+doctrine's smallest correct change keeps it off the contract every domain implements. If a second consumer of the
+words appears — a signed approval that binds them, say — that is the evidence for (a), and it would be a breaking
+change made then, with the reason.
+
+**The discipline on the words.** A reach's: the domain's own words, never an operand's payload. "write the file",
+never the file's content; the paths an op touches are in its reach beside the words, already. Program cannot check
+it, as it cannot check that a reach is honest; it renders the words as data (below), so a domain that breaks the
+discipline puts document text into a quoted value and never into a sentence. `describe` is asked of every op the
+outline names as a step or a condition — an edit, a load, a guard, a branch's entry and exit — and never of a flow
+op, whose shape Program states from the view.
+
+**The projection.** `HandlerWire.outlineOf witness describe handler` walks the stages; an effect stage's ops are
+walked through `View`, to exhaustion, as `OpView.beneath` walks them: an edit, a load and a guard as steps with
+their words and reach; a `Choose` with its condition, both arms (an empty arm reads "nothing") and its exit
+assertion; a `Repeat` with its count; an `Each` with its collection (literal elements, or a stored collection's name
+and ceiling) and its placeholder; a `Let` with the value's name, as the demanded document names it. An op's OWN reach
+is read through `ServerArgumentPolicy.reachOfOp` over a view that opens nothing, so the ops beneath a flow op are
+outlined beneath it rather than folded into its line, and no second reading of a reach is written.
+`HandlerWire.outline witness describe json` decodes the document with `decodeHandler` first: a document the host
+would refuse — an unknown op, an unknown effect arm, an undeclared member, a root of another kind — is refused with
+the same refusal and never outlined. Total and deterministic: the same document and the same words read the same
+way. The text is `HandlerOutline.render` of the structured form, so the two cannot disagree; the structured form
+keeps every string whole, for a reader that renders it its own way.
+
+**Untrusted strings.** Every word in the text is Program's (`handler`, `stage`, `edit`, `load`, `require`,
+`choose on`, `when it holds`, `repeat`, `for each`, `let`, `reaches`, an effect's discriminator). Every string Program
+did not write — the handler's name, a capability that names a host function, a landing slot, an argument and its
+value, a placeholder, a collection's or a value's name, a literal element, and the domain's words — is rendered by
+`HandlerOutline.quoted`: cut at `MaxShownLength` (120) characters, never inside a surrogate pair, then written as a
+JSON string by the canonical writer, so a quote, a newline or a control character is escaped (`\u000a`) and a
+document cannot add a line, a step or a sentence to its own outline. A cut value says how much was cut, outside the
+quotes. A payload — a write's content, a notification's payload, a finding's message — is not shown at all: it is
+not in any reach, and the words are held not to carry it.
+
+**The join.** `HandlerOutline.reach` lists every reach the outline shows, paired with its stage's capability, a
+literal `Each` counted over its elements. `OutlineTests` holds it equal to the argument policy's reading of every
+effect stage and to the demanded document's reach, over the verb witness's handlers, the worked example's, a grid
+handler (a store-bound loop, a value, a branch, a literal range; its collections and values also agree with the
+document's iterations and values) and a toy handler with a compute stage.
+
+**A compute stage is named and not opened.** Its action is the dispatch axis's, which this package never matches
+(D1, and the source guard that holds it); outlining it would need the domain's words for actions and for
+expressions, a second description, and no consumer has asked for one. The outline says "Compute (an action of the
+dispatch axis, not outlined)", so a reviewer sees that a stage exists and is not told what it does; its demand is in
+the demanded document's client tier already. A later outline of actions would add a case's content, not a case.
+
+**What did not move.** The state witness and every witness written against it, `OpView`, the demanded document and
+`Demanded.Version`, the program wire and its specification, the argument policy, every `.fst`. The worked example is
+untouched.
+
+**Class.** Additive: new types (`HandlerOutline`, `OutlineStage`, `OutlineEffect`, `OutlineStep`,
+`OutlineCondition`, `OutlineCollection`), a new module (`HandlerOutline`) and two new functions on `HandlerWire`, in
+`Fuaran.Program.Server`; no union case, record field or existing member moves. It rides the `0.19.0` draft.

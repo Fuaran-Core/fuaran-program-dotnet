@@ -50,7 +50,7 @@ first sweep.
 | `integer-only` | profile, **PROPOSED** | 1 | `toy` |
 <!-- /witness-coverage -->
 
-## 0.19.0 — DRAFT (untagged) — an indeterminate step can be reconciled by the host (Phase 2904), and what rode the draft (Phases 2905, 2906, 2829, 2830, 2831, 2832)
+## 0.19.0 — DRAFT (untagged) — an indeterminate step can be reconciled by the host (Phase 2904), and what rode the draft (Phases 2905, 2906, 2829, 2830, 2831, 2832, 2834)
 
 **Class: breaking.** `v0.18.0` is tagged, so the change opens 0.19.0; the slot is a DRAFT, and tagging `v0.19.0` is
 the release gesture, a separate recorded act. The surface guard over `Fuaran.Program.Server` reports one
@@ -280,6 +280,35 @@ moves. `Demanded.Version` does not move and neither does the program wire. `DECI
 
 **What did not move.** Every existing member, the demanded document, the program wire and every `.fst`. The verb
 witness in this repository's tests is re-expressed on the declaration and writes the same bytes it wrote before.
+
+### Rides the draft: a handler document reads as an outline (Phase 2834)
+
+**Class: additive — rides `0.19.0`**, whose class is already breaking, so the slot does not advance. New types and
+functions in `Fuaran.Program.Server` only; no union case, record field or existing member moves, and no witness is
+asked for anything new: the words for an op are supplied to the projection, not added to the state witness.
+`Demanded.Version` does not move and neither does the program wire. `DECISIONS.md` D83 records the ruling.
+
+**What a consumer gains.**
+
+- **`HandlerWire.outline witness describe document`**, the outline of a handler DOCUMENT, decoded exactly as a
+  received handler is: a document the host would refuse is refused with the same `WireRefusal`, never outlined.
+  **`HandlerWire.outlineOf witness describe handler`**, the same of a handler value. `describe: 'Op -> string` is
+  the domain's words for an op, asked of every edit, load, guard and branch condition, and held to a reach's
+  discipline: no operand's payload.
+- **`HandlerOutline`**, the structured form: its stages (`OutlineStage.Compute`, or `OutlineStage.Effect` with the
+  arm's kind, capability, landing slot and own reach), and each op as an `OutlineStep` — `Edit`, `Load`, `Require`,
+  `Choose` (condition, both arms, exit assertion), `Repeat`, `Each` (`OutlineCollection.Literal` with the reach over
+  its elements, or `Stored` with the collection's name and ceiling) and `Let` — each with its own reach as the
+  argument policy reads it.
+- **`HandlerOutline.render`**, the outline as indented text written from that value; every string the document or
+  the domain supplied is quoted by `HandlerOutline.quoted` (JSON-escaped, cut at `HandlerOutline.MaxShownLength`,
+  120 characters). **`HandlerOutline.reach`**, every reach the outline shows, with its capability, as
+  `OpReachDemand`s: the argument policy's reading, and the demanded document's for the arms it states reach for.
+
+**What a consumer pays.** Nothing: no existing member changes.
+
+**What did not move.** The state witness, `OpView`, the argument policy, the demanded document, the program wire and
+every `.fst`. A compute stage is named in an outline and its action not opened.
 
 ## 0.18.0 — the query-schema check asks the evaluator package's schema walk (fuaran#2878)
 

@@ -400,6 +400,41 @@ that has since widened an allow-list, raised a ceiling or dropped a clause prese
 the demand without the policy would have left the bound attestable and unverifiable — a verifier could
 read what the host once claimed and could not tell whether it still held.
 
+## Reading a handler without its source: the outline
+
+A handler document shows shape, not meaning: `{"$type":"Require","check":"not-draft"}` does not say what
+`not-draft` tests. `HandlerWire.outline witness describe document` reads a received document as a reviewer
+would, and refuses one the host would refuse (it decodes with `decodeHandler` first):
+
+```
+handler "archive-report"
+stage 0: ApplyOps
+  load "the report to archive" (into the plan, never performed); reaches "read" = "reports/q3.txt", "destination" = "local"
+  require "a report was loaded" (the effect is refused unless it holds)
+  require "the report is not a draft" (the effect is refused unless it holds)
+  choose on "apply was requested"
+    when it holds:
+      edit "write the loaded report"; reaches "write" = "archive/q3.txt", "destination" = "local"
+      edit "delete the report"; reaches "delete" = "reports/q3.txt", "destination" = "local"
+      edit "append the report's name"; reaches "append" = "archive/index.txt", "destination" = "local"
+    when it does not hold:
+      nothing
+    then asserts "apply was requested" (holds after the first arm, fails after the second)
+```
+
+The shape is Program's, read through the state witness's `View`: a branch with both arms and its exit
+assertion, a repeat with its count, an `Each` with its collection and placeholder, a `Let` with its value, a
+load as a step that is planned and never performed. The words are the domain's, supplied as `describe:
+'Op -> string` beside the witness rather than inside it, and held to a reach's discipline: no operand's
+payload. The reach beside each op is the argument policy's own reading of it, so the outline, the gate and
+the demanded document cannot disagree about what a handler touches (`HandlerOutline.reach`).
+
+The outline is a structured value (`HandlerOutline`) and its text is written from it
+(`HandlerOutline.render`), so the two cannot disagree either. In the text, every word is Program's and every
+string the document or the domain supplied is quoted, escaped and cut at 120 characters
+(`HandlerOutline.quoted`): a document cannot add a line or a step to its own outline. A compute stage is named
+and its action is not opened. `DECISIONS.md` D83.
+
 ## Refusing an unsatisfiable handler before the tree runs
 
 The schema coupling between a query and the node that reads its result used to be a runtime failure,

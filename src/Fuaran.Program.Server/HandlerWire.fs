@@ -80,6 +80,300 @@ module HandlerReport =
           Patches = outcome.Patches
           Performed = outcome.Performed }
 
+// ─── the outline: a handler as a reviewer reads it (Phase 2834, D83) ────────
+
+/// A CONDITION in an outline: a branch's entry or its exit assertion. An op
+/// applied for its answer and never viewed, so it carries the domain's
+/// description of it and its own reach, and nothing beneath it.
+type OutlineCondition =
+    {
+        /// The domain's words for what the condition asks.
+        Description: string
+        /// What the condition op reaches, as the argument policy reads it.
+        Reach: (string * string) list
+    }
+
+/// Where an outlined `Each` takes its elements from.
+[<RequireQualifiedAccess>]
+type OutlineCollection =
+    /// Elements written in the document. `reach` is what the body reaches over
+    /// them, every element substituted: what the argument policy and the
+    /// demanded document read, since the outlined body is shown with the
+    /// placeholder STANDING.
+    | Literal of elements: JVal list * reach: (string * string) list
+    /// A collection the planned state holds, read once at the loop's entry
+    /// under a ceiling (D36): its name and the most elements it walks.
+    | Stored of collection: string * ceiling: int
+
+/// One op of a handler, as its outline shows it: the shape Program reads
+/// through the state witness's `View`, the domain's DESCRIPTION of every op
+/// the outline names as a step, and every op's OWN reach — the
+/// `(argument, value)` pairs the argument policy reads off it, with what is
+/// beneath a flow op shown beneath it rather than folded into its line.
+[<RequireQualifiedAccess>]
+type OutlineStep =
+    /// An op that moves the state; performed after the plan commits.
+    | Edit of description: string * reach: (string * string) list
+    /// An op that moves only the plan (D79): applied while planning and never
+    /// performed, so no performer is handed it. Its reach is still read by the
+    /// policy, as an edit's is.
+    | Load of description: string * reach: (string * string) list
+    /// A guard: the effect is refused unless it holds.
+    | Require of description: string * reach: (string * string) list
+    /// A branch: its condition, both arms and, when it carries one, the exit
+    /// assertion that must hold after the first arm and fail after the second.
+    /// `reach` is the branch op's own.
+    | Choose of
+        entry: OutlineCondition *
+        whenTrue: OutlineStep list *
+        whenFalse: OutlineStep list *
+        exit: OutlineCondition option *
+        reach: (string * string) list
+    /// A bounded repeat: the body, `count` times.
+    | Repeat of count: int * body: OutlineStep list * reach: (string * string) list
+    /// Per-element iteration: the body once per element, `placeholder` standing
+    /// for the element.
+    | Each of
+        collection: OutlineCollection *
+        placeholder: string *
+        body: OutlineStep list *
+        reach: (string * string) list
+    /// The value channel (D42): `value`, by the name the demanded document
+    /// states, resolved from the plan and standing for `placeholder` in the body.
+    | Let of placeholder: string * value: string * body: OutlineStep list * reach: (string * string) list
+
+/// One effect stage of an outline.
+type OutlineEffect =
+    {
+        /// Program's discriminator for the arm (`ServerEffect.kind`).
+        Kind: string
+        /// The capability the gate is asked about (`ServerEffect.capability`):
+        /// for a host call it carries the function the document names.
+        Capability: string
+        /// The slot a host call or a query lands its result in, if any.
+        Lands: string option
+        /// The effect's own reach as the argument policy reads it — a host
+        /// call's arguments, a query's sources, a notification's channel, a
+        /// finding's tokens. Empty for the two op-carrying arms, whose ops
+        /// carry theirs.
+        Reach: (string * string) list
+        /// The ops of an op-carrying arm, outlined; empty for every other arm.
+        Ops: OutlineStep list
+    }
+
+/// One stage of an outline.
+[<RequireQualifiedAccess>]
+type OutlineStage =
+    /// A compute stage: an action the shared fold runs against the bindings.
+    /// Its action is not opened here (D83).
+    | Compute
+    | Effect of OutlineEffect
+
+/// A handler as a reviewer reads it (Phase 2834, DECISIONS.md D83): the
+/// structured form `HandlerWire.outline` produces, and the one value its text
+/// (`HandlerOutline.render`) is written from, so the two cannot disagree.
+type HandlerOutline =
+    {
+        /// The registration key the document names.
+        Name: string
+        /// The stages, in order.
+        Stages: OutlineStage list
+    }
+
+module HandlerOutline =
+
+    /// The most characters of one document string the TEXT shows (D83). The
+    /// structured form keeps every string whole; the text bounds each, so a
+    /// document cannot make its outline unreadable by the length of a name.
+    [<Literal>]
+    let MaxShownLength = 120
+
+    /// A string the outline did not write, rendered as DATA: cut to
+    /// `MaxShownLength` characters (never inside a surrogate pair) and quoted
+    /// as a JSON string, so a quote, a newline or a control character in it is
+    /// escaped and it cannot read as a sentence, a line or a step of the
+    /// outline. A cut string says how much was cut, outside the quotes.
+    let quoted (text: string) : string =
+        if text.Length <= MaxShownLength then
+            ProgramWire.render (JStr text)
+        else
+            let cut =
+                if System.Char.IsHighSurrogate text.[MaxShownLength - 1] then
+                    MaxShownLength - 1
+                else
+                    MaxShownLength
+
+            ProgramWire.render (JStr(text.Substring(0, cut)))
+            + "… (+"
+            + string (text.Length - cut)
+            + " characters)"
+
+    /// A value of the document: a string quoted as data, anything else in its
+    /// canonical rendering, cut as a string is.
+    let private shownValue (value: JVal) : string =
+        match value with
+        | JStr text -> quoted text
+        | other ->
+            let text = ProgramWire.render other
+
+            if text.Length <= MaxShownLength then text else quoted text
+
+    /// A reach as the text shows it: each distinct pair once, in the order
+    /// the policy reads them, after `lead`; nothing for an empty reach.
+    let private reachAfter (lead: string) (reach: (string * string) list) : string =
+        match reach with
+        | [] -> ""
+        | pairs ->
+            lead
+            + (pairs
+               |> List.distinct
+               |> List.map (fun (argument, value) -> quoted argument + " = " + quoted value)
+               |> String.concat ", ")
+
+    let private reachClause (reach: (string * string) list) : string = reachAfter "; reaches " reach
+
+    let rec private stepLines (depth: int) (step: OutlineStep) : string list =
+        let indent = String.replicate depth "  "
+
+        let body steps =
+            steps |> List.collect (stepLines (depth + 1))
+
+        let arm steps =
+            match steps with
+            | [] -> [ String.replicate (depth + 2) "  " + "nothing" ]
+            | _ -> steps |> List.collect (stepLines (depth + 2))
+
+        match step with
+        | OutlineStep.Edit(description, reach) -> [ indent + "edit " + quoted description + reachClause reach ]
+        | OutlineStep.Load(description, reach) ->
+            [ indent
+              + "load "
+              + quoted description
+              + " (into the plan, never performed)"
+              + reachClause reach ]
+        | OutlineStep.Require(description, reach) ->
+            [ indent
+              + "require "
+              + quoted description
+              + " (the effect is refused unless it holds)"
+              + reachClause reach ]
+        | OutlineStep.Choose(entry, whenTrue, whenFalse, exit, reach) ->
+            [ indent
+              + "choose on "
+              + quoted entry.Description
+              + reachClause entry.Reach
+              + reachAfter "; the branch itself reaches " reach
+              indent + "  when it holds:" ]
+            @ arm whenTrue
+            @ [ indent + "  when it does not hold:" ]
+            @ arm whenFalse
+            @ (exit
+               |> Option.map (fun exit ->
+                   indent
+                   + "  then asserts "
+                   + quoted exit.Description
+                   + " (holds after the first arm, fails after the second)"
+                   + reachClause exit.Reach)
+               |> Option.toList)
+        | OutlineStep.Repeat(count, steps, reach) ->
+            (indent + "repeat " + string count + " times" + reachClause reach + ":")
+            :: body steps
+        | OutlineStep.Each(OutlineCollection.Literal(elements, lowered), placeholder, steps, reach) ->
+            (indent
+             + "for each "
+             + quoted placeholder
+             + " in ["
+             + (elements |> List.map shownValue |> String.concat ", ")
+             + "]"
+             + reachClause reach
+             + reachAfter "; over its elements it reaches " lowered
+             + ":")
+            :: body steps
+        | OutlineStep.Each(OutlineCollection.Stored(collection, ceiling), placeholder, steps, reach) ->
+            (indent
+             + "for each "
+             + quoted placeholder
+             + " in the collection "
+             + quoted collection
+             + ", at most "
+             + string ceiling
+             + reachClause reach
+             + ":")
+            :: body steps
+        | OutlineStep.Let(placeholder, value, steps, reach) ->
+            (indent
+             + "let "
+             + quoted placeholder
+             + " be the value "
+             + quoted value
+             + " read from the plan"
+             + reachClause reach
+             + ":")
+            :: body steps
+
+    let private stageLines (index: int) (stage: OutlineStage) : string list =
+        let header = "stage " + string index + ": "
+
+        match stage with
+        | OutlineStage.Compute -> [ header + "Compute (an action of the dispatch axis, not outlined)" ]
+        | OutlineStage.Effect effect ->
+            (header
+             + effect.Kind
+             + (if effect.Capability = effect.Kind then
+                    ""
+                else
+                    ", gated as " + quoted effect.Capability)
+             + (effect.Lands
+                |> Option.map (fun slot -> ", landing in " + quoted slot)
+                |> Option.defaultValue "")
+             + reachClause effect.Reach)
+            :: (effect.Ops |> List.collect (stepLines 1))
+
+    /// The outline as TEXT: one line per step, two spaces per level, no
+    /// trailing newline. Every word in it is Program's; every string the
+    /// document or the domain supplied is `quoted`.
+    let render (outline: HandlerOutline) : string =
+        ("handler " + quoted outline.Name)
+        :: (outline.Stages
+            |> List.indexed
+            |> List.collect (fun (i, stage) -> stageLines i stage))
+        |> String.concat "\n"
+
+    /// Every reach the outline shows, paired with its stage's capability, as
+    /// the argument policy reads it: each op's own, a literal `Each` over its
+    /// elements rather than its body as written (the body's addresses are the
+    /// substituted ones), and an effect's own arguments. Distinct, in outline
+    /// order. What `ServerArgumentPolicy.arguments` reads of each effect stage,
+    /// and what the demanded document carries as reach for the arms it states
+    /// reach for; the tests hold all three to one another.
+    let reach (outline: HandlerOutline) : OpReachDemand list =
+        let rec ofStep (step: OutlineStep) : (string * string) list =
+            match step with
+            | OutlineStep.Edit(_, reach)
+            | OutlineStep.Load(_, reach)
+            | OutlineStep.Require(_, reach) -> reach
+            | OutlineStep.Choose(entry, whenTrue, whenFalse, exit, reach) ->
+                reach
+                @ entry.Reach
+                @ (whenTrue @ whenFalse |> List.collect ofStep)
+                @ (exit |> Option.map (fun exit -> exit.Reach) |> Option.defaultValue [])
+            | OutlineStep.Each(OutlineCollection.Literal(_, lowered), _, _, reach) -> reach @ lowered
+            | OutlineStep.Repeat(_, body, reach)
+            | OutlineStep.Each(OutlineCollection.Stored _, _, body, reach)
+            | OutlineStep.Let(_, _, body, reach) -> reach @ (body |> List.collect ofStep)
+
+        outline.Stages
+        |> List.collect (fun stage ->
+            match stage with
+            | OutlineStage.Compute -> []
+            | OutlineStage.Effect effect ->
+                effect.Reach @ (effect.Ops |> List.collect ofStep)
+                |> List.map (fun (argument, name) ->
+                    { Capability = effect.Capability
+                      Argument = argument
+                      Name = name }))
+        |> List.distinct
+
 module HandlerWire =
 
     // Every codec here runs under EVERY composition (Phase 1982, H1): it reads
@@ -445,6 +739,120 @@ module HandlerWire =
         (handler: Handler<'Action, 'Op>)
         : ReplaySafety =
         replayReasons query witness handler |> ProgramWire.verdictOfReasons
+
+    // ─── the outline (Phase 2834, D83) ───────────────────────────────────────
+
+    /// A handler's OUTLINE: each stage, each op walked through the state
+    /// witness's `View` — a branch with its condition, both arms and its exit
+    /// assertion, a repeat with its count, an `Each` with its collection and
+    /// placeholder, a `Let` with its value, a guard with what it refuses, a
+    /// load as a step planned and never performed — and beside every op the
+    /// reach the argument policy will be asked about.
+    ///
+    /// `describe` is the DOMAIN's words for an op (D83), asked of every op the
+    /// outline names as a step or a condition — an edit, a load, a guard, a
+    /// branch's entry and exit — and never of a flow op, whose shape Program
+    /// states from the view. It is held to a reach's discipline: the domain's
+    /// own words, never an operand's payload; and since a domain's words for an
+    /// op it read off a document could carry the document's text, the outline
+    /// renders them as data, as it renders every string the document supplied.
+    ///
+    /// Total and deterministic: the same handler and the same descriptions
+    /// read the same way, on every run. The obligation that `View` unfolds a
+    /// finite tree is the witness's, as it is for the handler itself.
+    let outlineOf
+        (witness: ProgramWitness<'Node, 'Op, 'Walk, #IDispatchPosition<'Action, 'Expr, 'Store, 'Effect>>)
+        (describe: 'Op -> string)
+        (handler: Handler<'Action, 'Op>)
+        : HandlerOutline =
+        let state = witness.State
+
+        // An op's OWN reach, read through the policy's one reading of an op
+        // (`ServerArgumentPolicy.reachOfOp`) over a view that opens nothing,
+        // so the ops beneath a flow op are outlined beneath it rather than
+        // folded into its line, and no second reading of a reach is written.
+        let alone = { state with View = OpView.edits }
+        let own (op: 'Op) = ServerArgumentPolicy.reachOfOp alone op
+
+        let condition (op: 'Op) : OutlineCondition =
+            { Description = describe op
+              Reach = own op }
+
+        let rec step (op: 'Op) : OutlineStep =
+            match state.View op with
+            | OpView.Edit -> OutlineStep.Edit(describe op, own op)
+            | OpView.Load -> OutlineStep.Load(describe op, own op)
+            | OpView.Require -> OutlineStep.Require(describe op, own op)
+            | OpView.Choose(entry, whenTrue, whenFalse, exit) ->
+                OutlineStep.Choose(
+                    condition entry,
+                    whenTrue |> List.map step,
+                    whenFalse |> List.map step,
+                    exit |> Option.map condition,
+                    own op
+                )
+            | OpView.Repeat(count, body) -> OutlineStep.Repeat(count, body |> List.map step, own op)
+            | OpView.Each(Collection.Literal elements, placeholder, body) ->
+                // The policy reads the LOWERED body (`OpView.beneath`), so the
+                // reach shown for the elements is that of every substituted op.
+                let lowered =
+                    StateWitness.lowered state elements placeholder body
+                    |> List.collect (ServerArgumentPolicy.reachOfOp state)
+
+                OutlineStep.Each(
+                    OutlineCollection.Literal(elements, lowered),
+                    placeholder,
+                    body |> List.map step,
+                    own op
+                )
+            | OpView.Each(Collection.Stored(collection, ceiling), placeholder, body) ->
+                OutlineStep.Each(
+                    OutlineCollection.Stored(collection.Name, ceiling),
+                    placeholder,
+                    body |> List.map step,
+                    own op
+                )
+            | OpView.Let(placeholder, value, body) ->
+                OutlineStep.Let(placeholder, value.Name, body |> List.map step, own op)
+
+        let stage (s: HandlerStage<'Action, 'Op>) : OutlineStage =
+            match s with
+            | Compute _ -> OutlineStage.Compute
+            | Effect effect ->
+                let ops, lands =
+                    match effect with
+                    | ServerEffect.ApplyOps ops
+                    | ServerEffect.EmitPatch ops -> ops, None
+                    | ServerEffect.HostCall(_, _, into) -> [], into
+                    | ServerEffect.RunQuery(name, _, _) -> [], Some name
+                    | ServerEffect.Notify _
+                    | ServerEffect.Report _ -> [], None
+
+                OutlineStage.Effect
+                    { Kind = ServerEffect.kind effect
+                      Capability = ServerEffect.capability effect
+                      Lands = lands
+                      Reach =
+                        match effect with
+                        | ServerEffect.ApplyOps _
+                        | ServerEffect.EmitPatch _ -> []
+                        | _ -> ServerArgumentPolicy.arguments state effect
+                      Ops = ops |> List.map step }
+
+        { Name = handler.Name
+          Stages = handler.Stages |> List.map stage }
+
+    /// The outline of a handler DOCUMENT: decoded exactly as a received
+    /// handler is (`decodeHandler`), so a document the host would refuse —
+    /// an op outside the domain's vocabulary, an unknown effect arm, a member
+    /// the specification does not declare — is refused with the same refusal
+    /// and never outlined.
+    let outline
+        (witness: ProgramWitness<'Node, 'Op, 'Walk, #IDispatchPosition<'Action, 'Expr, 'Store, 'Effect>>)
+        (describe: 'Op -> string)
+        (json: string)
+        : Result<HandlerOutline, WireRefusal> =
+        decodeHandler witness json |> Result.map (outlineOf witness describe)
 
     // ─── the outcome report ──────────────────────────────────────────────────
 

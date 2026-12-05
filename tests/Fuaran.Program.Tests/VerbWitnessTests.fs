@@ -30,14 +30,8 @@ let private empty: FileMap = { Files = Map.empty; Published = [] }
 /// A handler under a witness that fills no dispatch axis: effect stages only.
 type private VerbHandler = Handler<Nothing, FileOp>
 
-/// The verb: check the note exists, read it, write the archive copy, delete
-/// the old one, check it is gone, publish.
-let private archive: VerbHandler =
-    { Name = "archive"
-      Stages =
-        [ Effect(ServerEffect.ApplyOps [ Check(Exists "notes/x.md"); Read "notes/x.md" ])
-          Effect(ServerEffect.ApplyOps [ Write("notes/archive/x.md", "archived"); Delete "notes/x.md" ])
-          Effect(ServerEffect.ApplyOps [ Check(Missing "notes/x.md"); Publish "origin" ]) ] }
+/// The verb's archive handler (`VerbDomain.Handlers.archive`).
+let private archive: VerbHandler = Handlers.archive
 
 /// A registry admitting every capability, with the verb's own policy: ops
 /// may reach the notes store, locally, and publish to `origin` and nowhere
@@ -102,23 +96,8 @@ let private flowRegistry: ServerEffectRegistry =
           ServerConstraintClause.AllowList(ServerArgumentPolicy.DestinationArgument, [ "local"; "origin" ])
           ServerConstraintClause.AllowList("count", [ "1"; "2"; "3" ]) ]
 
-/// The verb's two-arm construct, IN Program: migrate the note if it is there,
-/// create it (and leave a marker) if not, then publish. The exit assertion —
-/// no marker — holds after the true arm and fails after the false arm, which
-/// is the Janus discipline the inverse rests on.
-let private migrate: VerbHandler =
-    { Name = "migrate"
-      Stages =
-        [ Effect(
-              ServerEffect.ApplyOps
-                  [ Branch(
-                        Exists "notes/x.md",
-                        [ Write("notes/x.md", "migrated") ],
-                        [ Write("notes/x.md", "created"); Write("notes/created.marker", "") ],
-                        Some(Missing "notes/created.marker")
-                    )
-                    Publish "origin" ]
-          ) ] }
+/// The verb's two-arm construct (`VerbDomain.Handlers.migrate`).
+let private migrate: VerbHandler = Handlers.migrate
 
 let private flowRun (world: World) (handler: VerbHandler) =
     runIn flowRegistry world None handler { empty with Files = world.Files }
