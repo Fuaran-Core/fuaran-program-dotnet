@@ -189,136 +189,132 @@ let rec decodeExpr (value: JVal) : Result<CellExpr, string> =
         | _ -> Error "the expression carries no '$type'"
     | _ -> Error "the expression is not a JSON object"
 
-let rec encodeOp (op: CellOp) : string =
-    let ops (body: CellOp list) =
-        JArr(body |> List.map (encodeOp >> JStr))
+/// The op codec, declared ONCE (Phase 2832, D82), as the verb's is: each case
+/// is its `$type` tag and its named, typed members, and the writer and the
+/// strict reader both come from the declaration. A nested op is carried as
+/// the canonical TEXT the stream writes (`ProgramWire.embedded`); an
+/// expression is its own nested object, read and written by the functions
+/// above.
+let opCodec: Codec<CellOp> =
+    let expr: Codec<CellExpr> =
+        Codec.refine "a grid expression" decodeExpr encodeExpr Codec.json
 
-    match op with
-    | LetValue(placeholder, expr, body) ->
-        Canonical.write
-            Rendering.CrossHost
-            (Canonical.typed "LetValue" [ "body", ops body; "expr", encodeExpr expr; "placeholder", JStr placeholder ])
-    | Set(cell, value) ->
-        Canonical.write Rendering.CrossHost (Canonical.typed "Set" [ "cell", JStr cell; "value", JStr value ])
-    | Clear cell -> Canonical.write Rendering.CrossHost (Canonical.typed "Clear" [ "cell", JStr cell ])
-    | Copy(source, target) ->
-        Canonical.write Rendering.CrossHost (Canonical.typed "Copy" [ "source", JStr source; "target", JStr target ])
-    | AppendRow(region, row) ->
-        Canonical.write Rendering.CrossHost (Canonical.typed "AppendRow" [ "region", JStr region; "row", JStr row ])
-    | DropRow region -> Canonical.write Rendering.CrossHost (Canonical.typed "DropRow" [ "region", JStr region ])
-    | Filled cell -> Canonical.write Rendering.CrossHost (Canonical.typed "Filled" [ "cell", JStr cell ])
-    | WhenFilled(cell, body) ->
-        Canonical.write Rendering.CrossHost (Canonical.typed "WhenFilled" [ "body", ops body; "cell", JStr cell ])
-    | ForEach(collection, placeholder, body) ->
-        Canonical.write
-            Rendering.CrossHost
-            (Canonical.typed
-                "ForEach"
-                [ "body", ops body
-                  "collection", JArr collection
-                  "placeholder", JStr placeholder ])
-    | ForRange(first, last, placeholder, body) ->
-        Canonical.write
-            Rendering.CrossHost
-            (Canonical.typed
-                "ForRange"
-                [ "body", ops body
-                  "first", JInt first
-                  "last", JInt last
-                  "placeholder", JStr placeholder ])
-    | ForRegion(region, ceiling, placeholder, body) ->
-        Canonical.write
-            Rendering.CrossHost
-            (Canonical.typed
-                "ForRegion"
-                [ "body", ops body
-                  "ceiling", JInt ceiling
-                  "placeholder", JStr placeholder
-                  "region", JStr region ])
+    let declared =
+        ProgramWire.steps "CellOp" (fun op ->
+            let ops = Codec.list (ProgramWire.embedded op)
 
-/// `encodeOp`'s inverse. Total: anything `encodeOp` did not produce is a
-/// refusal naming what it is not.
-let rec decodeOp (text: string) : Result<CellOp, string> =
-    let field (name: string) (members: (string * JVal) list) =
-        members |> List.tryFind (fun (k, _) -> k = name) |> Option.map snd
+            let two (a: string) (b: string) (make: string * string -> 'T) (first: 'T -> string * string) =
+                Codec.record (fun x y -> make (x, y))
+                |> Codec.field a (first >> fst) Codec.string
+                |> Codec.field b (first >> snd) Codec.string
 
-    let str name members =
-        match field name members with
-        | Some(JStr s) -> Ok s
-        | _ -> Error(sprintf "member '%s' is not a string" name)
+            let one (name: string) : CodecFields<string, string> =
+                Codec.record id |> Codec.field name id Codec.string
 
-    let integer name members =
-        match field name members with
-        | Some(JInt n) -> Ok(int n)
-        | _ -> Error(sprintf "member '%s' is not an integer" name)
+            [ Codec.case
+                  "Set"
+                  (function
+                  | Set(c, v) -> Some(c, v)
+                  | _ -> None)
+                  Set
+                  (two "cell" "value" id id)
+              Codec.case
+                  "Clear"
+                  (function
+                  | Clear c -> Some c
+                  | _ -> None)
+                  Clear
+                  (one "cell")
+              Codec.case
+                  "Copy"
+                  (function
+                  | Copy(s, t) -> Some(s, t)
+                  | _ -> None)
+                  Copy
+                  (two "source" "target" id id)
+              Codec.case
+                  "AppendRow"
+                  (function
+                  | AppendRow(r, w) -> Some(r, w)
+                  | _ -> None)
+                  AppendRow
+                  (two "region" "row" id id)
+              Codec.case
+                  "DropRow"
+                  (function
+                  | DropRow r -> Some r
+                  | _ -> None)
+                  DropRow
+                  (one "region")
+              Codec.case
+                  "Filled"
+                  (function
+                  | Filled c -> Some c
+                  | _ -> None)
+                  Filled
+                  (one "cell")
+              Codec.case
+                  "WhenFilled"
+                  (function
+                  | WhenFilled(c, b) -> Some(c, b)
+                  | _ -> None)
+                  WhenFilled
+                  (Codec.record (fun cell body -> cell, body)
+                   |> Codec.field "cell" fst Codec.string
+                   |> Codec.field "body" snd ops)
+              Codec.case
+                  "ForEach"
+                  (function
+                  | ForEach(c, p, b) -> Some(c, p, b)
+                  | _ -> None)
+                  ForEach
+                  (Codec.record (fun collection placeholder body -> collection, placeholder, body)
+                   |> Codec.field "collection" (fun (c, _, _) -> c) (Codec.list Codec.json)
+                   |> Codec.field "placeholder" (fun (_, p, _) -> p) Codec.string
+                   |> Codec.field "body" (fun (_, _, b) -> b) ops)
+              Codec.case
+                  "ForRange"
+                  (function
+                  | ForRange(f, l, p, b) -> Some(f, l, p, b)
+                  | _ -> None)
+                  ForRange
+                  (Codec.record (fun first last placeholder body -> first, last, placeholder, body)
+                   |> Codec.field "first" (fun (f, _, _, _) -> f) Codec.int
+                   |> Codec.field "last" (fun (_, l, _, _) -> l) Codec.int
+                   |> Codec.field "placeholder" (fun (_, _, p, _) -> p) Codec.string
+                   |> Codec.field "body" (fun (_, _, _, b) -> b) ops)
+              Codec.case
+                  "ForRegion"
+                  (function
+                  | ForRegion(r, c, p, b) -> Some(r, c, p, b)
+                  | _ -> None)
+                  ForRegion
+                  (Codec.record (fun region ceiling placeholder body -> region, ceiling, placeholder, body)
+                   |> Codec.field "region" (fun (r, _, _, _) -> r) Codec.string
+                   |> Codec.field "ceiling" (fun (_, c, _, _) -> c) Codec.int
+                   |> Codec.field "placeholder" (fun (_, _, p, _) -> p) Codec.string
+                   |> Codec.field "body" (fun (_, _, _, b) -> b) ops)
+              Codec.case
+                  "LetValue"
+                  (function
+                  | LetValue(p, e, b) -> Some(p, e, b)
+                  | _ -> None)
+                  LetValue
+                  (Codec.record (fun placeholder expr body -> placeholder, expr, body)
+                   |> Codec.field "placeholder" (fun (p, _, _) -> p) Codec.string
+                   |> Codec.field "expr" (fun (_, e, _) -> e) expr
+                   |> Codec.field "body" (fun (_, _, b) -> b) ops) ])
 
-    let ops (name: string) members =
-        match field name members with
-        | Some(JArr items) ->
-            items
-            |> List.fold
-                (fun acc item ->
-                    match acc, item with
-                    | Ok decoded, JStr t -> decodeOp t |> Result.map (fun op -> decoded @ [ op ])
-                    | Ok _, _ -> Error(sprintf "member '%s' holds a non-string op" name)
-                    | Error e, _ -> Error e)
-                (Ok [])
-        | _ -> Error(sprintf "member '%s' is not an array" name)
+    match declared with
+    | Ok codec -> codec
+    | Error faults -> failwith (faults |> List.map CodecDeclarationFault.describe |> String.concat "; ")
 
-    let two first second make members =
-        str first members
-        |> Result.bind (fun a -> str second members |> Result.map (fun b -> make (a, b)))
+/// The stream's writer: the op's canonical text.
+let encodeOp (op: CellOp) : string = ProgramWire.encodeText opCodec op
 
-    match Json.parse text with
-    | Ok(JObj members) ->
-        match field "$type" members with
-        | Some(JStr "Set") -> two "cell" "value" Set members
-        | Some(JStr "Clear") -> str "cell" members |> Result.map Clear
-        | Some(JStr "Copy") -> two "source" "target" Copy members
-        | Some(JStr "AppendRow") -> two "region" "row" AppendRow members
-        | Some(JStr "DropRow") -> str "region" members |> Result.map DropRow
-        | Some(JStr "Filled") -> str "cell" members |> Result.map Filled
-        | Some(JStr "WhenFilled") ->
-            str "cell" members
-            |> Result.bind (fun cell -> ops "body" members |> Result.map (fun body -> WhenFilled(cell, body)))
-        | Some(JStr "ForEach") ->
-            match field "collection" members with
-            | Some(JArr collection) ->
-                str "placeholder" members
-                |> Result.bind (fun placeholder ->
-                    ops "body" members
-                    |> Result.map (fun body -> ForEach(collection, placeholder, body)))
-            | _ -> Error "member 'collection' is not an array"
-        | Some(JStr "ForRange") ->
-            integer "first" members
-            |> Result.bind (fun first ->
-                integer "last" members
-                |> Result.bind (fun last ->
-                    str "placeholder" members
-                    |> Result.bind (fun placeholder ->
-                        ops "body" members
-                        |> Result.map (fun body -> ForRange(first, last, placeholder, body)))))
-        | Some(JStr "ForRegion") ->
-            str "region" members
-            |> Result.bind (fun region ->
-                integer "ceiling" members
-                |> Result.bind (fun ceiling ->
-                    str "placeholder" members
-                    |> Result.bind (fun placeholder ->
-                        ops "body" members
-                        |> Result.map (fun body -> ForRegion(region, ceiling, placeholder, body)))))
-        | Some(JStr "LetValue") ->
-            match field "expr" members with
-            | Some expr ->
-                decodeExpr expr
-                |> Result.bind (fun expr ->
-                    str "placeholder" members
-                    |> Result.bind (fun placeholder ->
-                        ops "body" members |> Result.map (fun body -> LetValue(placeholder, expr, body))))
-            | None -> Error "member 'expr' is absent"
-        | Some(JStr other) -> Error(sprintf "'%s' is not a grid op" other)
-        | _ -> Error "the op carries no '$type'"
-    | _ -> Error "the op is not a JSON object"
+/// `encodeOp`'s inverse, from the same declaration: members read by name, an
+/// undeclared member and an unknown case refused.
+let decodeOp (text: string) : Result<CellOp, string> = ProgramWire.decodeText opCodec text
 
 // ─── the state witness ──────────────────────────────────────────────────────
 
