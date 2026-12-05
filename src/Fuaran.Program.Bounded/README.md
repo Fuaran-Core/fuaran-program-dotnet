@@ -55,6 +55,32 @@ element to the body unsubstituted. A domain that has an inverse, a compensation,
 **graduates** to the full `StateWitness` record, or changes one member of the short form with `{ … with … }`;
 `docs/generic-tier.md` §3.5 has the record, member by member.
 
+## Declaring a step vocabulary's codec once
+
+The `stream` a state witness carries needs an encoder and a decoder for the domain's steps. Declare each case
+once, as its `$type` tag and its named, typed members, on Core's `Codec` combinators, and take both directions
+from the declaration:
+
+```fsharp
+let stepCodec =
+    ProgramWire.steps "Step" (fun step ->
+        [ Codec.case "Load" (function Step.Load p -> Some p | _ -> None) Step.Load
+              (Codec.record id |> Codec.field "path" id Codec.string)
+          Codec.case "Repeat" (function Step.Repeat(n, b) -> Some(n, b) | _ -> None) Step.Repeat
+              (Codec.record (fun n b -> n, b)
+               |> Codec.field "count" fst Codec.int
+               |> Codec.field "body" snd (Codec.list step)) ])
+// Encode = ProgramWire.encodeText codec, Decode = ProgramWire.decodeText codec
+```
+
+A member is a string (`Codec.string`), an integer (`Codec.int`), a closed name set (`Codec.enum`) or a nested
+step list (`Codec.list step`, or `Codec.list (ProgramWire.embedded step)` for a step carried as its canonical
+text). The reader looks members up by name, so their order is never read; the writer is canonical, so a decoder
+can never be written against the wrong order. `ProgramWire.decodeWith` refuses in the program wire's classes: a
+member the case does not declare is `undeclared-member`, an unknown case or a name outside a closed set is
+`malformed-referenced-value`, and an absent member or one of the wrong kind is `missing-member`. A declaration
+naming a tag or a member twice is refused when it is built. The helpers compile under Fable.
+
 ## Out-of-band edits
 
 A tool outside the interaction loop — a tree inspector or editor — may want to submit a `TreeOp`

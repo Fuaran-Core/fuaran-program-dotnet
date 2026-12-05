@@ -402,6 +402,115 @@ module ProgramWire =
         ||> List.fold (fun acc item -> acc |> Result.bind (fun done_ -> f item |> Result.map (fun v -> v :: done_)))
         |> Result.map List.rev
 
+    // ─── a domain's step vocabulary, declared once (Phase 2832, D82) ─────────
+    //
+    // The combinators are Core's `Codec` (`Codec.case`, `Codec.record`,
+    // `Codec.field`, `Codec.string`, `Codec.int`, `Codec.enum`, `Codec.list`):
+    // one declaration per case yields the writer and a strict reader that looks
+    // members up by NAME, so member order is never read (§2.3) and an undeclared
+    // member is refused (§2.9). What this section adds is only what the program
+    // wire knows and Core does not: the `$type` discriminator (§2 rule 6), the
+    // class a Core decode refusal is read as here, and the two text forms a
+    // state witness's op stream carries. No second reader is written.
+
+    /// The class a Core decode refusal is read as on this wire. A domain's
+    /// step vocabulary rides the program wire in a REFERENCED position (§3), so
+    /// a value that is not one of its cases, a closed name outside its set, or
+    /// an out-of-range value is `malformed-referenced-value`, as the toy's own
+    /// reader classes an unknown case; a member the declaration does not name
+    /// is `undeclared-member`, and an absent member or one of the wrong kind is
+    /// `missing-member`, as every member helper above classes them.
+    let classOf (code: DecodeCode) : string =
+        match code with
+        | DecodeCode.UndeclaredMember -> RefusalClass.UndeclaredMember
+        | DecodeCode.MissingField
+        | DecodeCode.WrongKind -> RefusalClass.MissingMember
+        | DecodeCode.InvalidJson -> RefusalClass.MalformedJson
+        | DecodeCode.LimitExceeded -> RefusalClass.LimitExceeded
+        | DecodeCode.UnknownTag
+        | DecodeCode.OutOfRange
+        | DecodeCode.NotAdmitted
+        | DecodeCode.SchemaFault -> RefusalClass.MalformedReferencedValue
+
+    /// A Core decode refusal as a `WireRefusal`: its class by `classOf`, and a
+    /// detail naming the code, the path and what the position expected, never
+    /// the value found there.
+    let refusalOf (error: DecodeError) : WireRefusal =
+        { Class = classOf error.Code
+          Detail =
+            DecodeError.codeName error.Code
+            + " at "
+            + DecodePath.render error.Path
+            + ": expected "
+            + error.Expected }
+
+    /// A closed step vocabulary under the `$type` discriminator: `cases` is
+    /// handed the codec being declared, for a case that nests steps, and
+    /// answers one `Codec.case` per step. Refused when built, with every
+    /// `CodecDeclarationFault` Core finds — a tag or a member named twice, a
+    /// case declaring `$type` as a member.
+    let steps
+        (name: string)
+        (cases: Codec<'Step> -> CodecCase<'Step> list)
+        : Result<Codec<'Step>, CodecDeclarationFault list> =
+        let faults = ref []
+
+        let codec =
+            Codec.recursive name (fun self ->
+                match Codec.union "$type" (cases self) with
+                | Ok declared -> declared
+                | Error found ->
+                    faults.Value <- found
+                    self)
+
+        match faults.Value with
+        | [] -> Ok codec
+        | found -> Error found
+
+    /// A value carried as its canonical TEXT in a string member: the shape a
+    /// state witness chooses when it nests ops as the strings its stream
+    /// writes. Read strictly through `codec`, as the value itself would be.
+    let embedded (codec: Codec<'T>) : Codec<'T> =
+        { Write = fun value -> codec.Write value |> Result.map (render >> JStr)
+          ReadAll =
+            fun json ->
+                match json with
+                | JStr text -> Codec.read codec text
+                | other -> Error [ Decoder.wrongKind "string" other ]
+          Schema = JObj [ "contentMediaType", JStr "application/json"; "type", JStr "string" ] }
+
+    /// Read a value through a declared codec: its first defect, as a refusal.
+    let decodeWith (codec: Codec<'T>) (value: JVal) : Result<'T, WireRefusal> =
+        match codec.ReadAll value with
+        | Ok decoded -> Ok decoded
+        | Error(first :: _) -> Error(refusalOf first)
+        | Error [] -> refuse RefusalClass.MalformedReferencedValue "the value does not decode"
+
+    /// Write a value through a declared codec. A value no case recognises is
+    /// refused, which an exhaustive declaration never reaches.
+    let encodeWith (codec: Codec<'T>) (value: 'T) : Result<JVal, WireRefusal> =
+        codec.Write value
+        |> Result.mapError (fun fault ->
+            { Class = RefusalClass.MalformedReferencedValue
+              Detail = CodecDeclarationFault.describe fault })
+
+    /// The op stream's writer from a declared codec: the canonical text, which
+    /// is what `StreamWitness.Encode` carries. The stream's writer is total, so
+    /// a value the declaration does not cover raises, naming the fault; an
+    /// exhaustive declaration never reaches it.
+    let encodeText (codec: Codec<'Op>) (op: 'Op) : string =
+        match codec.Write op with
+        | Ok value -> render value
+        | Error fault -> invalidArg "op" (CodecDeclarationFault.describe fault)
+
+    /// The op stream's reader from the same declaration: the text parsed under
+    /// this wire's grammar and limits, then read strictly; a refusal crosses
+    /// the stream's string channel as its class and detail.
+    let decodeText (codec: Codec<'Op>) (text: string) : Result<'Op, string> =
+        parseDocument text
+        |> Result.bind (decodeWith codec)
+        |> Result.mapError (fun refusal -> refusal.Class + ": " + refusal.Detail)
+
     // ─── referenced position: the action algebra ─────────────────────────────
 
     /// A call action declaring a result target is REFUSED, at any depth.

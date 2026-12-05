@@ -281,7 +281,10 @@
          as before. Rides it, Phase 2829 (breaking, D79): OpView gains Load, an
          op that moves the plan and is never staged, so a registered performer
          is never handed it and Performed and Receipts name only what reached
-         the world; declared last, so no other case's tag moves. -->
+         the world; declared last, so no other case's tag moves. Rides it,
+         Phase 2832 (additive, D82): ProgramWire.steps, embedded, classOf,
+         refusalOf, encodeWith, decodeWith, encodeText and decodeText declare a
+         closed step vocabulary's codec once on Core's Codec combinators. -->
     <Version>0.19.0</Version>
     <!-- This repository's restore path is PUBLIC: it publishes to nuget.org, so
          a consumer of the published packages reaches the registry and nothing

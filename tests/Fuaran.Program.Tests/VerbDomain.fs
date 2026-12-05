@@ -174,138 +174,160 @@ let placeholdersOf (op: FileOp) : string list =
 
 // ─── the state witness ──────────────────────────────────────────────────────
 
-/// The op codec: canonical, and the content a write carries is IN it, so a
-/// ceiling on the arm measures what the handler document would carry.
-let rec encodeOp (op: FileOp) : string =
-    match op with
-    | Read path -> Canonical.write Rendering.CrossHost (Canonical.typed "Read" [ "path", JStr path ])
-    | Write(path, content) ->
-        Canonical.write Rendering.CrossHost (Canonical.typed "Write" [ "content", JStr content; "path", JStr path ])
-    | Delete path -> Canonical.write Rendering.CrossHost (Canonical.typed "Delete" [ "path", JStr path ])
-    | Publish target -> Canonical.write Rendering.CrossHost (Canonical.typed "Publish" [ "target", JStr target ])
-    | Retract target -> Canonical.write Rendering.CrossHost (Canonical.typed "Retract" [ "target", JStr target ])
-    | Check(Exists path) -> Canonical.write Rendering.CrossHost (Canonical.typed "Exists" [ "path", JStr path ])
-    | Check(Missing path) -> Canonical.write Rendering.CrossHost (Canonical.typed "Missing" [ "path", JStr path ])
-    | Check(Refused refusal) ->
-        Canonical.write Rendering.CrossHost (Canonical.typed "Refused" [ "refusal", JStr(VerbRefusal.render refusal) ])
-    | Check(Raises refusal) ->
-        Canonical.write Rendering.CrossHost (Canonical.typed "Raises" [ "refusal", JStr(OpRefusal.render refusal) ])
-    | Branch(entry, whenTrue, whenFalse, exit) ->
-        let arm (ops: FileOp list) =
-            JArr(ops |> List.map (encodeOp >> JStr))
+/// The op codec, declared ONCE (Phase 2832, D82): each case is its `$type`
+/// tag and its named, typed members, and the writer and the strict reader both
+/// come from the declaration, so they cannot disagree. Canonical, and the
+/// content a write carries is IN it, so a ceiling on the arm measures what the
+/// handler document would carry. A nested op is carried as the canonical TEXT
+/// the stream writes (`ProgramWire.embedded`), the verb's shape since Phase
+/// 1976; a branch's exit is that text or `false`.
+let opCodec: Codec<FileOp> =
+    let text (expected: string) (parse: string -> 'T option) (write: 'T -> string) : Codec<'T> =
+        Codec.refine
+            expected
+            (fun t ->
+                match parse t with
+                | Some value -> Ok value
+                | None -> Error("not " + expected))
+            write
+            Codec.string
 
-        let encodedExit =
-            match exit with
-            | Some e -> JStr(encodeOp (Check e))
-            | None -> JBool false
+    let one (name: string) : CodecFields<string, string> =
+        Codec.record id |> Codec.field name id Codec.string
 
-        Canonical.write
-            Rendering.CrossHost
-            (Canonical.typed
-                "Branch"
-                [ "entry", JStr(encodeOp (Check entry))
-                  "exit", encodedExit
-                  "whenFalse", arm whenFalse
-                  "whenTrue", arm whenTrue ])
-    | Times(count, body) ->
-        Canonical.write
-            Rendering.CrossHost
-            (Canonical.typed "Times" [ "body", JArr(body |> List.map (encodeOp >> JStr)); "count", JInt count ])
-    | ForEach(collection, placeholder, body) ->
-        Canonical.write
-            Rendering.CrossHost
-            (Canonical.typed
-                "ForEach"
-                [ "body", JArr(body |> List.map (encodeOp >> JStr))
-                  "collection", JArr collection
-                  "placeholder", JStr placeholder ])
+    let declared =
+        ProgramWire.steps "FileOp" (fun op ->
+            let ops = Codec.list (ProgramWire.embedded op)
 
-/// The op decoder (Phase 1982, H1): `encodeOp`'s inverse, so the verb's
-/// handlers round-trip as Program documents. Total: anything `encodeOp` did not
-/// produce is a refusal naming what it is not.
-let rec decodeOp (text: string) : Result<FileOp, string> =
-    let field (name: string) (members: (string * JVal) list) =
-        members |> List.tryFind (fun (k, _) -> k = name) |> Option.map snd
+            let check: Codec<FileCheck> =
+                ProgramWire.embedded op
+                |> Codec.refine
+                    "a check"
+                    (function
+                    | Check c -> Ok c
+                    | _ -> Error "a branch condition is not a check")
+                    Check
 
-    let str name members =
-        match field name members with
-        | Some(JStr s) -> Ok s
-        | _ -> Error(sprintf "member '%s' is not a string" name)
+            let exit: Codec<FileCheck option> =
+                { Write =
+                    function
+                    | Some c -> check.Write c
+                    | None -> Ok(JBool false)
+                  ReadAll =
+                    function
+                    | JBool false -> Ok None
+                    | other -> check.ReadAll other |> Result.map Some
+                  Schema = JObj [ "oneOf", JArr [ check.Schema; JObj [ "const", JBool false ] ] ] }
 
-    let check (text: string) =
-        match decodeOp text with
-        | Ok(Check c) -> Ok c
-        | Ok _ -> Error "a branch condition is not a check"
-        | Error e -> Error e
+            [ Codec.case
+                  "Read"
+                  (function
+                  | Read path -> Some path
+                  | _ -> None)
+                  Read
+                  (one "path")
+              Codec.case
+                  "Write"
+                  (function
+                  | Write(path, content) -> Some(path, content)
+                  | _ -> None)
+                  Write
+                  (Codec.record (fun path content -> path, content)
+                   |> Codec.field "path" fst Codec.string
+                   |> Codec.field "content" snd Codec.string)
+              Codec.case
+                  "Delete"
+                  (function
+                  | Delete path -> Some path
+                  | _ -> None)
+                  Delete
+                  (one "path")
+              Codec.case
+                  "Publish"
+                  (function
+                  | Publish target -> Some target
+                  | _ -> None)
+                  Publish
+                  (one "target")
+              Codec.case
+                  "Retract"
+                  (function
+                  | Retract target -> Some target
+                  | _ -> None)
+                  Retract
+                  (one "target")
+              Codec.case
+                  "Exists"
+                  (function
+                  | Check(Exists path) -> Some path
+                  | _ -> None)
+                  (Exists >> Check)
+                  (one "path")
+              Codec.case
+                  "Missing"
+                  (function
+                  | Check(Missing path) -> Some path
+                  | _ -> None)
+                  (Missing >> Check)
+                  (one "path")
+              Codec.case
+                  "Refused"
+                  (function
+                  | Check(Refused refusal) -> Some refusal
+                  | _ -> None)
+                  (Refused >> Check)
+                  (Codec.record id
+                   |> Codec.field "refusal" id (text "a refusal" VerbRefusal.parse VerbRefusal.render))
+              Codec.case
+                  "Raises"
+                  (function
+                  | Check(Raises refusal) -> Some refusal
+                  | _ -> None)
+                  (Raises >> Check)
+                  (Codec.record id
+                   |> Codec.field "refusal" id (text "a canonical refusal" OpRefusal.tryParse OpRefusal.render))
+              Codec.case
+                  "Branch"
+                  (function
+                  | Branch(entry, whenTrue, whenFalse, exit) -> Some(entry, whenTrue, whenFalse, exit)
+                  | _ -> None)
+                  Branch
+                  (Codec.record (fun entry whenTrue whenFalse exit -> entry, whenTrue, whenFalse, exit)
+                   |> Codec.field "entry" (fun (e, _, _, _) -> e) check
+                   |> Codec.field "whenTrue" (fun (_, t, _, _) -> t) ops
+                   |> Codec.field "whenFalse" (fun (_, _, f, _) -> f) ops
+                   |> Codec.field "exit" (fun (_, _, _, x) -> x) exit)
+              Codec.case
+                  "Times"
+                  (function
+                  | Times(count, body) -> Some(count, body)
+                  | _ -> None)
+                  Times
+                  (Codec.record (fun count body -> count, body)
+                   |> Codec.field "count" fst Codec.int
+                   |> Codec.field "body" snd ops)
+              Codec.case
+                  "ForEach"
+                  (function
+                  | ForEach(collection, placeholder, body) -> Some(collection, placeholder, body)
+                  | _ -> None)
+                  ForEach
+                  (Codec.record (fun collection placeholder body -> collection, placeholder, body)
+                   |> Codec.field "collection" (fun (c, _, _) -> c) (Codec.list Codec.json)
+                   |> Codec.field "placeholder" (fun (_, p, _) -> p) Codec.string
+                   |> Codec.field "body" (fun (_, _, b) -> b) ops) ])
 
-    let ops (name: string) members =
-        match field name members with
-        | Some(JArr items) ->
-            items
-            |> List.fold
-                (fun acc item ->
-                    match acc, item with
-                    | Ok decoded, JStr t -> decodeOp t |> Result.map (fun op -> decoded @ [ op ])
-                    | Ok _, _ -> Error(sprintf "member '%s' holds a non-string op" name)
-                    | Error e, _ -> Error e)
-                (Ok [])
-        | _ -> Error(sprintf "member '%s' is not an array" name)
+    match declared with
+    | Ok codec -> codec
+    | Error faults -> failwith (faults |> List.map CodecDeclarationFault.describe |> String.concat "; ")
 
-    match Json.parse text with
-    | Ok(JObj members) ->
-        match field "$type" members with
-        | Some(JStr "Read") -> str "path" members |> Result.map Read
-        | Some(JStr "Write") ->
-            str "path" members
-            |> Result.bind (fun path -> str "content" members |> Result.map (fun c -> Write(path, c)))
-        | Some(JStr "Delete") -> str "path" members |> Result.map Delete
-        | Some(JStr "Publish") -> str "target" members |> Result.map Publish
-        | Some(JStr "Retract") -> str "target" members |> Result.map Retract
-        | Some(JStr "Exists") -> str "path" members |> Result.map (Exists >> Check)
-        | Some(JStr "Missing") -> str "path" members |> Result.map (Missing >> Check)
-        | Some(JStr "Refused") ->
-            str "refusal" members
-            |> Result.bind (fun r ->
-                match VerbRefusal.parse r with
-                | Some refusal -> Ok(Check(Refused refusal))
-                | None -> Error "member 'refusal' is not a refusal")
-        | Some(JStr "Raises") ->
-            str "refusal" members
-            |> Result.bind (fun r ->
-                match OpRefusal.tryParse r with
-                | Some refusal -> Ok(Check(Raises refusal))
-                | None -> Error "member 'refusal' is not a canonical refusal")
-        | Some(JStr "Branch") ->
-            str "entry" members
-            |> Result.bind check
-            |> Result.bind (fun entry ->
-                let exit =
-                    match field "exit" members with
-                    | Some(JBool false) -> Ok None
-                    | Some(JStr t) -> check t |> Result.map Some
-                    | _ -> Error "member 'exit' is neither a check nor false"
+/// The stream's writer: the op's canonical text.
+let encodeOp (op: FileOp) : string = ProgramWire.encodeText opCodec op
 
-                exit
-                |> Result.bind (fun exit ->
-                    ops "whenTrue" members
-                    |> Result.bind (fun whenTrue ->
-                        ops "whenFalse" members
-                        |> Result.map (fun whenFalse -> Branch(entry, whenTrue, whenFalse, exit)))))
-        | Some(JStr "Times") ->
-            match field "count" members with
-            | Some(JInt count) -> ops "body" members |> Result.map (fun body -> Times(int count, body))
-            | _ -> Error "member 'count' is not an integer"
-        | Some(JStr "ForEach") ->
-            match field "collection" members with
-            | Some(JArr collection) ->
-                str "placeholder" members
-                |> Result.bind (fun placeholder ->
-                    ops "body" members
-                    |> Result.map (fun body -> ForEach(collection, placeholder, body)))
-            | _ -> Error "member 'collection' is not an array"
-        | Some(JStr other) -> Error(sprintf "'%s' is not a verb op" other)
-        | _ -> Error "the op carries no '$type'"
-    | _ -> Error "the op is not a JSON object"
+/// The stream's reader (Phase 1982, H1), from the same declaration: members
+/// read by name in any order, an undeclared member and an unknown case
+/// refused.
+let decodeOp (text: string) : Result<FileOp, string> = ProgramWire.decodeText opCodec text
 
 /// Apply one op to the PLAN. A read reads the plan; a delete of a file the
 /// plan does not hold is an apply refusal, which halts the handler as every

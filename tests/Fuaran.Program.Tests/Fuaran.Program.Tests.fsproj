@@ -48,6 +48,8 @@
     <Compile Include="ArgumentFloorTests.fs" />
     <Compile Include="AllowPrefixTests.fs" />
     <Compile Include="StateOnlyWitnessTests.fs" />
+    <!-- Phase 2832: a closed step vocabulary declared once on the combinators. -->
+    <Compile Include="StepCodecTests.fs" />
     <!-- Phase 2440: the argument-policy check beside its clauses, called from
          Fuaran.Program.Bounded alone. -->
     <Compile Include="BoundedArgumentPolicyTests.fs" />

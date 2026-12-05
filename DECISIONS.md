@@ -6481,3 +6481,68 @@ The name is `simple`, the one the shard proposed; it sits in `module StateWitnes
 **Additive.** Two module functions; no union case and no record field moves, so `StateWitness` and
 `ProgramWitness` keep their shapes and a witness written in full compiles unchanged. `Demanded.Version`, the
 program wire and every `.fst` are as they were.
+
+## D82 — A closed step vocabulary is declared ONCE, on Core's `Codec` combinators: `ProgramWire.steps` is the `$type` union over them, recursive for a step that nests steps; `ProgramWire` adds only what the program wire knows and Core does not — the discriminator, the class a Core decode refusal is read as (`undeclared-member`; `missing-member` for an absent member or one of the wrong kind; `malformed-referenced-value` for an unknown case, a name outside a closed set or an out-of-range value), and the two text forms a state witness's stream carries; no second reader is written; additive (2026-12-05)
+
+**2026-12-05. Phase 2832.**
+
+**Context.** A domain's step codec was written twice, once per direction, by every witness that had one, and the
+pair agreed only as far as a round-trip test reached. The canonical form sorts members, so a reader that pattern
+matches a member list must spell them in sorted order, and the worked example's reader spelled `When` both ways to
+survive it.
+
+**Inventory (task one), read against the tree before any design.**
+
+- **`ProgramWire` offered members, not a codec.** `tryMember`, `requireObject`, `requireMember`, `requireString`,
+  `requireNonEmpty`, `tryString`, `requireBool`, `requireArray`, `tag`, `requireDocument`, `declaredOnly`,
+  `traverse`, `parseDocument`, `render`, and the refusal classes. Each reads one member of one object; a reader
+  built from them is still hand-written per case, with `declaredOnly` remembered per case, and nothing writes.
+- **Core's wire package already offered the combinators.** `Fuaran.Core.Wire`'s `Codec<'T>` (Core Phase 379): one
+  declaration per value yields its writer, a collecting strict reader and a schema; `Codec.case` and
+  `Codec.union key` are a discriminated union, `Codec.record` / `Codec.field` / `Codec.optField` its members,
+  `Codec.string`, `Codec.int`, `Codec.enum` (a closed name set), `Codec.list`, `Codec.refine`, `Codec.recursive`
+  (a self-referring declaration). Members are read by name, an undeclared member is `UndeclaredMember`, a
+  declaration naming a tag or member twice is refused when built, and it compiles under Fable. Program referenced
+  the package and used none of it.
+- **What the witnesses hand-wrote on top.** The verb witness (`tests/Fuaran.Program.Tests/VerbDomain.fs`): an
+  encoder of twelve cases and a reader of the same twelve, the nested ops carried as their canonical text,
+  undeclared members silently ignored, errors as free strings. The grid witness (`GridDomain.fs`): the same shape
+  for eleven cases and an expression codec beside it. The document witness (`DocDomain.fs`): an encoder only, its
+  reader `fun _ -> Error`. The state-only test domain of Phase 2831 (`StateOnlyWitnessTests.fs`): a two-case pair.
+  The worked example (`samples/archive-report/Program.fs`): seven cases keyed by member name rather than `$type`,
+  its reader matching exact member lists, `When` spelled in two orders.
+
+**The decision.** Program does not grow a second combinator family. A domain declares its vocabulary on Core's
+`Codec`, and `ProgramWire` gains the program wire's part only:
+
+- `steps name cases` — the union under `$type` (§2 rule 6), built inside `Codec.recursive` so a case can nest the
+  vocabulary; its declaration faults are answered, never raised.
+- `classOf` / `refusalOf` — a Core `DecodeError` read in this wire's classes. A step vocabulary is a domain's, so it
+  rides the program wire in a REFERENCED position (§3), and a value that is not one of its cases is
+  `malformed-referenced-value` — what the toy's own reader answers for an unknown toy case, and what
+  `ProgramWire.decodeOp` already answers for any op the witness cannot read. `unknown-effect-arm` was considered and
+  refused: it names §5's closed effect vocabulary, and a reader sent there for a domain's step is sent to the wrong
+  text. `missing-member` for an unknown tag was considered and refused: D74 reads it so for a document ROOT only,
+  where the tag names the document. An absent member and one of the wrong kind are `missing-member`, as every
+  member helper in `ProgramWire` classes them. The detail names the code, the path and the expectation, never the
+  value found.
+- `embedded codec` — a value carried as its canonical text in a string member, the verb's and the grid's shape for
+  nested ops; `encodeWith` / `decodeWith` over a `JVal`; `encodeText` / `decodeText`, the two halves
+  `StreamWitness.Encode` and `Decode` carry. The stream's writer is total by type, so `encodeText` raises, naming the
+  fault, on a value the declaration does not cover; an exhaustive declaration never reaches it.
+
+**Member order.** Order-insensitive by construction: Core's reader looks every member up by name, and the writer
+renders canonically. This holds without Phase 2442's corpus vectors, which are not shipped; the specification is
+not edited here.
+
+**The verb witness re-expressed.** Its codec is now one declaration, and its writer's bytes are unchanged: fourteen
+ops covering every case and every nesting shape write the same text before and after (pinned as literals in
+`StepCodecTests.fs`). Its reader is stricter where the hand reader was lax: an undeclared member is refused.
+
+**Not done here.** The grid witness, the Phase 2831 test domain and the worked example keep their hand codecs.
+The example would become `steps` over seven `Codec.case`s with its checks as a `Codec.enum`; its wire would carry a
+`$type` member instead of keying the case by member name, so its documents change, and the example is not this
+phase's file.
+
+**Additive.** Eight module functions; no union case, record field or existing member moves. `Demanded.Version`,
+the program wire and every `.fst` are as they were.

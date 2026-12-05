@@ -50,7 +50,7 @@ first sweep.
 | `integer-only` | profile, **PROPOSED** | 1 | `toy` |
 <!-- /witness-coverage -->
 
-## 0.19.0 — DRAFT (untagged) — an indeterminate step can be reconciled by the host (Phase 2904), and what rode the draft (Phases 2905, 2906, 2829, 2830, 2831)
+## 0.19.0 — DRAFT (untagged) — an indeterminate step can be reconciled by the host (Phase 2904), and what rode the draft (Phases 2905, 2906, 2829, 2830, 2831, 2832)
 
 **Class: breaking.** `v0.18.0` is tagged, so the change opens 0.19.0; the slot is a DRAFT, and tagging `v0.19.0` is
 the release gesture, a separate recorded act. The surface guard over `Fuaran.Program.Server` reports one
@@ -254,6 +254,32 @@ discriminator literal); `Demanded.Version` moves from 15 to 16. `Fuaran.Program.
 windowed limits, `SignedEnvelope` (a widened prefix is reported as drift by the comparison it already makes), the
 program wire specification, which carries no demanded-document vocabulary, and every staging theorem and every
 `.fst`: the model takes the argument policy as an arbitrary function, so its laws hold of the new clause as they stand.
+
+### Rides the draft: a closed step vocabulary gets its codec from one declaration (Phase 2832)
+
+**Class: additive — rides `0.19.0`**, whose class is already breaking, so the slot does not advance. Eight module
+functions are added to `ProgramWire` in `Fuaran.Program.Bounded`; no union case, record field or existing member
+moves. `Demanded.Version` does not move and neither does the program wire. `DECISIONS.md` D82 records the ruling.
+
+**What a consumer gains.**
+
+- **`ProgramWire.steps name cases`**, a closed step vocabulary under the `$type` discriminator, declared on Core's
+  `Codec` combinators (`Codec.case`, `Codec.record`, `Codec.field`, `Codec.string`, `Codec.int`, `Codec.enum`,
+  `Codec.list`): one declaration yields the writer and a strict reader that looks members up by name, so member
+  order is never read and an undeclared member is refused. A declaration naming a tag or a member twice is refused
+  when it is built.
+- **`ProgramWire.encodeText` / `decodeText`**, the declaration as the two halves `StreamWitness.Encode` and
+  `Decode` carry; **`encodeWith` / `decodeWith`**, the same over a `JVal`, refusing as a `WireRefusal`.
+- **`ProgramWire.classOf` / `refusalOf`**, a Core `DecodeError` read in the program wire's classes:
+  `undeclared-member`; `missing-member` for an absent member or one of the wrong kind; `malformed-referenced-value`
+  for an unknown case, a name outside a closed set or an out-of-range value. The detail names the code, the path and
+  the expectation, never the value found.
+- **`ProgramWire.embedded codec`**, a value carried as its canonical text in a string member.
+
+**What a consumer pays.** Nothing: no existing codec changes.
+
+**What did not move.** Every existing member, the demanded document, the program wire and every `.fst`. The verb
+witness in this repository's tests is re-expressed on the declaration and writes the same bytes it wrote before.
 
 ## 0.18.0 — the query-schema check asks the evaluator package's schema walk (fuaran#2878)
 
