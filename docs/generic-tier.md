@@ -423,7 +423,7 @@ let witness =
 witness to, and a witness that wrote none has made none, so the posture reads `one-way` and promises no
 restore nothing checked. `Diff` is empty. `Substitute` is the identity and `Placeholders` is none, so no op
 reads a placeholder: an `Each` the view produces lowers each element to the body as written, and the scope
-check, with no read to refuse, admits it. A domain that iterates fills the full record below. The full
+check, with no read to refuse, admits it. A domain that iterates fills the full `StateWitness` record. The full
 record is what a domain **graduates to** — by `{ shortForm with Undo = … }` for one member, or by writing it
 all out — when it has an inverse, a compensation, a diff or a placeholder to state.
 
@@ -431,12 +431,6 @@ all out — when it has an inverse, a compensation, a diff or a placeholder to s
 type OpReach =                                              // what one op REACHES (Phase 1967, D19)
     { Arguments:   (string * string) list                   // author-declared names: a path, a remote, a node id
       Destination: EffectDestination }                      // Local | Remote host | … ; Absent for a tree op
-
-type OpWitness<'Node, 'Op> =
-    { Stream:         StreamWitness<'Op, 'Node, string>   // Core, reused: Apply / Encode / Decode
-      Diff:           'Node -> 'Node -> 'Op list          // today: TreeOpDiff.diff
-      AbsoluteTarget: 'Op -> string option                // replay: an op naming its target is re-runnable
-      Reach:          'Op -> OpReach }                     // the argument policy and the demanded projection read it
 ```
 
 `Stream.Encode` has to be the referenced vocabulary's own **canonical** encoder (K6). The core
