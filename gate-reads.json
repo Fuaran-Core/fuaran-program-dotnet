@@ -8,6 +8,7 @@
   "notRead": [],
   "builds": [
     "Fuaran.Program.slnx",
+    "samples/archive-report/ArchiveExample.fsproj",
     "tests/Fuaran.Program.Parity.Fable/FableParity.fsproj"
   ],
   "notBuilt": []
