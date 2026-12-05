@@ -588,11 +588,11 @@ let evidenceTests =
                   [ "budget-model-agrees-with-shipped-code",
                     "tested",
                     Some "Fuaran/Fuaran-UI/fuaran-dotnet",
-                    Some "tests/Fuaran.Program.Tests/ToyBudgetOracleTests.fs"
+                    Some "src/Fuaran.UI.Program.Parity.Tests/ProofOracleTests.fs"
                     "model-agrees-with-shipped-code",
                     "tested",
                     Some "Fuaran/Fuaran-UI/fuaran-dotnet",
-                    Some "tests/Fuaran.Program.Tests/ToyBoundedFoldOracleTests.fs" ]
+                    Some "src/Fuaran.UI.Program.Parity.Tests/ProofOracleTests.fs" ]
                   "exactly the two claims, each naming its new host"
           }
 
