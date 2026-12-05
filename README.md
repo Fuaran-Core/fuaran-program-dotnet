@@ -7,6 +7,10 @@ total** — sequencing, typed branching, and named effects; no general recursion
 the wire, no foreign code — so a program emitted by a machine can be checked, run, diffed, and
 audited like data, because it is data.
 
+**Start here:** [samples/archive-report](samples/archive-report/README.md) is a runnable, state-only
+worked example. One small job in four forms, from a legacy function to the file actions a receiving
+host performs; `dotnet run --project samples/archive-report`.
+
 ## The four commitments
 
 They are stated fully, with their reasoning, in [DECISIONS.md](DECISIONS.md); in short:

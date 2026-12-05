@@ -5,6 +5,9 @@
     <Project Path="src/Fuaran.Program.Runtime/Fuaran.Program.Runtime.fsproj" />
     <Project Path="src/Fuaran.Program.Server/Fuaran.Program.Server.fsproj" />
   </Folder>
+  <Folder Name="/samples/">
+    <Project Path="samples/archive-report/ArchiveExample.fsproj" />
+  </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Fuaran.Program.Tests/Fuaran.Program.Tests.fsproj" />
     <Project Path="tests/Fuaran.Program.Bench/Fuaran.Program.Bench.fsproj" />
