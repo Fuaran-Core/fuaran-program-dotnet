@@ -508,6 +508,7 @@ type op_view<'v, 'o> =
 | OEach of Prims.list<Prims.list<op_view<'v, 'o>>>
 | OEachOf of Prims.string * Prims.nat * Prims.list<'v> * Prims.list<Prims.list<op_view<'v, 'o>>>
 | OLetOf of Prims.string * 'v * Prims.list<op_view<'v, 'o>>
+| OLoad of 'o
 
 
 let uu___is_OEdit = (fun ( projectee  :  op_view<'v, 'o> ) -> (match (projectee) with
@@ -666,6 +667,21 @@ let __proj__OLetOf__item__value = (fun ( projectee  :  op_view<'v, 'o> ) -> (mat
 let __proj__OLetOf__item__body = (fun ( projectee  :  op_view<'v, 'o> ) -> (match (projectee) with
 | OLetOf (name, value, body) -> begin
      body
+     end))
+
+
+let uu___is_OLoad = (fun ( projectee  :  op_view<'v, 'o> ) -> (match (projectee) with
+| OLoad (op) -> begin
+     true
+     end
+| uu___ -> begin
+     false
+     end))
+
+
+let __proj__OLoad__item__op = (fun ( projectee  :  op_view<'v, 'o> ) -> (match (projectee) with
+| OLoad (op) -> begin
+     op
      end))
 
 type witness<'t, 'b, 'v, 'o, 'q, 'a, 'eff, 'd> = {w_compute : Prims.string  ->  'a  ->  'b  ->  bounded_outcome<'b, 'eff, 'd>; w_query : Prims.string  ->  'q  ->  'b  ->  res<'b>; w_apply : 'o  ->  't  ->  res<'t>; w_op_view : 'o  ->  op_view<'v, 'o>; w_read_extent : Prims.string  ->  't  ->  opt<Prims.list<'v>>; w_resolve : Prims.string  ->  't  ->  resolution<'v>; w_assign : Prims.string  ->  'v  ->  'b  ->  'b; w_land_query : Prims.string  ->  'v  ->  'b  ->  'b; w_slot_refused : Prims.string  ->  opt<Prims.string>; w_undo_compute : Prims.string  ->  'a  ->  'b  ->  opt<('b  ->  'b)>}
@@ -1121,6 +1137,15 @@ and trail_view = (fun ( w  :  witness<'t, 'b, 'v, 'o, 'q, 'a, 'eff, 'd> ) ( x  :
      ROk (((tree'), ((((tree), (op)))::[])))
      end)
      end
+| OLoad (op) -> begin
+     (match ((w.w_apply op tree)) with
+| RErr (code) -> begin
+     RErr (code)
+     end
+| ROk (tree') -> begin
+     ROk (((tree'), ((((tree), (op)))::[])))
+     end)
+     end
 | OChoose (entry, when_true, when_false, exit) -> begin
      (
 
@@ -1294,6 +1319,15 @@ and plan_view = (fun ( w  :  witness<'t, 'b, 'v, 'o, 'q, 'a, 'eff, 'd> ) ( cap  
 | OSome (f) -> begin
      ROk (((tree'), (((staged_from cap f tree' op))::staged)))
      end)
+     end)
+     end
+| OLoad (op) -> begin
+     (match ((w.w_apply op tree)) with
+| RErr (code) -> begin
+     RErr (code)
+     end
+| ROk (tree') -> begin
+     ROk (((tree'), (staged)))
      end)
      end
 | OChoose (entry, when_true, when_false, exit) -> begin

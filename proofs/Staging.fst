@@ -85,6 +85,20 @@
 /// inside an op, so substitution is the witness's exactly as `View` is,
 /// and every theorem below extends over the shape as over a sequence.
 ///
+/// Since Phase 2979 the op view has a PLAN-ONLY op (`OLoad`, F#
+/// `OpView.Load`, DECISIONS.md D79 and D84): an op that moves the planned
+/// state and reaches nothing in the world. The model sees it as an edit
+/// in every respect but staging — applied through `w_apply` as `OEdit`
+/// is, recorded on the trail with the state it was applied to, and never
+/// staged whatever performer is registered (`load_stages_nothing`). It
+/// is the one flat shape that moves the state without staging, which is
+/// what moved two theorems: `performer_handed_the_plan` now names the
+/// plan AS OF THE LAST EDIT, with the old "final state" reading kept as
+/// `performer_handed_the_final_plan` under the hypothesis that no load
+/// follows it, and `staged_from_the_final_state` became
+/// `staged_from_the_handed_state`, whose final state is a plan-only
+/// continuation of the state the head of the staged list was staged from.
+///
 /// Since Phase 1980 the DURABLE DISCIPLINE (DECISIONS.md D12, restated
 /// by D23) is modelled beside the handler, at the foot of this module:
 /// `Durable.runWith` wraps every performer the perform phase reaches —
@@ -184,9 +198,16 @@
 ///     follows it; the effect halts on that reason and stages nothing
 ///     (`plan_halt_performs_nothing` lifts it to the handler).
 ///   * `performer_handed_the_plan` — under a registered op performer, the
-///     last staged edit of a planned op sequence was staged from the
-///     sequence's FINAL planned state: the performer is handed what the
-///     plan produced and needs to fold nothing itself.
+///     last edit of a planned FLAT op sequence was staged from the planned
+///     state AS OF THAT EDIT, and the guards and loads after it stage
+///     nothing more: the performer is handed the plan as of the last op
+///     it performs and needs to fold nothing itself. Where no load follows
+///     the last edit that state is the sequence's FINAL planned state —
+///     `performer_handed_the_final_plan`, the reading Phase 1974 stated
+///     outright and Phase 2979 made a corollary.
+///   * `load_stages_nothing` (Phase 2979) — an op viewed as a load plans,
+///     under every `stage`, exactly as an edit plans in memory: the state
+///     after it is the edit-applied state and the staged list is unchanged.
 ///
 /// And beside those (Phase 1976, the two flow shapes on the op axis):
 ///
@@ -199,13 +220,16 @@
 ///     reason and nothing is performed (`plan_halt_performs_nothing`).
 ///   * `repeat_plans_as_unrolling` — a repeat plans exactly as its body
 ///     written out `count` times, so every sequence law covers it.
-///   * `staged_from_the_final_state` — `performer_handed_the_plan`'s
-///     guarantee over EVERY shape: whenever a planned sequence staged
-///     anything, the head of the staged list was staged from the
-///     sequence's final planned state. (`last_edit`, which the older
-///     theorem is stated through, answers `ONone` on a sequence with a
-///     branch or a repeat in it, so that theorem is vacuous there and this
-///     one is not.)
+///   * `staged_from_the_handed_state` (`staged_from_the_final_state` until
+///     Phase 2979) — `performer_handed_the_plan`'s guarantee over EVERY
+///     shape: whenever a planned sequence staged anything, the head of the
+///     staged list was staged from a planned state of which the sequence's
+///     final planned state is a PLAN-ONLY continuation — reached by views
+///     that stage nothing; and where nothing was staged, the final state
+///     is a plan-only continuation of the entry state. (`last_edit`, which
+///     the older theorem is stated through, answers `ONone` on a sequence
+///     with a branch or a repeat in it, so that theorem is vacuous there
+///     and this one is not.)
 ///
 /// And at the foot of the module (Phase 1980, the durable discipline,
 /// over the staged list with a journal snapshot `dur` and an ordinal `k`):
@@ -475,6 +499,18 @@ type op_view (v: Type0) (o: Type0) =
   /// sequence; unresolved or errored, the plan is refused before the first
   /// op of the body, the errored message verbatim.
   | OLetOf : name: string -> value: v -> body: list (op_view v o) -> op_view v o
+  /// F#: `OpView.Load` (Phase 2829, DECISIONS.md D79; modelled by Phase
+  /// 2979) — an op that moves the PLAN and reaches nothing in the world.
+  /// What the model sees: an edit in every respect but staging. The op is
+  /// applied to the planned state through `w_apply` exactly as `OEdit` is,
+  /// so the ops after it plan against what it loaded; the trail records it
+  /// with the state it was applied to; and it is NEVER staged, whatever
+  /// performer is registered, so no performer is handed it and the perform
+  /// phase never meets it (`load_stages_nothing`). A read of the world the
+  /// op makes is the entry read's (D39) and is not this shape's to see.
+  /// Declared LAST, as the F# case is, so no other case's tag moves in the
+  /// extraction.
+  | OLoad : op: o -> op_view v o
 
 /// F#: the members of `ProgramWitness` the handler reads, plus the
 /// query evaluator it calls. Since Phase 1974 they sit on two axes:
@@ -748,7 +784,12 @@ and trail_view (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a: 
     (match w.w_apply op tree with
      | RErr code -> RErr code
      | ROk _ -> ROk (tree, []))
-  | OEdit op ->
+  // The edit and the load (Phase 2979, D79) walk ALIKE: the state moves and
+  // the trail records `(pre, op)` — a load moved the planned state, so an
+  // undo of the plan must undo it too. The two differ only in staging,
+  // which the trail does not see; one arm, as production's `planOps` has.
+  | OEdit op
+  | OLoad op ->
     (match w.w_apply op tree with
      | RErr code -> RErr code
      | ROk tree' -> ROk (tree', [(tree, op)]))
@@ -873,6 +914,14 @@ and plan_view (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a: T
        (match stage with
         | ONone -> ROk (tree', staged)
         | OSome f -> ROk (tree', staged_from cap f tree' op :: staged)))
+  // The load (Phase 2979, D79): the edit's clause with its last line
+  // fixed — the state moves through the same apply, and the staged list is
+  // UNCHANGED whatever `stage` is, so the load plans under a registered
+  // performer exactly as an edit plans in memory (`load_stages_nothing`).
+  | OLoad op ->
+    (match w.w_apply op tree with
+     | RErr code -> RErr code
+     | ROk tree' -> ROk (tree', staged))
   // The branch: the entry condition is an op applied for its answer —
   // `ROk` takes the true arm, `RErr` the false arm (a typed refusal is
   // the false value here, not a halt) — and the state it was applied to
@@ -1906,6 +1955,50 @@ let plan_view_edit (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (
            | ONone -> ROk (tree', staged)
            | OSome f -> ROk (tree', staged_from cap f tree' op :: staged)))) = ()
 
+/// One step of `plan_view` at a load (Phase 2979): the edit's equation with
+/// the staged list unchanged, whatever `stage` is.
+let plan_view_load (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a: Type0) (#eff: Type0) (#d: Type0) (#p: Type0)
+                   (w: witness t b v o q a eff d) (cap: string) (stage: opt (t -> o -> (p & v)))
+                   (op: o) (tree: t) (staged: list (staged_call v p))
+  : Lemma
+      (plan_view w cap stage (OLoad op) tree staged ==
+       (match w.w_apply op tree with
+        | RErr code -> RErr code
+        | ROk tree' -> ROk (tree', staged))) = ()
+
+/// One step of `trail_view` at a load (Phase 2979): the edit's equation —
+/// the state moves and the trail records the step — so
+/// `trail_view w (OLoad op) tree == trail_view w (OEdit op) tree`.
+let trail_view_load (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a: Type0) (#eff: Type0) (#d: Type0)
+                    (w: witness t b v o q a eff d) (op: o) (tree: t)
+  : Lemma
+      (trail_view w (OLoad op) tree == trail_view w (OEdit op) tree /\
+       trail_view w (OLoad op) tree ==
+       (match w.w_apply op tree with
+        | RErr code -> RErr code
+        | ROk tree' -> ROk (tree', [(tree, op)]))) = ()
+
+/// **`load_stages_nothing`.** An op viewed as a LOAD plans, under EVERY
+/// `stage` — a registered performer or none — exactly as an edit plans in
+/// memory: the planned state after it is the edit-applied state, `w_apply`'s
+/// answer, and the staged list after it is the staged list before it. So a
+/// load is never handed to a performer and never meets the perform phase
+/// (D79: "an edit in every respect but staging"), and its refusal is the
+/// edit's — the apply's own reason, verbatim.
+let load_stages_nothing (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a: Type0) (#eff: Type0) (#d: Type0) (#p: Type0)
+                        (w: witness t b v o q a eff d) (cap: string) (stage: opt (t -> o -> (p & v)))
+                        (op: o) (tree: t) (staged: list (staged_call v p))
+  : Lemma
+      (ensures
+        (let r = plan_view w cap stage (OLoad op) tree staged in
+         r == plan_view w cap (ONone #(t -> o -> (p & v))) (OEdit op) tree staged /\
+         (ROk? r ==>
+          (ROk? (w.w_apply op tree) /\
+           fst (ROk?.value r) == ROk?.value (w.w_apply op tree) /\
+           snd (ROk?.value r) == staged)))) =
+  plan_view_load w cap stage op tree staged;
+  plan_view_edit w cap (ONone #(t -> o -> (p & v))) op tree staged
+
 /// The reason a violated exit assertion refuses with: the assertion's own
 /// refusal after the true arm, or the fact of its holding after the false.
 let exit_violation_reason (#t: Type0) (took_true: bool) (answer: res t) : string =
@@ -2117,6 +2210,7 @@ and plan_view_unstaged (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type
   match x with
   | ORequire op -> plan_view_require w cap stage op tree staged
   | OEdit op -> plan_view_edit w cap stage op tree staged
+  | OLoad op -> plan_view_load w cap stage op tree staged
   | OChoose entry when_true when_false exit ->
     plan_view_choose w cap stage entry when_true when_false exit tree staged;
     let e : res t = w.w_apply entry tree in
@@ -2247,14 +2341,25 @@ let guard_refusal_halts (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Typ
      plan_ops_cons w "ApplyOps" reg.r_op_perform guard suffix (fst r) (snd r);
      plan_view_require w "ApplyOps" reg.r_op_perform guard (fst r) (snd r))
 
-/// Whether every view in a sequence is an edit or a guard — no branch, no
-/// repeat — which is what makes "the last edit" a fact of the TREE rather
-/// than of a run. Ghost.
+/// Whether every view in a sequence is an edit, a guard or a load — no
+/// branch, no repeat, no iteration, no binding — which is what makes "the
+/// last edit" a fact of the TREE rather than of a run. A load is flat
+/// (Phase 2979, D79): one op applied to the state as of its position, as
+/// an edit is, so where it falls relative to the last edit is a fact of
+/// the tree too. Ghost.
 [@@ noextract_to "FSharp"]
 let rec flat (#v: Type0) (#o: Type0) (vs: list (op_view v o)) : Tot bool (decreases vs) =
   match vs with
   | [] -> true
-  | x :: rest -> (OEdit? x || ORequire? x) && flat rest
+  | x :: rest -> (OEdit? x || ORequire? x || OLoad? x) && flat rest
+
+/// Whether no view in a sequence is a load (Phase 2979) — the hypothesis
+/// under which a flat sequence with no edit moves nothing. Ghost.
+[@@ noextract_to "FSharp"]
+let rec loadless (#v: Type0) (#o: Type0) (vs: list (op_view v o)) : Tot bool (decreases vs) =
+  match vs with
+  | [] -> true
+  | x :: rest -> not (OLoad? x) && loadless rest
 
 [@@ noextract_to "FSharp"]
 let rec last_edit_flat (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a: Type0) (#eff: Type0) (#d: Type0)
@@ -2272,19 +2377,60 @@ let rec last_edit_flat (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type
 
 /// The last op of a FLAT sequence the state witness views as an EDIT —
 /// the last one a registered performer is handed — and `ONone` for a
-/// sequence with a branch or a repeat anywhere in it, whose last edit is
-/// the run's and not the tree's (`staged_from_the_final_state` is the
-/// statement for those). Ghost: the theorem below names it, the oracle
-/// does not need it.
+/// sequence with a flow shape anywhere in it, whose last edit is the
+/// run's and not the tree's (`staged_from_the_handed_state` is the
+/// statement for those). A load after it is flat and is not it: the
+/// performer is handed nothing for a load. Ghost: the theorems below name
+/// it, the oracle does not need it.
 [@@ noextract_to "FSharp"]
 let last_edit (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a: Type0) (#eff: Type0) (#d: Type0)
               (w: witness t b v o q a eff d) (ops: list o)
   : opt o =
   if flat (views w ops) then last_edit_flat w ops else ONone
 
-/// A FLAT sequence with no edit in it leaves the state and the staged
-/// list as they were, whenever it plans at all: only guards, and a guard
-/// moves nothing.
+/// The ops AFTER the last op a flat sequence views as an edit — the ops no
+/// registered performer is handed anything for: guards and loads — and the
+/// whole sequence when it holds no edit. Ghost (Phase 2979):
+/// `performer_handed_the_plan` names it.
+[@@ noextract_to "FSharp"]
+let rec after_last_edit (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a: Type0) (#eff: Type0) (#d: Type0)
+                        (w: witness t b v o q a eff d) (ops: list o)
+  : Tot (list o) (decreases ops) =
+  match ops with
+  | [] -> []
+  | op :: rest ->
+    (match last_edit_flat w rest with
+     | OSome _ -> after_last_edit w rest
+     | ONone ->
+       (match w.w_op_view op with
+        | OEdit _ -> rest
+        | _ -> op :: rest))
+
+/// The ops after the last edit hold no edit, and are flat where the whole
+/// sequence is.
+let rec after_last_edit_no_edit (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a: Type0) (#eff: Type0) (#d: Type0)
+                                (w: witness t b v o q a eff d) (ops: list o)
+  : Lemma
+      (ensures
+        ONone? (last_edit_flat w (after_last_edit w ops)) /\
+        (flat (views w ops) ==> flat (views w (after_last_edit w ops))))
+      (decreases ops) =
+  match ops with
+  | [] -> ()
+  | op :: rest ->
+    views_cons w op rest;
+    after_last_edit_no_edit w rest;
+    (match last_edit_flat w rest with
+     | OSome _ -> ()
+     | ONone ->
+       (match w.w_op_view op with
+        | OEdit _ -> ()
+        | _ -> views_cons w op rest))
+
+/// A FLAT sequence with no edit in it stages nothing, whenever it plans at
+/// all — guards and loads, and neither is staged — and leaves the state as
+/// it was when it also holds no load: a guard moves nothing, and a load is
+/// the one flat shape that moves the state without staging (Phase 2979).
 let rec plan_ops_no_edit (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a: Type0) (#eff: Type0) (#d: Type0) (#p: Type0)
                          (w: witness t b v o q a eff d) (cap: string) (stage: opt (t -> o -> (p & v)))
                          (ops: list o) (tree: t) (staged: list (staged_call v p))
@@ -2292,7 +2438,9 @@ let rec plan_ops_no_edit (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Ty
       (requires flat (views w ops) /\ ONone? (last_edit w ops))
       (ensures
         (let r = plan_ops w cap stage ops tree staged in
-         ROk? r ==> (fst (ROk?.value r) == tree /\ snd (ROk?.value r) == staged)))
+         ROk? r ==>
+         (snd (ROk?.value r) == staged /\
+          (loadless (views w ops) ==> fst (ROk?.value r) == tree))))
       (decreases ops) =
   match ops with
   | [] -> plan_ops_nil w cap stage tree staged
@@ -2306,21 +2454,35 @@ let rec plan_ops_no_edit (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Ty
        (match e with
         | RErr _ -> ()
         | ROk _ -> plan_ops_no_edit w cap stage rest tree staged)
+     | OLoad l ->
+       plan_view_load w cap stage l tree staged;
+       let e : res t = w.w_apply l tree in
+       (match e with
+        | RErr _ -> ()
+        | ROk tree' -> plan_ops_no_edit w cap stage rest tree' staged)
      | OEdit _ -> ()
      | _ -> ())
 
 /// **`performer_handed_the_plan`.** Under a registered op performer, a
-/// FLAT op sequence that plans stages its LAST EDIT from the sequence's
-/// FINAL planned state: the head of the staged list `plan_ops` answers is
-/// the call the performer staged from that state and that op. So the
-/// state a performer is handed with the last op it performs is the state
-/// the plan produced — the document to render, the tree to commit — and a
-/// tail that persists it needs to fold nothing itself (F-PERFORM). Every
-/// earlier edit is staged from the state as of IT, by `plan_view`'s own
-/// clause; this is the one that says the hand-over reaches the end.
-/// (`last_edit` is `ONone` on a sequence with a branch or a repeat in it,
-/// so this theorem says nothing there; `staged_from_the_final_state` is
-/// the same guarantee over every shape.)
+/// FLAT op sequence that plans stages its LAST EDIT from the planned state
+/// AS OF THAT EDIT — the head of the staged list `plan_ops` answers is the
+/// call the performer staged from that state `s` and that op — and the
+/// ops after the last edit (guards and loads) stage nothing more: planning
+/// them from `s` with that staged list answers exactly what the whole
+/// sequence answers. So the state a performer is handed with the last op
+/// it performs is the plan AS OF THE LAST OP PERFORMED, and whatever moves
+/// the plan after it is plan-only — a load, which reaches nothing in the
+/// world (D79). Where no load follows the last edit, `s` is the sequence's
+/// FINAL planned state (`performer_handed_the_final_plan`): the document
+/// to render, the tree to commit, and a tail that persists it needs to
+/// fold nothing itself (F-PERFORM). Every earlier edit is staged from the
+/// state as of IT, by `plan_view`'s own clause; this is the one that says
+/// the hand-over reaches the last edit. (`last_edit` is `ONone` on a
+/// sequence with a flow shape in it, so this theorem says nothing there;
+/// `staged_from_the_handed_state` is the same guarantee over every shape.)
+/// Until Phase 2979 the theorem named the final state outright, which a
+/// load after the last edit makes false of the code: the final plan then
+/// holds what the load loaded, and no performer was handed it.
 let rec performer_handed_the_plan (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a: Type0) (#eff: Type0) (#d: Type0) (#p: Type0)
                                   (w: witness t b v o q a eff d) (cap: string) (f: t -> o -> (p & v))
                                   (ops: list o) (tree: t) (staged: list (staged_call v p))
@@ -2330,7 +2492,10 @@ let rec performer_handed_the_plan (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0
          let e = last_edit w ops in
          (ROk? r /\ OSome? e) ==>
          (let staged' = snd (ROk?.value r) in
-          Cons? staged' /\ Cons?.hd staged' == staged_from cap f (fst (ROk?.value r)) (OSome?.item e))))
+          Cons? staged' /\
+          (exists (s: t).
+             Cons?.hd staged' == staged_from cap f s (OSome?.item e) /\
+             plan_ops w cap (OSome f) (after_last_edit w ops) s staged' == r))))
       (decreases ops) =
   match ops with
   | [] -> plan_ops_nil w cap (OSome f) tree staged
@@ -2344,6 +2509,14 @@ let rec performer_handed_the_plan (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0
        (match e with
         | RErr _ -> ()
         | ROk _ -> performer_handed_the_plan w cap f rest tree staged)
+     // A load before the last edit: the plan moves on from what it loaded,
+     // with nothing staged for it.
+     | OLoad l ->
+       plan_view_load w cap (OSome f) l tree staged;
+       let applied : res t = w.w_apply l tree in
+       (match applied with
+        | RErr _ -> ()
+        | ROk tree' -> performer_handed_the_plan w cap f rest tree' staged)
      | OEdit e ->
        plan_view_edit w cap (OSome f) e tree staged;
        let applied : res t = w.w_apply e tree in
@@ -2356,6 +2529,40 @@ let rec performer_handed_the_plan (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0
            | ONone ->
              if flat (views w rest) then plan_ops_no_edit w cap (OSome f) rest tree' staged1 else ()))
      | _ -> ())
+
+/// **`performer_handed_the_final_plan`.** The reading Phase 1974 stated, as
+/// a corollary: where NO LOAD follows the last edit of a flat sequence,
+/// the state the performer is handed with it is the sequence's FINAL
+/// planned state, because the guards after it move nothing. This is the
+/// hypothesis under which `ServerEffect.fs` states F-PERFORM ("when no
+/// load follows it"), and the one a load after the last edit breaks.
+let performer_handed_the_final_plan (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a: Type0) (#eff: Type0) (#d: Type0) (#p: Type0)
+                                    (w: witness t b v o q a eff d) (cap: string) (f: t -> o -> (p & v))
+                                    (ops: list o) (tree: t) (staged: list (staged_call v p))
+  : Lemma
+      (requires loadless (views w (after_last_edit w ops)))
+      (ensures
+        (let r = plan_ops w cap (OSome f) ops tree staged in
+         let e = last_edit w ops in
+         (ROk? r /\ OSome? e) ==>
+         (let staged' = snd (ROk?.value r) in
+          Cons? staged' /\ Cons?.hd staged' == staged_from cap f (fst (ROk?.value r)) (OSome?.item e)))) =
+  performer_handed_the_plan w cap f ops tree staged;
+  after_last_edit_no_edit w ops;
+  let r = plan_ops w cap (OSome f) ops tree staged in
+  let e = last_edit w ops in
+  if ROk? r && OSome? e then begin
+    let staged' = snd (ROk?.value r) in
+    let tail = after_last_edit w ops in
+    FStar.Classical.exists_elim
+      (Cons?.hd staged' == staged_from cap f (fst (ROk?.value r)) (OSome?.item e))
+      #t
+      #(fun (s: t) ->
+          Cons?.hd staged' == staged_from cap f s (OSome?.item e) /\
+          plan_ops w cap (OSome f) tail s staged' == r)
+      ()
+      (fun s -> plan_ops_no_edit w cap (OSome f) tail s staged')
+  end
 
 (* ───────────────────────────────────────────────────────────────────
    The two flow shapes of the op axis (Phase 1976).
@@ -2590,47 +2797,127 @@ let let_of_errored_plans_nothing (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0)
   plan_view_let_of w cap stage name value body tree staged;
   trail_view_let_of w name value body tree
 
-/// What `staged_from_the_final_state` says of one planned step: either it
-/// moved nothing and staged nothing, or the head of the staged list it
-/// answers was staged from the state it answers. Ghost.
+/// `tree'` is a PLAN-ONLY continuation of `tree` under this capability,
+/// performer and staged list (Phase 2979): SOME sequence of views plans
+/// from `tree` to `tree'` and stages nothing — guards that hold, loads,
+/// and flow shapes whose taken arms stage nothing. What the perform phase
+/// will not see of the plan. Ghost.
 [@@ noextract_to "FSharp"]
-let handed (#t: Type0) (#v: Type0) (#o: Type0) (#p: Type0)
-           (cap: string) (f: t -> o -> (p & v)) (tree: t) (staged: list (staged_call v p))
+let plan_only (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a: Type0) (#eff: Type0) (#d: Type0) (#p: Type0)
+              (w: witness t b v o q a eff d) (cap: string) (f: t -> o -> (p & v))
+              (tree: t) (staged: list (staged_call v p)) (tree': t) : prop =
+  exists (vs: list (op_view v o)). plan_views w cap (OSome f) vs tree staged == ROk (tree', staged)
+
+/// A state is a plan-only continuation of itself: the empty sequence.
+let plan_only_refl (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a: Type0) (#eff: Type0) (#d: Type0) (#p: Type0)
+                   (w: witness t b v o q a eff d) (cap: string) (f: t -> o -> (p & v))
+                   (tree: t) (staged: list (staged_call v p))
+  : Lemma (plan_only w cap f tree staged tree) =
+  introduce exists (vs: list (op_view v o)). plan_views w cap (OSome f) vs tree staged == ROk (tree, staged)
+  with []
+  and plan_views_nil w cap (OSome f) tree staged
+
+/// A load that applies is a plan-only step: the one-view sequence.
+let plan_only_load (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a: Type0) (#eff: Type0) (#d: Type0) (#p: Type0)
+                   (w: witness t b v o q a eff d) (cap: string) (f: t -> o -> (p & v))
+                   (op: o) (tree: t) (staged: list (staged_call v p)) (tree': t)
+  : Lemma (requires w.w_apply op tree == ROk tree')
+          (ensures plan_only w cap f tree staged tree') =
+  introduce exists (vs: list (op_view v o)). plan_views w cap (OSome f) vs tree staged == ROk (tree', staged)
+  with [OLoad op]
+  and (plan_views_cons w cap (OSome f) (OLoad op) [] tree staged;
+       plan_view_load w cap (OSome f) op tree staged;
+       plan_views_nil w cap (OSome f) tree' staged)
+
+/// Plan-only continuations compose: the two sequences, appended. Stated
+/// over every pair of states, because the state a staged call was staged
+/// from is reached through an existential below and cannot be named at
+/// the call.
+let plan_only_trans (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a: Type0) (#eff: Type0) (#d: Type0) (#p: Type0)
+                    (w: witness t b v o q a eff d) (cap: string) (f: t -> o -> (p & v))
+                    (staged: list (staged_call v p))
+  : Lemma
+      (forall (t0: t) (t1: t) (t2: t).
+         (plan_only w cap f t0 staged t1 /\ plan_only w cap f t1 staged t2) ==> plan_only w cap f t0 staged t2) =
+  introduce forall (t0: t) (t1: t) (t2: t).
+      (plan_only w cap f t0 staged t1 /\ plan_only w cap f t1 staged t2) ==> plan_only w cap f t0 staged t2
+  with introduce _ ==> _
+  with (
+    FStar.Classical.exists_elim
+      (plan_only w cap f t0 staged t2)
+      #(list (op_view v o))
+      #(fun (xs: list (op_view v o)) -> plan_views w cap (OSome f) xs t0 staged == ROk (t1, staged))
+      ()
+      (fun xs ->
+        FStar.Classical.exists_elim
+          (plan_only w cap f t0 staged t2)
+          #(list (op_view v o))
+          #(fun (ys: list (op_view v o)) -> plan_views w cap (OSome f) ys t1 staged == ROk (t2, staged))
+          ()
+          (fun ys ->
+            plan_views_app w cap (OSome f) xs ys t0 staged;
+            introduce exists (vs: list (op_view v o)). plan_views w cap (OSome f) vs t0 staged == ROk (t2, staged)
+            with (app xs ys)
+            and ())))
+
+/// What `staged_from_the_handed_state` says of one planned step: either it
+/// staged nothing and the state it answers is a plan-only continuation of
+/// the one it started from, or the head of the staged list it answers was
+/// staged from some planned state `s` and the state it answers is a
+/// plan-only continuation of `s`. Ghost.
+[@@ noextract_to "FSharp"]
+let handed (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a: Type0) (#eff: Type0) (#d: Type0) (#p: Type0)
+           (w: witness t b v o q a eff d) (cap: string) (f: t -> o -> (p & v))
+           (tree: t) (staged: list (staged_call v p))
            (r: res (t & list (staged_call v p))) : prop =
   match r with
   | RErr _ -> True
   | ROk r ->
-    (snd r == staged /\ fst r == tree) \/
-    (Cons? (snd r) /\ (exists (op: o). Cons?.hd (snd r) == staged_from cap f (fst r) op))
+    (snd r == staged /\ plan_only w cap f tree staged (fst r)) \/
+    (Cons? (snd r) /\
+     (exists (op: o) (s: t). Cons?.hd (snd r) == staged_from cap f s op /\ plan_only w cap f s (snd r) (fst r)))
 
 let rec handed_views (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a: Type0) (#eff: Type0) (#d: Type0) (#p: Type0)
                      (w: witness t b v o q a eff d) (cap: string) (f: t -> o -> (p & v))
                      (vs: list (op_view v o)) (tree: t) (staged: list (staged_call v p))
-  : Lemma (ensures handed cap f tree staged (plan_views w cap (OSome f) vs tree staged))
+  : Lemma (ensures handed w cap f tree staged (plan_views w cap (OSome f) vs tree staged))
           (decreases %[vs; 1; 0]) =
   match vs with
-  | [] -> plan_views_nil w cap (OSome f) tree staged
+  | [] -> plan_views_nil w cap (OSome f) tree staged; plan_only_refl w cap f tree staged
   | x :: rest ->
     plan_views_cons w cap (OSome f) x rest tree staged;
     handed_view w cap f x tree staged;
     let s : res (t & list (staged_call v p)) = plan_view w cap (OSome f) x tree staged in
     (match s with
      | RErr _ -> ()
-     | ROk r -> handed_views w cap f rest (fst r) (snd r))
+     | ROk r ->
+       handed_views w cap f rest (fst r) (snd r);
+       plan_only_trans w cap f staged;
+       plan_only_trans w cap f (snd r))
 
 and handed_view (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a: Type0) (#eff: Type0) (#d: Type0) (#p: Type0)
                 (w: witness t b v o q a eff d) (cap: string) (f: t -> o -> (p & v))
                 (x: op_view v o) (tree: t) (staged: list (staged_call v p))
-  : Lemma (ensures handed cap f tree staged (plan_view w cap (OSome f) x tree staged))
+  : Lemma (ensures handed w cap f tree staged (plan_view w cap (OSome f) x tree staged))
           (decreases %[x; 0; 0]) =
   match x with
-  | ORequire op -> plan_view_require w cap (OSome f) op tree staged
+  | ORequire op -> plan_view_require w cap (OSome f) op tree staged; plan_only_refl w cap f tree staged
   | OEdit op ->
     plan_view_edit w cap (OSome f) op tree staged;
     let e : res t = w.w_apply op tree in
     (match e with
      | RErr _ -> ()
-     | ROk tree' -> assert (Cons?.hd (staged_from cap f tree' op :: staged) == staged_from cap f tree' op))
+     | ROk tree' ->
+       assert (Cons?.hd (staged_from cap f tree' op :: staged) == staged_from cap f tree' op);
+       plan_only_refl w cap f tree' (staged_from cap f tree' op :: staged))
+  // The load (Phase 2979): nothing staged, and the state it answers is the
+  // one-step plan-only continuation of the one it started from.
+  | OLoad op ->
+    plan_view_load w cap (OSome f) op tree staged;
+    let e : res t = w.w_apply op tree in
+    (match e with
+     | RErr _ -> ()
+     | ROk tree' -> plan_only_load w cap f op tree staged tree')
   | OChoose entry when_true when_false exit ->
     plan_view_choose w cap (OSome f) entry when_true when_false exit tree staged;
     let e : res t = w.w_apply entry tree in
@@ -2671,51 +2958,66 @@ and handed_view (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a:
 and handed_repeat (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a: Type0) (#eff: Type0) (#d: Type0) (#p: Type0)
                   (w: witness t b v o q a eff d) (cap: string) (f: t -> o -> (p & v))
                   (body: list (op_view v o)) (n: nat) (tree: t) (staged: list (staged_call v p))
-  : Lemma (ensures handed cap f tree staged (plan_repeat w cap (OSome f) body n tree staged))
+  : Lemma (ensures handed w cap f tree staged (plan_repeat w cap (OSome f) body n tree staged))
           (decreases %[body; 2; n]) =
-  if n = 0 then plan_repeat_zero w cap (OSome f) body tree staged
+  if n = 0 then (plan_repeat_zero w cap (OSome f) body tree staged; plan_only_refl w cap f tree staged)
   else begin
     plan_repeat_step w cap (OSome f) body n tree staged;
     handed_views w cap f body tree staged;
     let s : res (t & list (staged_call v p)) = plan_views w cap (OSome f) body tree staged in
     (match s with
      | RErr _ -> ()
-     | ROk r -> handed_repeat w cap f body (n - 1) (fst r) (snd r))
+     | ROk r ->
+       handed_repeat w cap f body (n - 1) (fst r) (snd r);
+       plan_only_trans w cap f staged;
+       plan_only_trans w cap f (snd r))
   end
 
 and handed_each (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a: Type0) (#eff: Type0) (#d: Type0) (#p: Type0)
                 (w: witness t b v o q a eff d) (cap: string) (f: t -> o -> (p & v))
                 (elements: list (list (op_view v o))) (tree: t) (staged: list (staged_call v p))
-  : Lemma (ensures handed cap f tree staged (plan_each w cap (OSome f) elements tree staged))
+  : Lemma (ensures handed w cap f tree staged (plan_each w cap (OSome f) elements tree staged))
           (decreases %[elements; 1; 0]) =
   match elements with
-  | [] -> plan_each_nil w cap (OSome f) tree staged
+  | [] -> plan_each_nil w cap (OSome f) tree staged; plan_only_refl w cap f tree staged
   | el :: rest ->
     plan_each_cons w cap (OSome f) el rest tree staged;
     handed_views w cap f el tree staged;
     let s : res (t & list (staged_call v p)) = plan_views w cap (OSome f) el tree staged in
     (match s with
      | RErr _ -> ()
-     | ROk r -> handed_each w cap f rest (fst r) (snd r))
+     | ROk r ->
+       handed_each w cap f rest (fst r) (snd r);
+       plan_only_trans w cap f staged;
+       plan_only_trans w cap f (snd r))
 
-/// **`staged_from_the_final_state`.** Under a registered op performer, an
-/// op sequence of ANY shape that plans and stages anything new stages
-/// its LAST staged edit from the sequence's FINAL planned state: the
-/// head of the staged list `plan_ops` answers was staged from the state
-/// it answers. `performer_handed_the_plan`'s guarantee — the performer
-/// is handed what the plan produced — over branches and repeats, whose
-/// last edit is the run's rather than the tree's, which is why this one
-/// names the state rather than the op.
-let staged_from_the_final_state (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a: Type0) (#eff: Type0) (#d: Type0) (#p: Type0)
-                                (w: witness t b v o q a eff d) (cap: string) (f: t -> o -> (p & v))
-                                (ops: list o) (tree: t) (staged: list (staged_call v p))
+/// **`staged_from_the_handed_state`** (`staged_from_the_final_state` until
+/// Phase 2979). Under a registered op performer, an op sequence of ANY
+/// shape that plans either staged nothing new, and its final planned state
+/// is a plan-only continuation of the entry state; or the head of the
+/// staged list `plan_ops` answers was staged from a planned state `s` —
+/// the state as of the last staged edit — and the final planned state is a
+/// plan-only continuation of `s`: reached from `s` by views that stage
+/// nothing, guards that hold, loads, and flow shapes whose taken arms stage
+/// nothing. `performer_handed_the_plan`'s guarantee over branches and
+/// repeats, whose last edit is the run's rather than the tree's — which is
+/// why this one names the state rather than the op — together with what is
+/// CONSERVED past the hand-over: nothing the perform phase will do. Until
+/// Phase 2979 no shape moved the state without staging, so the
+/// continuation was the identity and the head was staged from the final
+/// state itself; a load after the last edit is exactly the step that is
+/// not.
+let staged_from_the_handed_state (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a: Type0) (#eff: Type0) (#d: Type0) (#p: Type0)
+                                 (w: witness t b v o q a eff d) (cap: string) (f: t -> o -> (p & v))
+                                 (ops: list o) (tree: t) (staged: list (staged_call v p))
   : Lemma
       (ensures
         (let r = plan_ops w cap (OSome f) ops tree staged in
          ROk? r ==>
          (let (tree', staged') = ROk?.value r in
-          (staged' == staged /\ tree' == tree) \/
-          (Cons? staged' /\ (exists (op: o). Cons?.hd staged' == staged_from cap f tree' op))))) =
+          (staged' == staged /\ plan_only w cap f tree staged tree') \/
+          (Cons? staged' /\
+           (exists (op: o) (s: t). Cons?.hd staged' == staged_from cap f s op /\ plan_only w cap f s staged' tree'))))) =
   handed_views w cap f (views w ops) tree staged
 
 (* ───────────────────────────────────────────────────────────────────

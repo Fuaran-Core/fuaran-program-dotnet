@@ -105,6 +105,37 @@ let private guardedWitness: ToyWitness =
                         | Relabel(_, label) when checks label -> OpView.Require
                         | _ -> OpView.Edit } }
 
+/// A relabel whose label starts with `~` is a LOAD (Phase 2979, D79): applied
+/// to the plan as the relabel it is, the marker stripped, and never staged.
+let private loads (label: string) =
+    label.StartsWith("~", StringComparison.Ordinal)
+
+/// The toy with a plan-only op (Phase 2979): a `~` relabel is viewed as a
+/// load. It moves the planned state exactly as an edit does — the ops after
+/// it plan against what it wrote — and is never staged, so no performer is
+/// handed it and no receipt answers for it. Built over the guard composition,
+/// so a check after a load reads what the load loaded, as the verb witness's
+/// `load-then-write` does (`VerbWitnessTests`, Phase 2829). This composition
+/// exists so the differential reaches the `OLoad` clause of the `ApplyOps`
+/// arm, and the state a performer is handed when a load FOLLOWS the last edit.
+let private loadingWitness: ToyWitness =
+    { guardedWitness with
+        State =
+            { guardedWitness.State with
+                Stream =
+                    { guardedWitness.State.Stream with
+                        Apply =
+                            fun op tree ->
+                                match op with
+                                | Relabel(id, label) when loads label ->
+                                    strictApply (Relabel(id, label.Substring 1)) tree
+                                | _ -> strictApply op tree }
+                View =
+                    fun op ->
+                        match op with
+                        | Relabel(_, label) when loads label -> OpView.Load
+                        | _ -> guardedWitness.State.View op } }
+
 /// The canonical bytes every comparison below reads a tree by. NOT the
 /// witness's `Canonical`, which renders ids and children only — a relabel is
 /// invisible to it — but the toy codec's full rendering, labels included, so
@@ -224,10 +255,9 @@ let private modelWitness
         let rec view (op: ToyOp) : Staging.op_view<JVal, ToyOp> =
             match witness.State.View op with
             | OpView.Edit -> Staging.OEdit op
-            // A load (Phase 2829): the staging model has no plan-only op yet
-            // (D79 §5), and no toy composition views one, so the translation
-            // refuses it rather than reaching the model as something else.
-            | OpView.Load -> invalidOp "unreachable: the staging model has no plan-only op (D79)"
+            // A load (Phase 2829, D79): the model's plan-only op (Phase 2979),
+            // applied to the planned state as an edit is and never staged.
+            | OpView.Load -> Staging.OLoad op
             | OpView.Require -> Staging.ORequire op
             | OpView.Choose(entry, whenTrue, whenFalse, exit) ->
                 Staging.OChoose(entry, whenTrue |> List.map view, whenFalse |> List.map view, modelOpt exit)
@@ -505,6 +535,9 @@ type private StagingCase =
         PerformOps: bool
         /// Whether this case runs under the guard composition.
         Guarded: bool
+        /// Whether this case runs under the loading composition (Phase 2979),
+        /// which carries the guard composition too.
+        Loading: bool
         /// Whether this case registers the scripted REACHING evaluator (Phase
         /// 2212), making `RunQuery` a staged arm; `false` is the host's
         /// declared posture — the fold, or whatever `Shape` registers.
@@ -512,7 +545,9 @@ type private StagingCase =
     }
 
 let private witnessOf (case: StagingCase) : ToyWitness =
-    if case.Guarded then guardedWitness else witness
+    if case.Loading then loadingWitness
+    elif case.Guarded then guardedWitness
+    else witness
 
 let private performanceOf (case: StagingCase) (s: Scripted) : OpPerformance<ToyNode, ToyOp> =
     if case.PerformOps then
@@ -714,11 +749,13 @@ let private case
       Resolve = Fuaran.Compute.DataFrame.noResolve
       PerformOps = false
       Guarded = false
+      Loading = false
       StagedReads = false }
 
 let private shaped (shape: ServerEffectRegistry -> ServerEffectRegistry) (c: StagingCase) = { c with Shape = shape }
 let private performingOps (c: StagingCase) = { c with PerformOps = true }
 let private guarded (c: StagingCase) = { c with Guarded = true }
+let private loading (c: StagingCase) = { c with Loading = true }
 let private stagedReads (c: StagingCase) = { c with StagedReads = true }
 
 /// A host that DECLARES its evaluator a pure read (Phase 2212): the fold
@@ -1124,6 +1161,71 @@ let private guardCases: StagingCase list =
       |> performingOps
       |> guarded ]
 
+/// `readout` LOADED with `ready` (Phase 2979): applied to the plan, never
+/// staged; and the check that reads it there.
+let private readoutLoad = Relabel("readout", "~ready")
+let private readyCheck = Relabel("readout", "=ready")
+
+/// The tree the ops leave, applied in order through the strict apply — what a
+/// planned state is expected to be, rendered.
+let private applied (ops: ToyOp list) : string =
+    ops
+    |> List.fold
+        (fun tree op ->
+            match strictApply op tree with
+            | Ok tree' -> tree'
+            | Error reason -> failtestf "expected %A to apply: %s" op reason)
+        durableTree
+    |> render
+
+/// The cases with a LOAD (Phase 2979, D79). Under a performer a load after the
+/// last edit moves the plan and is not staged, so the state the performer was
+/// handed with the last edit is the plan AS OF THAT EDIT and not the committed
+/// tree (`performer_handed_the_plan`); a guard after a load reads what the load
+/// loaded; in memory a load is an edit; and a load whose apply refuses halts
+/// the plan on the apply's reason, as an edit's does.
+let private loadCases: StagingCase list =
+    [ case
+          "op-load"
+          "a load after the last edit, performed: the edit is staged from the state as of it, the load moves the plan and is not staged"
+          [ "audit" ]
+          durableStore
+          [ Effect(ServerEffect.ApplyOps [ touch "refresh"; readoutLoad ])
+            Effect(ServerEffect.HostCall("audit", JStr "note", None)) ]
+      |> performingOps
+      |> loading
+      case
+          "op-load"
+          "a load before a guard that reads what it loaded, performed: the load is not staged, the guard holds against the plan"
+          []
+          durableStore
+          [ Effect(ServerEffect.ApplyOps [ readoutLoad; readyCheck; touch "refresh" ]) ]
+      |> performingOps
+      |> loading
+      case
+          "op-load"
+          "a load in memory: the plan moves for it as for an edit"
+          []
+          durableStore
+          [ Effect(ServerEffect.ApplyOps [ readoutLoad; touch "refresh" ]) ]
+      |> loading
+      case
+          "op-load"
+          "a load whose apply refuses halts the plan with the apply's reason"
+          []
+          durableStore
+          [ Effect(ServerEffect.ApplyOps [ touch "refresh"; Relabel("absent", "~never") ]) ]
+      |> performingOps
+      |> loading
+      case
+          "op-load"
+          "a load after the last edit with no host call, performed: the trail holds the load beside the edit and the undo is not one-way"
+          []
+          durableStore
+          [ Effect(ServerEffect.ApplyOps [ touch "refresh"; readoutLoad ]) ]
+      |> performingOps
+      |> loading ]
+
 /// The failure positions a case is run at: every position of its staged list,
 /// and none. A position past what the plan phase actually staged is never
 /// reached, and the run is then the all-succeed run again, compared all the
@@ -1174,6 +1276,7 @@ let stagingTests =
                   @ planHaltCases
                   @ opCases
                   @ guardCases
+                  @ loadCases
                   @ stagedReadCases
                   @ reportCases
 
@@ -1396,6 +1499,67 @@ let stagingTests =
               | other -> failtestf "refuses: expected the op channel's halt, got %A" other
           }
 
+          test
+              "the oracle agrees with production on a LOAD after the last edit: the plan, the staged list and the state handed (Phase 2979, D79)" {
+              expectNoDivergence "the extracted model and production" (divergences loadCases)
+
+              // A load AFTER the last edit: the edit is staged and the host call
+              // runs; nothing is staged for the load, and no receipt answers it.
+              let after = runCase loadCases.[0] None
+              Expect.isTrue after.Production.Committed "after: committed"
+
+              Expect.equal
+                  after.ProductionLog
+                  [ "ApplyOps"; "host:audit" ]
+                  "after: the edit and the host call — the load was not staged"
+
+              Expect.equal (List.length after.ProductionHanded) 1 "after: one handed state, the edit's"
+
+              // The performer was handed the plan AS OF THE EDIT. The load moved
+              // the plan after it, so the committed tree is not the handed state
+              // and holds what the load loaded (`performer_handed_the_plan`,
+              // restated by Phase 2979; `performer_handed_the_final_plan` is the
+              // reading that needs no load after the last edit).
+              Expect.equal
+                  (List.head after.ProductionHanded)
+                  (applied [ touch "refresh" ])
+                  "after: the state handed is the plan as of the last edit"
+
+              Expect.equal
+                  (render after.Production.Store.Tree)
+                  (applied [ touch "refresh"; Relabel("readout", "ready") ])
+                  "after: the committed plan is the handed state with the load applied"
+
+              // A guard after a load holds only because the load moved the plan.
+              let guarded = runCase loadCases.[1] None
+              Expect.isTrue guarded.Production.Committed "guarded: the check after the load held against the plan"
+
+              Expect.equal
+                  guarded.ProductionLog
+                  [ "ApplyOps" ]
+                  "guarded: one edit staged — neither the load nor the guard"
+
+              // In memory a load is an edit: the plan moves, nothing is staged.
+              let inMemory = runCase loadCases.[2] None
+              Expect.isTrue inMemory.Production.Committed "in memory: committed"
+              Expect.isEmpty inMemory.ProductionLog "in memory: no performer ran"
+
+              Expect.equal
+                  (render inMemory.Production.Store.Tree)
+                  (applied [ Relabel("readout", "ready"); touch "refresh" ])
+                  "in memory: the plan holds what the load loaded"
+
+              // A load whose apply refuses halts the plan, and nothing reaches
+              // any performer: the edit before it was staged and never run.
+              let refuses = runCase loadCases.[3] None
+              Expect.isFalse refuses.Production.Committed "refuses: halted"
+              Expect.isEmpty refuses.ProductionLog "refuses: no performer ran"
+
+              match refuses.Production.Diagnostics |> List.last with
+              | ServerDiagnostic.Failed("ApplyOps", _) -> ()
+              | other -> failtestf "refuses: expected the op channel's halt, got %A" other
+          }
+
           test "the oracle agrees with production on every plan-phase halt — gate, policy, lookup, slot, apply, query" {
               expectNoDivergence "the extracted model and production" (divergences planHaltCases)
 
@@ -1577,6 +1741,7 @@ type private UndoCase = { Case: StagingCase; Classed: bool }
 
 let private undoWitnessOf (u: UndoCase) : ToyWitness =
     if u.Classed then classedWitness
+    elif u.Case.Loading then loadingWitness
     elif u.Case.Guarded then guardedWitness
     else witness
 
@@ -1897,7 +2062,13 @@ let private undoDivergences (cases: UndoCase list) : string list =
               | None -> () ]
 
 let private corpusAsUndo: UndoCase list =
-    loopCases @ durableCases @ opCases @ guardCases @ stagedReadCases @ reportCases
+    loopCases
+    @ durableCases
+    @ opCases
+    @ guardCases
+    @ loadCases
+    @ stagedReadCases
+    @ reportCases
     |> List.map (fun c -> { Case = c; Classed = false })
 
 /// One read, at stage 0 — the handler whose postures turn on the host alone
@@ -1932,6 +2103,48 @@ let undoOracleTests =
 
           test "the oracle agrees with production on the undo cases at every failure position of the undo" {
               expectNoDivergence "the extracted model and production" (undoDivergences undoCases)
+          }
+
+          test
+              "a load is on the trail beside the edit, with the state it was applied to, and the undo undoes it (Phase 2979, D79)" {
+              let u =
+                  { Case = loadCases.[4]
+                    Classed = false }
+
+              // The case with the host call (`loadCases.[0]`) is one-way at the
+              // call's step, so the undo of it is refused; the trail is read
+              // from the host-call-free twin.
+              let run = runUndoCase u None
+              Expect.isNone (undoDivergence u None run) "the load case diverged"
+
+              // The trail records the load as it records the edit: the step and
+              // the state it was applied to — here the plan as of the edit.
+              Expect.equal
+                  (run.Plan
+                   |> List.filter (fun step -> step.StartsWith("edit ", StringComparison.Ordinal)))
+                  [ "edit "
+                    + witness.State.Stream.Encode(touch "refresh")
+                    + " before "
+                    + render durableTree
+                    "edit "
+                    + witness.State.Stream.Encode readoutLoad
+                    + " before "
+                    + applied [ touch "refresh" ] ]
+                  "the trail holds the edit and the load, each with its pre-state"
+
+              Expect.equal run.Plan run.ModelPlan "the model's trail is production's"
+
+              // The load moved the planned state, so the undo undoes it too
+              // (D79 section 2): the restored tree is the entry tree.
+              match run.Production with
+              | Ok outcome ->
+                  Expect.isTrue outcome.Committed "the undo committed"
+
+                  Expect.equal
+                      (render outcome.Store.Tree)
+                      (render durableTree)
+                      "the undo restored the entry tree, the load included"
+              | Error refusal -> failtestf "the undo was refused: %A" refusal
           }
 
           test

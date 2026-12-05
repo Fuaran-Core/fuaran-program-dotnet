@@ -437,6 +437,7 @@ and plan_view_admitted (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type
   match x with
   | ORequire op -> plan_view_require w cap stage op tree staged
   | OEdit op -> plan_view_edit w cap stage op tree staged
+  | OLoad op -> plan_view_load w cap stage op tree staged
   | OChoose entry when_true when_false exit ->
     plan_view_choose w cap stage entry when_true when_false exit tree staged;
     let e : res t = w.w_apply entry tree in

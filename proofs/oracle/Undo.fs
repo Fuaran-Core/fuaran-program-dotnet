@@ -271,6 +271,18 @@ and view_defect = (fun ( cls  :  'o  ->  undo_class<'t, 'o> ) ( x  :  Staging.op
      (OneWayOp)::[]
      end)
      end
+| Staging.OLoad (op) -> begin
+     (match ((cls op)) with
+| Inverse (uu___) -> begin
+     []
+     end
+| Compensate (uu___) -> begin
+     (CompensatedOp)::[]
+     end
+| OneWay (uu___) -> begin
+     (OneWayOp)::[]
+     end)
+     end
 | Staging.ORequire (uu___) -> begin
      []
      end

@@ -990,7 +990,9 @@ stages, never what it answers. Without one (`ONone`, the UI tier) the arm is exa
 is resolved through `w_apply` against the state the ops before it left. An op the state witness
 views as a guard (`w_op_view` = `ORequire`) holds without moving the state and is never staged; an
 edit moves it and, under a registered performer, is staged FROM THE STATE IT PRODUCED (`r_op_perform`
-now takes the state and the op — production's `fun _ -> perform state op`). The landing-slot check
+now takes the state and the op — production's `fun _ -> perform state op`); since Phase 2979 an op
+viewed as a LOAD (`OLoad`, F# `OpView.Load`, D79) moves the state as an edit does and is never
+staged, whatever performer is registered (`load_stages_nothing`). The landing-slot check
 reads one arrow, `w_slot_refused`, so a composition with no binding channel refuses every slot
 through the clause a reserved slot is refused through. The four theorems below are restated over
 the arm as it now is and keep their statements; three more sit beside them (5–7).
@@ -1063,17 +1065,23 @@ one it was handed, whatever follows the guard. So a typed refusal rendered into 
 intact (D19's W5), and `plan_halt_performs_nothing` lifts it to the handler: rolled back, nothing
 performed, under every performer.
 
-### 7. `performer_handed_the_plan` — the last edit is staged from the final planned state
+### 7. `performer_handed_the_plan` — the last edit is staged from the planned state as of it
 
-Under a registered performer, an op sequence that plans stages its last EDIT from the sequence's
-final planned state: the head of the staged list is the call the performer staged from that state
-and that op. So the state a performer is handed with the last op it performs is the state the plan
-produced, and a tail that persists it — renders the document, commits the ops — folds nothing
-itself. Each earlier edit is staged from the state as of it, by `plan_ops`'s own clause.
+Under a registered performer, a FLAT op sequence (edits, guards and loads) that plans stages its last
+EDIT from the planned state AS OF THAT EDIT: the head of the staged list is the call the performer
+staged from that state and that op, and the ops after the last edit — guards and loads — stage
+nothing more: planned from that state with that staged list, they answer exactly what the whole
+sequence answers. So the state a performer is handed with the last op it performs is the plan as of
+the last op PERFORMED, and whatever moves the plan after it is plan-only. Where no load follows the
+last edit, that state is the sequence's FINAL planned state — `performer_handed_the_final_plan`, the
+reading Phase 1974 stated outright and Phase 2979 (D84) made a corollary when the load joined the
+model: a tail that persists it — renders the document, commits the ops — folds nothing itself. Each
+earlier edit is staged from the state as of it, by `plan_ops`'s own clause.
 
 `plan_ops_app` (planning a concatenation is planning its parts in turn), `plan_ops_unstaged` (with no
-performer nothing is staged), `plan_ops_no_edit` (a sequence of guards leaves state and staged list
-alone) and `last_edit` (ghost) support them; `plan_ops_nil` / `plan_ops_cons` state one step of the
+performer nothing is staged), `plan_ops_no_edit` (a flat sequence with no edit stages nothing, and
+leaves the state alone when it holds no load), `load_stages_nothing` (a load plans, under every
+performer, as an edit plans in memory), `last_edit` and `after_last_edit` (ghost) support them; `plan_ops_nil` / `plan_ops_cons` state one step of the
 fold as equations the recursive lemmas call, because the solver does not unfold `plan_ops` itself
 inside a recursive lemma (the same query succeeds outside one).
 
@@ -1221,18 +1229,23 @@ The denial sink (`OnDenied`) is a unit-returning observer and is not modelled.
 5. **An op-channel guard that holds moves nothing and stages nothing** — `guard_holds_moves_nothing`.
 6. **An op-channel guard that refuses halts the effect on its own reason, over the planned state** —
    `guard_refusal_halts`.
-7. **The performer is handed the plan: the last edit of a FLAT sequence is staged from the final
-   planned state** — `performer_handed_the_plan` (`last_edit` answers `ONone` on a sequence with a
-   branch or a repeat in it, so the statement is vacuous there and 11 is the one that holds).
+7. **The performer is handed the plan: the last edit of a FLAT sequence is staged from the planned
+   state as of it, and the guards and loads after it stage nothing more** —
+   `performer_handed_the_plan`; where no load follows the last edit that state is the final planned
+   state — `performer_handed_the_final_plan` (Phase 2979). `last_edit` answers `ONone` on a sequence
+   with a branch or a repeat in it, so the statement is vacuous there and 11 is the one that holds.
+   A load stages nothing and moves the state as an edit does — `load_stages_nothing` (Phase 2979).
 8. **A branch plans as the arm its entry condition picks, when its exit assertion is absent or
    agrees** — `choose_plans_the_taken_arm` (Phase 1976).
 9. **A violated exit assertion refuses the effect, after the arm planned, with the assertion
    named** — `exit_violation_halts` (Phase 1976).
 10. **A repeat plans as its body written out `count` times** — `repeat_plans_as_unrolling`
     (Phase 1976).
-11. **Whatever the shapes, the head of the staged list was staged from the final planned state** —
-    `staged_from_the_final_state` (Phase 1976): F-PERFORM over branches and repeats, whose last
-    edit is the run's rather than the tree's.
+11. **Whatever the shapes, the head of the staged list was staged from a planned state of which the
+    final planned state is a plan-only continuation** — `staged_from_the_handed_state` (Phase 1976
+    as `staged_from_the_final_state`; restated by Phase 2979, when the load became the one shape that
+    moves the state without staging): F-PERFORM over branches and repeats, whose last edit is the
+    run's rather than the tree's.
 12. **Over calls the journal has nothing for, the replay is the perform phase** —
     `replay_unrun_is_perform` (Phase 1980).
 13. **A completed prefix is served: landed from the record, no performer asked, reported as

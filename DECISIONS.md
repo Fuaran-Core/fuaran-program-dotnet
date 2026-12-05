@@ -6340,6 +6340,9 @@ form in the handler document.
    `ServerEffect.fs` says. Moving the model — an `OLoad` in `op_view`, its clause in `plan_view` and `trail_view`,
    and a lemma that a load stages nothing — is its own change, with the prover this repository pins. Until it
    lands, the exclusion is a `policy` row on the proof ladder, `op-view-load-not-modelled` in `proofs.json`.
+   _Closed by Phase 2979 (D84): `op_view` has `OLoad`, `plan_view` and `trail_view` their clauses,
+   `load_stages_nothing` is proved, `performer_handed_the_plan` is restated to name the plan as of the last
+   edit with the final-state reading as a corollary, and the row is retired._
 6. **Coordination with Phase 2579 (a read that refreshes).** Nothing here forecloses it. A refresh is a property of
    the READ — what the entry reader serves, and what the journal records on the read's entry — and a load is a
    property of the OP. A load whose read refreshes a cache is still never staged, and its refresh is whatever 2579
@@ -6653,3 +6656,95 @@ untouched.
 **Class.** Additive: new types (`HandlerOutline`, `OutlineStage`, `OutlineEffect`, `OutlineStep`,
 `OutlineCondition`, `OutlineCollection`), a new module (`HandlerOutline`) and two new functions on `HandlerWire`, in
 `Fuaran.Program.Server`; no union case, record field or existing member moves. It rides the `0.19.0` draft.
+
+## D84 — The staging model SEES a load: `op_view` gains `OLoad`, declared last, an edit in every respect but staging — applied through `w_apply`, on the trail with the state it was applied to, never staged whatever performer is registered (`load_stages_nothing`); `performer_handed_the_plan` is RESTATED to name the plan AS OF THE LAST EDIT, because the final-state reading is false of the code once a load follows it, and that reading is kept as a corollary under the hypothesis that none does (`performer_handed_the_final_plan`); `staged_from_the_final_state` becomes `staged_from_the_handed_state`, whose final state is a PLAN-ONLY continuation of the state the head of the staged list was staged from; the undo model reads a load's class as an edit's; the `policy` row `op-view-load-not-modelled` is retired; no surface moves (2026-12-05)
+
+**2026-12-05. Phase 2979.**
+
+**Context.** D79 gave `OpView` its seventh case, `Load`, and its section 5 said plainly that the staging model
+`proofs/Staging.fst` was behind: its `op_view` had `OEdit`, `ORequire` and the flow shapes, every theorem over the
+`ApplyOps` arm was stated over those, the differential translation refused a load (`invalidOp`) rather than
+translating it as something it was not, and the gap rode the proof ladder as the `policy` row
+`op-view-load-not-modelled`. The premises were checked at the working head: the model's `op_view` was the seven
+cases D79 named, at every line the shard cited; the translation arm was where it said; `Undo.fst` and
+`EffectGate.fst` also match `op_view` to exhaustion, so the shard's "the other four modules unchanged" could not
+hold as written — `Undo.fst`'s `view_defect` (extracted) and three of its lemmas, and `EffectGate.fst`'s
+`plan_view_admitted` (a lemma), each gain the one clause, and only `Undo.fs`'s extraction moves for it.
+
+**What the model sees.**
+
+1. **`OLoad : op: o -> op_view v o`, declared last**, as the F# case is, so no other case's tag moves in the
+   extraction. Its doc comment names `OpView.Load` and D79 and says what the model sees: the op is applied to the
+   planned state as an edit is, and it stages nothing. A read of the world the op makes is the entry read's
+   (D39) and is not this shape's to see.
+2. **`trail_view` walks the edit and the load in ONE arm** (`| OEdit op | OLoad op ->`, as production's `planOps`
+   has `OpView.Edit | OpView.Load`): the state moves and the trail records `(pre, op)`. The two differ only in
+   staging, which the trail does not see, so the body is shared rather than copied; `trail_view_load` states the
+   equation and that it is `trail_view`'s at `OEdit`.
+3. **`plan_view`'s load clause is the edit's with its last line fixed**: the state moves through the same apply,
+   and the staged list is UNCHANGED whatever `stage` is. `plan_view_load` is its equation.
+4. **`load_stages_nothing`**: under EVERY `stage`, `plan_view` at `OLoad op` equals `plan_view` at `OEdit op` in
+   memory (`ONone`); when it plans, the state after it is `w_apply`'s answer and the staged list is the one
+   before it. `plan_ops_no_edit` is restated over the widened `flat` (edits, guards and loads): a flat sequence
+   with no edit stages nothing, and leaves the state alone when it also holds no load (`loadless`). Every
+   earlier theorem keeps its statement; `plan_views_unstaged`, `handed_view`, `trail_agrees_view`,
+   `trail_chain_view`, `defects_clear_view` and `plan_view_admitted` gain the arm.
+
+**The `performer_handed_the_plan` ruling.** The theorem said: the last edit of a flat sequence is staged from the
+sequence's FINAL planned state. That is false of the code once a load follows the last edit: `Handler.planOps`
+stages the edit from the state as of it (`stagedOp perform capability tree tree' op`), then applies the load, so
+the committed tree holds what the load loaded and no performer was handed it — which is what `ServerEffect.fs`
+says of `OpPerformance.Performed`: the state handed with the last op performed is the state the plan produced
+"when no load follows it". Two ways to make the theorem true were open: keep its statement and add the hypothesis,
+or restate it so it holds for every flat sequence. The second is taken, because the hypothesis-only form says
+nothing about the shape a load after the last edit has, and the shape is exactly the one the model exists to
+speak about now. Restated: for a flat sequence that plans with a last edit `e`, the head of the staged list was
+staged from a planned state `s` and `e`, and the ops after the last edit (`after_last_edit`: guards and loads,
+none of which is staged) planned from `s` with that staged list answer exactly what the whole sequence answers.
+The state a performer is handed with the last op it performs is the plan AS OF THE LAST OP PERFORMED, and
+whatever moves the plan after it is plan-only. The old reading is the corollary `performer_handed_the_final_plan`:
+where no load follows the last edit (`loadless (views w (after_last_edit w ops))`), `s` is the final planned
+state, because the guards after it move nothing. `s` is reached through an existential, not named by a function
+of the sequence; the second conjunct pins what matters of it — that the remaining plan from `s` stages nothing
+and ends at the final state — and the corollary shows it is the final state itself where the old theorem applied.
+
+**`staged_from_the_handed_state`.** The every-shape statement had the same defect: "the head of the staged list
+was staged from the final planned state" is false under a load after the last staged edit, and the shapes it
+covers (a load inside a taken arm, a repeat body, an iteration) have no `after_last_edit` to name. What is true of
+every shape is stated through `plan_only w cap f s staged tree'`: some sequence of views plans from `s` to
+`tree'` with that staged list and stages nothing — guards that hold, loads, flow shapes whose taken arms stage
+nothing. The theorem: a planned sequence either staged nothing new and its final state is a plan-only continuation
+of the entry state, or its head was staged from a state `s` of which the final state is a plan-only continuation.
+Before this phase no shape moved the state without staging, so the continuation was the identity and the head was
+staged from the final state itself; the theorem is renamed because its name said that and no longer could.
+`plan_only` is existential over a view sequence, so it does not say the continuation is the sequence's own tail —
+it says what is conserved past the hand-over, that nothing the perform phase will do lies between the state the
+performer was handed and the plan's end. The three lemmas it needs are its reflexivity, the one-view load step,
+and transitivity through `plan_views_app`, stated over every pair of states because the state a staged call was
+staged from cannot be named at the call.
+
+**The undo model.** `Undo.fst`'s `view_defect` reads `OLoad op` as it reads `OEdit op` — the op's declared undo
+class — in one arm with it, as production's `Undo.defectsOfOps` does (D79 section 2): a load moved the planned
+state, and an undo of the plan must undo it too. `trail_agrees`, the trail's chain and `defects_clear` extend
+through `trail_view_load`.
+
+**The differential.** The translation sends `OpView.Load` to `Staging.OLoad op`. The toy gains a loading
+composition over the guard composition: a relabel whose label starts with `~` is viewed as a load, applied as the
+relabel it is with the marker stripped, so a check after it reads what it loaded — the shape the verb witness's
+`load-then-write` has (Phase 2829). Four cases run on both sides at every failure position, on the plan, the
+staged list and the state handed: a load after the last edit under a performer (one op staged, the host call, and
+nothing for the load; the state handed is the plan as of the edit and the committed tree is that state with the
+load applied), a load before a guard that reads what it loaded, a load in memory, and a load whose apply refuses.
+The undo differential runs them too and compares the trail: the load is recorded beside the edit with the state it
+was applied to, and the undo restores the entry tree, the load included.
+
+**What did not move.** `OpView` and its tags; `Handler.planOps`, `Undo.defectsOfOps` and `ProgramWire.replayDefectsOfOp`;
+the gate, the argument policy, the demanded document and its wire; the program wire and its specification;
+`BoundedFold.fst`, `Budget.fst` and their extractions; `EffectGate.fst`'s extraction (its one new arm is in a
+lemma); `fstar-pin.json`'s release, hash and flags; `run.ps1` and the proofs CI job.
+
+**Class.** None — no surface moves. The change is to the F* models under `proofs/`, their extractions, the
+differential suite, the proof ladder and these records; `<Version>` stays at the `0.19.0` draft and `STABILITY.md`
+does not move. The proof models' release asset (D67) carries three of the moved models and two of the moved
+extractions, so its committed sha256 in `proofs/asset.json` moves in the same commit, as the declaration directs;
+the asset rides the untagged `0.19.0` draft, so no released archive is re-cut.

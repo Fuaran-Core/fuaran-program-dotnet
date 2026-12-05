@@ -173,7 +173,11 @@ let rec view_defects (#t: Type0) (#v: Type0) (#o: Type0) (cls: o -> undo_class t
 and view_defect (#t: Type0) (#v: Type0) (#o: Type0) (cls: o -> undo_class t o) (x: op_view v o)
   : Tot (list defect) (decreases %[x; 0]) =
   match x with
-  | OEdit op ->
+  // A load's class is read as an edit's (Phase 2979, D79 section 2): it
+  // moved the planned state, so an undo of the plan must undo it too, as
+  // production's `Undo.defectsOfOps` reads the two cases in one arm.
+  | OEdit op
+  | OLoad op ->
     (match cls op with
      | Inverse _ -> []
      | Compensate _ -> [CompensatedOp]
@@ -575,6 +579,7 @@ and trail_agrees_view (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0
   match x with
   | ORequire op -> plan_view_require w cap stage op tree staged; trail_view_require w op tree
   | OEdit op -> plan_view_edit w cap stage op tree staged; trail_view_edit w op tree
+  | OLoad op -> plan_view_load w cap stage op tree staged; trail_view_load w op tree
   | OChoose entry when_true when_false exit ->
     plan_view_choose w cap stage entry when_true when_false exit tree staged;
     trail_view_choose w entry when_true when_false exit tree;
@@ -711,6 +716,7 @@ and trail_chain_view (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0)
   match x with
   | ORequire op -> trail_view_require w op tree
   | OEdit op -> trail_view_edit w op tree
+  | OLoad op -> trail_view_load w op tree
   | OChoose entry when_true when_false exit ->
     trail_view_choose w entry when_true when_false exit tree;
     let e : res t = w.w_apply entry tree in
@@ -1080,6 +1086,13 @@ and defects_clear_view (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type
   | ORequire op -> trail_view_require w op tree
   | OEdit op ->
     trail_view_edit w op tree;
+    let c : undo_class t o = cls op in
+    (match c with
+     | Inverse _ -> ()
+     | Compensate _ -> ()
+     | OneWay _ -> ())
+  | OLoad op ->
+    trail_view_load w op tree;
     let c : undo_class t o = cls op in
     (match c with
      | Inverse _ -> ()

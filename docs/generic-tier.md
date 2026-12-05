@@ -569,7 +569,7 @@ policy's, through a `count` argument on the repeat's reach. The demanded project
 policy read an op's reach over itself AND every op beneath it (`OpView.beneath`), so an untaken arm's
 reach is still reach and the document and the enforcement stay one enumeration. Proved:
 `choose_plans_the_taken_arm`, `exit_violation_halts`, `repeat_plans_as_unrolling`,
-`staged_from_the_final_state` (`Staging.fst`).
+`staged_from_the_handed_state` (`Staging.fst`; `staged_from_the_final_state` until Phase 2979).
 
 **The op-channel `Each` (Phase 1990, D29).** `OpView<'Op>` has a fifth shape, `Each(collection,
 placeholder, body)`: the body plans once per element of a LITERAL collection, in order, each op with

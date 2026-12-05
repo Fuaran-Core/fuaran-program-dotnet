@@ -929,23 +929,28 @@
       "id": "op-performer-handed-the-plan",
       "level": "proved",
       "phase": "Phase 1974",
-      "claim": "Under a registered op performer, an op sequence that plans stages its last edit from the sequence's final planned state: the head of the staged list is the call the performer staged from that state and that op. The state a performer is handed with the last op it performs is the state the plan produced, so a tail that persists it folds nothing itself.",
+      "claim": "Under a registered op performer, a flat op sequence (edits, guards and loads) that plans stages its last edit from the planned state AS OF THAT EDIT: the head of the staged list is the call the performer staged from that state and that op, and the ops after the last edit — guards and loads, never staged — planned from that state answer exactly what the whole sequence answers. The state a performer is handed with the last op it performs is the plan as of the last op performed; where no load follows the last edit it is the state the plan produced (performer_handed_the_final_plan), so a tail that persists it folds nothing itself.",
       "evidence": {
         "theorem": "performer_handed_the_plan",
         "model": "proofs/Staging.fst",
         "prover": "proofs/fstar-pin.json",
         "supporting": [
+          "performer_handed_the_final_plan",
           "plan_ops_no_edit",
+          "after_last_edit_no_edit",
           "last_edit",
           "plan_ops_nil",
-          "plan_ops_cons"
+          "plan_ops_cons",
+          "plan_view_load"
         ],
         "definitions": [
           "plan_ops",
           "staged_from",
-          "registry"
+          "registry",
+          "after_last_edit",
+          "loadless"
         ],
-        "note": "the third witness's F-PERFORM (DECISIONS.md D20); production's OpPerformance.Performed takes the state as of the op beside the op"
+        "note": "the third witness's F-PERFORM (DECISIONS.md D20); production's OpPerformance.Performed takes the state as of the op beside the op. Restated by Phase 2979 (D84): until then the theorem named the final planned state outright, which a load after the last edit (OpView.Load, D79) makes false of the code — the final plan holds what the load loaded and no performer was handed it; the final-state reading is the corollary performer_handed_the_final_plan, under the hypothesis ServerEffect.fs states (no load follows the last edit)"
       }
     },
     {
@@ -1470,7 +1475,7 @@
           "plan_ops",
           "unroll"
         ],
-        "note": "the op view is taken to exhaustion since this phase, as the action view has been since Phase 1898; every Phase-1974 theorem keeps its statement over the op sequence"
+        "note": "the op view is taken to exhaustion since this phase, as the action view has been since Phase 1898; every Phase-1974 theorem keeps its statement over the op sequence. The views the model covers are the edit (OEdit), the guard (ORequire), the branch (OChoose), the repeat (ORepeat), the two iterations (OEach, OEachOf; Phases 1990, 1991), the binding (OLetOf; Phase 2186) and, since Phase 2979, the load (OLoad; OpView.Load, D79) — every OpView case the code has"
       }
     },
     {
@@ -1492,23 +1497,27 @@
       }
     },
     {
-      "id": "staged-from-the-final-state",
+      "id": "staged-from-the-handed-state",
       "level": "proved",
       "phase": "Phase 1976",
-      "claim": "Under a registered op performer, an op sequence of any shape that plans and stages anything stages its last staged edit from the sequence's final planned state: F-PERFORM over branches and repeats, whose last edit is the run's rather than the tree's.",
+      "claim": "Under a registered op performer, an op sequence of any shape that plans either staged nothing new, and its final planned state is a plan-only continuation of the entry state, or staged its head from a planned state of which the final planned state is a plan-only continuation — reached by views that stage nothing: guards that hold, loads, flow shapes whose taken arms stage nothing. F-PERFORM over branches and repeats, whose last edit is the run's rather than the tree's, with what is conserved past the hand-over: nothing the perform phase will do.",
       "evidence": {
-        "theorem": "staged_from_the_final_state",
+        "theorem": "staged_from_the_handed_state",
         "model": "proofs/Staging.fst",
         "prover": "proofs/fstar-pin.json",
         "supporting": [
-          "performer_handed_the_plan"
+          "performer_handed_the_plan",
+          "plan_only_refl",
+          "plan_only_load",
+          "plan_only_trans"
         ],
         "definitions": [
           "handed",
+          "plan_only",
           "flat",
           "last_edit"
         ],
-        "note": "performer_handed_the_plan keeps its statement and is vacuous on a sequence with a branch or a repeat in it (last_edit answers ONone there); this is the statement that holds for those"
+        "note": "staged_from_the_final_state until Phase 2979 (D84), when the load became the one shape that moves the state without staging: before it the plan-only continuation was the identity, so the head was staged from the final state itself. performer_handed_the_plan is vacuous on a sequence with a branch or a repeat in it (last_edit answers ONone there); this is the statement that holds for those"
       }
     },
     {
@@ -1802,14 +1811,28 @@
       "reason": "the staging model takes the journal as a decided reading per ordinal (j_step) and leaves its writes to the host's port, as it always has; a reconciliation is a write, and what it decides is the host's word about a system this host does not own. indeterminate_reinvoked_only_by_name is unchanged and still pins the only two routes by which a step the journal READS as undecided is re-invoked; a reconciled step is not read as undecided."
     },
     {
-      "id": "op-view-load-not-modelled",
-      "level": "policy",
-      "phase": "Phase 2829",
-      "claim": "An op the state witness views as a LOAD (OpView.Load, DECISIONS.md D79) is NOT modelled: the staging model's op_view has no plan-only op, so no theorem states that a load moves the planned state, is recorded on the trail, or stages nothing; and performer_handed_the_plan holds of the code only when no load follows the last edit.",
+      "id": "op-load-stages-nothing",
+      "level": "proved",
+      "phase": "Phase 2979",
+      "claim": "An op the state witness views as a LOAD (OpView.Load, DECISIONS.md D79; OLoad in the staging model) plans, under every performer — registered or none — exactly as an edit plans in memory: the planned state after it is the edit-applied state, w_apply's answer, and the staged list after it is the staged list before it. So a load is never handed to a performer, never meets the perform phase and earns no receipt; its refusal is the apply's own reason, verbatim; and the trail records it as it records an edit, with the state it was applied to (trail_view_load). A flat sequence with no edit stages nothing whatever loads it holds (plan_ops_no_edit).",
       "evidence": {
-        "document": "DECISIONS.md"
-      },
-      "reason": "the load was added to the code before the model, as D73 added the halting refusal classes; every staging theorem stays true of the code for every view the model has, and the differential translation refuses a load rather than reaching the model as another shape. Moving the model (an OLoad in op_view, its clauses in plan_view and trail_view, and a lemma that a load stages nothing) is its own change under the pinned prover. The behaviour is tested in tests/Fuaran.Program.Tests/VerbWitnessTests.fs (Phase 2829)."
+        "theorem": "load_stages_nothing",
+        "model": "proofs/Staging.fst",
+        "prover": "proofs/fstar-pin.json",
+        "supporting": [
+          "plan_view_load",
+          "trail_view_load",
+          "plan_ops_no_edit",
+          "plan_views_unstaged"
+        ],
+        "definitions": [
+          "op_view",
+          "plan_view",
+          "trail_view",
+          "plan_ops"
+        ],
+        "note": "closes the policy row op-view-load-not-modelled Phase 2829 filed (D79 section 5): the model was left behind the code on purpose, and this is the change under the pinned prover that moves it (D84). Differentially tested at the toy witness's loading composition in ToyStagingOracleTests (a load after the last edit, a load before a guard that reads what it loaded, a load in memory, a load whose apply refuses), on the plan, the staged list, the state handed and the trail; the undo model (Undo.fst view_defect) reads a load's class as an edit's, as production Undo.defectsOfOps does"
+      }
     },
     {
       "id": "durable-divergence-refused",
