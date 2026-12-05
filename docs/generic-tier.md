@@ -518,6 +518,25 @@ binding store; the two are not alternatives but the guards of two different stat
 uses the one over the thing its guards read. Proved: `guard_holds_moves_nothing`,
 `guard_refusal_halts` (`Staging.fst`).
 
+**The op-channel load (Phase 2829, D79).** `OpView.Load` makes an op one that moves the PLAN and
+reaches nothing in the world — a step whose whole effect is to load something into the planned state,
+such as the read a verb makes of what it is about to rewrite. It is planned exactly as an edit is:
+applied through `Stream.Apply` against the state as of its position, so a later op and a later stage
+read what it loaded; admitted by the gate with its effect; its reach read by the argument policy and the
+demanded projection as an edit's is, so the document names it and an off-list load is refused before
+anything plans; recorded on the undo trail with the state it was applied to, and asked its undo class as
+an edit is. What differs is staging, and only staging: under a registered op performer a load is never
+staged, so it is never handed to the performer, is named in no `Performed` entry, earns no receipt and,
+under the durable interpreter, takes no ordinal and no journal record. In memory it is an edit. So
+`Performed` and `Receipts` name exactly the acts that reached the world, under both interpreters. **The
+obligation on the witness:** an op it views as a load reaches nothing a performer would have to do — if
+dropping the op from the perform phase would leave the world short of something the plan says happened,
+the op is an edit. A load that reads the world reads it through the run's entry reader (`EntryReader`,
+D39), as any plan-phase read does: live under the direct interpreter, journaled under `ReadEntry` and
+served on resume under `Durable.runReading`. There is one way a plan reads the world, and the view only
+says whether the op that reads is performed afterwards. The staging model has not moved with this case
+(D79 §5): it has no plan-only op, so its theorems say nothing about a load.
+
 **The op-channel branch and repeat (Phase 1976, D21).** `OpView<'Op>` has two more shapes.
 `Choose(entry, whenTrue, whenFalse, exit)`: the entry condition is an op applied for its ANSWER,
 exactly as a guard is — `Ok` takes the true arm, and a refusal of class `refused`, or one in no
@@ -560,7 +579,8 @@ and `[]`.
 `'Node -> 'Op -> Result<JVal, string>` (a receipt since Phase 1981; `unit` when this was written):
 each edit is staged with the planned state WITH THAT EDIT
 APPLIED, and the state handed with the last edit performed is the state the plan produced
-(`performer_handed_the_plan`). A tail that renders or commits what the plan produced is handed it,
+(`performer_handed_the_plan`) when no load follows it; a load is never handed to the performer, and
+what it loaded is in the state handed with every edit after it. A tail that renders or commits what the plan produced is handed it,
 rather than folding the ops a second time from the entry state in the trusted base. `Performed` and
 the `PerformFailed` prefix report are unchanged in shape.
 
@@ -569,7 +589,8 @@ with `UndoClass = Inverse of ('Node -> 'Op list) | Compensate of ('Node -> 'Op l
 reason`. The CLASS is a function of the op alone, because the posture is read before anything runs,
 from the declared form, where no pre-state exists; the INVERSE is a function of the pre-state, which
 the plan phase holds with every edit and nowhere else — an inverse of a write needs the old bytes.
-Only an op the witness views as an EDIT is asked. `Undo.posture` reads a handler `reversible`
+Only an op the witness views as an EDIT or a LOAD is asked — a load moved the planned state, so the
+undo of the plan undoes it. `Undo.posture` reads a handler `reversible`
 (every edit an exact inverse, every compute stage in D21's reversible fragment, nothing reaching the
 world), `compensable` (every edit an inverse or a declared compensation — a saga), `one-way` (a step
 with neither: a one-way op, a host call, a notification — with the first such stage named, after

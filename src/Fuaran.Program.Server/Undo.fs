@@ -176,7 +176,7 @@ module Undo =
         reasons |> List.map _.Defect |> verdictOfDefects
 
     /// The defects of an op sequence, read through the state witness's view to
-    /// exhaustion: an edit's class, a guard nothing, a branch BOTH arms — an
+    /// exhaustion: an edit's class and a load's, a guard nothing, a branch BOTH arms — an
     /// untaken arm still counts, because which arm runs is not decided from
     /// the form — a repeat its body once, an `Each` its LOWERED form (every
     /// element's substituted body, since an op's class may differ once the
@@ -185,7 +185,10 @@ module Undo =
         ops
         |> List.collect (fun op ->
             match state.View op with
-            | OpView.Edit ->
+            // A load (Phase 2829) moved the planned state, so its class is read
+            // as an edit's: the undo of the plan undoes what it loaded.
+            | OpView.Edit
+            | OpView.Load ->
                 match state.Undo op with
                 | UndoClass.Inverse _ -> []
                 | UndoClass.Compensate _ -> [ UndoDefect.CompensatedOp ]

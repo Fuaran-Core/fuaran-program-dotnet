@@ -46,12 +46,15 @@ open Fuaran.Program.Bounded
 //  accumulating arms, and it is what makes the replay discipline worth having
 //  rather than an extra ledger to keep. It stopped being true of `ApplyOps` the
 //  moment D19 gave ops a registered performer: under `OpPerformance.Performed`
-//  every op of a committed plan is staged as a call of its own and performed in
-//  the perform phase beside the host calls, and a performed op reaches outside
-//  exactly as a host call does. So the premise is restated (D23): what is
-//  journaled is every arm that REACHES OUTSIDE — the host call, and the op
+//  every edit of a committed plan is staged as a call of its own and performed
+//  in the perform phase beside the host calls, and a performed op reaches
+//  outside exactly as a host call does. So the premise is restated (D23): what
+//  is journaled is every arm that REACHES OUTSIDE — the host call, and the op
 //  stage where a performer is registered — and under `InMemory` nothing is
-//  performed and nothing new is journaled.
+//  performed and nothing new is journaled. An op the witness views as a LOAD
+//  (Phase 2829, D79) is never staged, so it takes no ordinal and no record: it
+//  reached nothing, and a read of the world it makes is journaled as the entry
+//  read below, under `ReadEntry`, never as an `ApplyOps` stage.
 //
 //  An op stage's entry is filed under `ApplyOps` with the op's content address
 //  as its SUBJECT (`JournalEntry.Subject`): the capability says which arm ran

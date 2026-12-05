@@ -466,7 +466,9 @@ let witness: ProgramWitness<FileMap, FileOp, Unfilled, Unfilled> =
                 | Times(count, body) -> OpView.Repeat(count, body)
                 | ForEach(collection, placeholder, body) ->
                     OpView.Each(Collection.Literal collection, placeholder, body)
-                | Read _
+                // A read moves only the plan (Phase 2829): it is planned,
+                // gated and policy-checked as an edit is, and never performed.
+                | Read _ -> OpView.Load
                 | Write _
                 | Delete _
                 | Publish _
@@ -554,10 +556,10 @@ type World() =
     /// The performer: performs each op against the world, refusing at ONE
     /// position (zero-based, counted over its own invocations) or never, and
     /// answering a RECEIPT (Phase 1981) that names what it touched — the
-    /// paths it read, wrote or deleted, the targets it published or
-    /// retracted — in the shape `Receipt` reads back. A check is a guard and
-    /// never reaches it; one that did would be refused, so a test would see
-    /// it.
+    /// paths it wrote or deleted, the targets it published or retracted — in
+    /// the shape `Receipt` reads back. A check is a guard and a read a load
+    /// (Phase 2829), and neither reaches it; one that did would be refused, so
+    /// a test would see it.
     member _.Performer(failAt: int option) : FileMap -> FileOp -> Result<JVal, string> =
         fun state op ->
             let position = invocations.Count
@@ -568,7 +570,7 @@ type World() =
             | Some k when k = position -> Error(sprintf "the world refused op %d" k)
             | _ ->
                 match op with
-                | Read path -> Ok(Receipt.paths [ path ])
+                | Read _ -> Error "a load reached the performer"
                 | Write(path, content) ->
                     files.[path] <- content
                     Ok(Receipt.paths [ path ])

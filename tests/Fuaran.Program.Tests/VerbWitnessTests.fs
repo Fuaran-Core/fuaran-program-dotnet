@@ -135,8 +135,8 @@ let tests =
 
               Expect.equal
                   outcome.Performed
-                  [ "ApplyOps"; "ApplyOps"; "ApplyOps"; "ApplyOps" ]
-                  "four edits performed, each its own staged call, in plan order — the two checks are guards and never performed"
+                  [ "ApplyOps"; "ApplyOps"; "ApplyOps" ]
+                  "three edits performed, each its own staged call, in plan order — the two checks are guards and the read a load (Phase 2829), and none is performed"
 
               Expect.equal
                   (world.Files |> Map.toList)
@@ -381,18 +381,18 @@ let tests =
 
           test "ADVERSARY F2 — a part-way performance failure reports the prefix that ran and where it stopped" {
               let world = seeded ()
-              let outcome = run world (Some 2) archive
+              let outcome = run world (Some 1) archive
 
               Expect.isFalse outcome.Committed "rolled back"
 
               Expect.equal
                   outcome.Performed
-                  [ "ApplyOps"; "ApplyOps" ]
-                  "the two ops that ran before the refusal — the read and the write — and nothing else"
+                  [ "ApplyOps" ]
+                  "the one op that ran before the refusal — the write; the read is a load and never ran — and nothing else"
 
               Expect.equal
                   (outcome.Diagnostics |> List.last)
-                  (ServerDiagnostic.PerformFailed("ApplyOps", "the world refused op 2"))
+                  (ServerDiagnostic.PerformFailed("ApplyOps", "the world refused op 1"))
                   "a `PerformFailed` under the op's capability, with the performer's own reason"
 
               Expect.equal
@@ -402,7 +402,7 @@ let tests =
 
               Expect.isEmpty world.Published "the publish after the failure never ran"
               Expect.equal outcome.Store.Tree.Files (Map.ofList [ "notes/x.md", "live" ]) "the plan is discarded"
-              Expect.equal (List.length world.Invocations) 3 "the performer was asked three times and stopped"
+              Expect.equal (List.length world.Invocations) 2 "the performer was asked twice and stopped"
           }
 
           // ── Phase 1981: the performer's claim is checked against the op's reach ──
@@ -421,8 +421,8 @@ let tests =
 
               Expect.equal
                   outcome.Performed
-                  [ "ApplyOps"; "ApplyOps"; "ApplyOps"; "ApplyOps" ]
-                  "the four edits performed, each its own staged call, as without the contract"
+                  [ "ApplyOps"; "ApplyOps"; "ApplyOps" ]
+                  "the three edits performed, each its own staged call, as without the contract"
 
               Expect.equal
                   (world.Files |> Map.toList)
@@ -446,10 +446,9 @@ let tests =
 
               Expect.isFalse outcome.Committed "rolled back"
 
-              Expect.equal
+              Expect.isEmpty
                   outcome.Performed
-                  [ "ApplyOps" ]
-                  "the read before the write ran and is reported; the write whose receipt overreached is NOT"
+                  "the write whose receipt overreached is NOT reported, and the read before it is a load that never ran"
 
               Expect.equal
                   (outcome.Diagnostics |> List.last)
@@ -468,7 +467,7 @@ let tests =
 
               Expect.isEmpty world.Published "nothing after the refused op ran"
               Expect.equal outcome.Store.Tree.Files (Map.ofList [ "notes/x.md", "live" ]) "the plan is discarded"
-              Expect.equal (List.length world.Invocations) 2 "the performer was asked twice and stopped"
+              Expect.equal (List.length world.Invocations) 1 "the performer was asked once and stopped"
           }
 
           test "the contract is handed the planned state and the op, and reads the receipt beside them" {
@@ -532,8 +531,7 @@ let tests =
 
               Expect.equal
                   (world.Handed |> List.map (fun s -> s.Files |> Map.toList, s.Published))
-                  [ [ "notes/x.md", "live" ], []
-                    [ "notes/archive/x.md", "archived"; "notes/x.md", "live" ], []
+                  [ [ "notes/archive/x.md", "archived"; "notes/x.md", "live" ], []
                     [ "notes/archive/x.md", "archived" ], []
                     [ "notes/archive/x.md", "archived" ], [ "origin" ] ]
                   "each edit handed the state it produced"
@@ -1507,4 +1505,356 @@ let refusalTests =
               match HandlerWire.encodeHandler witness handler with
               | Error refusal -> failtestf "did not encode: %A" refusal
               | Ok text -> Expect.equal (HandlerWire.decodeHandler witness text) (Ok handler) "back"
+          } ]
+
+// ─── Phase 2829: a step that is planned and never performed ─────────────────
+
+/// The shape the archive worked example has: one read, then three writes.
+let private readThenWrite: VerbHandler =
+    { Name = "read-then-write"
+      Stages =
+        [ Effect(
+              ServerEffect.ApplyOps
+                  [ Read "notes/x.md"
+                    Write("notes/a.md", "a")
+                    Write("notes/b.md", "b")
+                    Write("notes/c.md", "c") ]
+          ) ] }
+
+/// Its dry run: the same read, and the writes behind a branch whose condition
+/// does not hold, so the run plans the read and takes the empty arm.
+let private dryRun: VerbHandler =
+    { Name = "read-then-write-dry"
+      Stages =
+        [ Effect(
+              ServerEffect.ApplyOps
+                  [ Read "notes/x.md"
+                    Branch(
+                        Exists "notes/apply.flag",
+                        [ Write("notes/a.md", "a"); Write("notes/b.md", "b"); Write("notes/c.md", "c") ],
+                        [],
+                        None
+                    ) ]
+          ) ] }
+
+/// The host's bound for both: the note it reads, the three it writes and the
+/// flag the dry run asks about, all local.
+let private loadRegistry: ServerEffectRegistry =
+    ServerEffectRegistry.permissive ServerEffectRegistry.denyAll
+    |> ServerEffectRegistry.constrain
+        "ApplyOps"
+        [ ServerConstraintClause.AllowList(
+              "path",
+              [ "notes/x.md"; "notes/a.md"; "notes/b.md"; "notes/c.md"; "notes/apply.flag" ]
+          )
+          ServerConstraintClause.AllowList(ServerArgumentPolicy.DestinationArgument, [ "local" ]) ]
+
+/// The verb whose read LOADS the world into the plan through the run's entry
+/// reader (D39): the file's content, read under the path as the read's name,
+/// lands in the planned file map, so a later op reads what the load loaded.
+/// Directly that is the live read; under `Durable.runReading` it is journaled
+/// under `ReadEntry`. `reads` counts the live reads the world answered.
+let private loading
+    (world: World)
+    (reads: int ref)
+    (reader: EntryReader)
+    : ProgramWitness<FileMap, FileOp, Unfilled, Unfilled> =
+    let live (path: string) () =
+        reads.Value <- reads.Value + 1
+
+        match Map.tryFind path world.Files with
+        | Some content -> Ok(JStr content)
+        | None -> Ok(JObj [])
+
+    { witness with
+        State =
+            { witness.State with
+                Stream =
+                    { witness.State.Stream with
+                        Apply =
+                            fun op tree ->
+                                match op with
+                                | Read path ->
+                                    match reader path (live path) with
+                                    | Error reason -> Error reason
+                                    | Ok(JStr content) ->
+                                        Ok
+                                            { tree with
+                                                Files = Map.add path content tree.Files }
+                                    | Ok _ -> Error(sprintf "no such file: %s" path)
+                                | _ -> apply op tree } } }
+
+/// Load the note into an EMPTY plan, require it there — which holds only
+/// because the load moved the plan — and write beside it.
+let private loadThenWrite: VerbHandler =
+    { Name = "load-then-write"
+      Stages =
+        [ Effect(ServerEffect.ApplyOps [ Read "notes/x.md"; Check(Exists "notes/x.md"); Write("notes/a.md", "a") ]) ] }
+
+let private durablyIn
+    (journal: EffectJournal)
+    (world: World)
+    (handler: VerbHandler)
+    : DurableOutcome<FileMap, unit, FileOp, Nothing> =
+    Durable.runWith
+        witness
+        (DurableServices.create |> DurableServices.withJournal journal)
+        "inv"
+        loadRegistry
+        (OpPerformance.performedWithDetail (world.Performer None))
+        DataFrame.noResolve
+        "verb"
+        handler
+        { Tree = { empty with Files = world.Files }
+          Bindings = () }
+
+let private opStages (journal: EffectJournal) : int list =
+    journal.Read "inv"
+    |> List.filter (fun entry -> entry.Capability = "ApplyOps")
+    |> List.map _.Step
+    |> List.distinct
+
+[<Tests>]
+let loadTests =
+    testList
+        "Phase 2829 — a step that is planned and never performed"
+        [ test "a handler of one read and three writes reports three performed ops and three receipts" {
+              let world = seeded ()
+
+              let outcome =
+                  runIn loadRegistry world None readThenWrite { empty with Files = world.Files }
+
+              Expect.isTrue outcome.Committed "committed"
+
+              Expect.equal
+                  outcome.Performed
+                  [ "ApplyOps"; "ApplyOps"; "ApplyOps" ]
+                  "the three writes, and not the read: it reached nothing"
+
+              Expect.equal
+                  (outcome.Receipts |> List.map _.Detail)
+                  [ Receipt.paths [ "notes/a.md" ]
+                    Receipt.paths [ "notes/b.md" ]
+                    Receipt.paths [ "notes/c.md" ] ]
+                  "three receipts, one per write"
+
+              Expect.equal
+                  world.Invocations
+                  ([ Write("notes/a.md", "a"); Write("notes/b.md", "b"); Write("notes/c.md", "c") ]
+                   |> List.map encodeOp)
+                  "the performer was never handed the read"
+          }
+
+          test "under the durable interpreter too: three performed ops, three receipts, three journaled stages" {
+              let world = seeded ()
+              let journal = Journal.declaringDurable (Journal.inMemory ())
+              let durable = durablyIn journal world readThenWrite
+
+              Expect.isTrue durable.Outcome.Committed "committed"
+              Expect.equal durable.Outcome.Performed [ "ApplyOps"; "ApplyOps"; "ApplyOps" ] "the three writes"
+              Expect.equal (List.length durable.Outcome.Receipts) 3 "three receipts"
+              Expect.equal durable.Invoked [ 0; 1; 2 ] "three ordinals performed"
+              Expect.equal (opStages journal) [ 0; 1; 2 ] "and three op stages journaled: the read took no ordinal"
+          }
+
+          test "a dry run reports no performed op and no receipt, under both interpreters" {
+              let world = seeded ()
+              let direct = runIn loadRegistry world None dryRun { empty with Files = world.Files }
+
+              Expect.isTrue direct.Committed "committed"
+
+              Expect.isEmpty
+                  direct.Performed
+                  "nothing performed: the read reached nothing, and the writes were not taken"
+
+              Expect.isEmpty direct.Receipts "no receipt"
+              Expect.equal direct.Flow [ FlowDecision.Chose false ] "the empty arm was taken"
+              Expect.isEmpty world.Invocations "the performer was never asked"
+
+              let journal = Journal.declaringDurable (Journal.inMemory ())
+              let durable = durablyIn journal world dryRun
+
+              Expect.isTrue durable.Outcome.Committed "committed"
+              Expect.isEmpty durable.Outcome.Performed "nothing performed"
+              Expect.isEmpty durable.Outcome.Receipts "no receipt"
+              Expect.isEmpty durable.Invoked "no ordinal performed"
+              Expect.isEmpty (opStages journal) "and no op stage journaled"
+              Expect.isEmpty world.Invocations "the performer was never asked"
+          }
+
+          test "the read's reach is still in the demanded document" {
+              let projection = ServerDemanded.ofHandler witness readThenWrite
+
+              let tier =
+                  match projection.Server with
+                  | Some tier -> tier
+                  | None -> failtest "the walk ran, so the document must carry a server tier"
+
+              Expect.equal
+                  (tier.Reach |> List.map (fun r -> r.Capability, r.Argument, r.Name))
+                  [ "ApplyOps", "destination", "local"
+                    "ApplyOps", "path", "notes/a.md"
+                    "ApplyOps", "path", "notes/b.md"
+                    "ApplyOps", "path", "notes/c.md"
+                    "ApplyOps", "path", "notes/x.md" ]
+                  "the read's path is reach beside the writes', as an edit's would be"
+          }
+
+          test "an off-list read is still refused before anything plans" {
+              let world = seeded ()
+              let reads = ref 0
+
+              let writesOnly =
+                  ServerEffectRegistry.permissive ServerEffectRegistry.denyAll
+                  |> ServerEffectRegistry.constrain
+                      "ApplyOps"
+                      [ ServerConstraintClause.AllowList("path", [ "notes/a.md"; "notes/b.md"; "notes/c.md" ])
+                        ServerConstraintClause.AllowList(ServerArgumentPolicy.DestinationArgument, [ "local" ]) ]
+
+              let outcome =
+                  Handler.runWith
+                      (loading world reads EntryReader.live)
+                      writesOnly
+                      (OpPerformance.performedWithDetail (world.Performer None))
+                      DataFrame.noResolve
+                      "verb"
+                      readThenWrite
+                      { Tree = empty; Bindings = () }
+
+              Expect.isFalse outcome.Committed "refused"
+
+              Expect.equal
+                  (outcome.Diagnostics |> List.last)
+                  (ServerDiagnostic.Failed("ApplyOps", "argument-not-allowed:path"))
+                  "refused by the policy, naming the argument and never the value"
+
+              Expect.equal reads.Value 0 "the read never reached the world: nothing planned"
+              Expect.isEmpty outcome.Performed "nothing performed"
+              Expect.isEmpty world.Invocations "the performer was never asked"
+          }
+
+          test "a load moves the plan: a later guard reads what it loaded, and the undo trail records it" {
+              let world = seeded ()
+              let reads = ref 0
+
+              let outcome, plan =
+                  Handler.runPlanned
+                      (loading world reads EntryReader.live)
+                      loadRegistry
+                      (OpPerformance.performedWithDetail (world.Performer None))
+                      DataFrame.noResolve
+                      "verb"
+                      loadThenWrite
+                      { Tree = empty; Bindings = () }
+
+              Expect.isTrue outcome.Committed "the guard after the load held against the plan it moved"
+              Expect.equal reads.Value 1 "read once, live, while planning"
+              Expect.equal outcome.Performed [ "ApplyOps" ] "only the write was performed"
+
+              Expect.equal
+                  (outcome.Store.Tree.Files |> Map.toList)
+                  [ "notes/a.md", "a"; "notes/x.md", "live" ]
+                  "the committed plan holds what was loaded and what was written"
+
+              Expect.equal
+                  (plan.Steps
+                   |> List.map (fun step ->
+                       match step with
+                       | UndoStep.Edit(_, op) -> encodeOp op
+                       | other -> sprintf "%A" other))
+                  ([ Read "notes/x.md"; Write("notes/a.md", "a") ] |> List.map encodeOp)
+                  "the load is on the undo trail beside the write, with the state it was applied to"
+          }
+
+          test "a run journaled while the read was viewed as an edit is refused on resume under the new view" {
+              // The migration hazard STABILITY.md names: the dead run staged
+              // the read at ordinal 0; the resumed plan stages the first write
+              // there. The journal holds another op at that ordinal, so the
+              // resume is refused as a divergence, never served the read's record.
+              let world = seeded ()
+              let journal = Journal.declaringDurable (Journal.inMemory ())
+
+              let asEdit =
+                  { witness with
+                      State =
+                          { witness.State with
+                              View =
+                                  fun op ->
+                                      match op with
+                                      | Read _ -> OpView.Edit
+                                      | _ -> witness.State.View op } }
+
+              let answeringReads: FileMap -> FileOp -> Result<JVal, string> =
+                  fun state op ->
+                      match op with
+                      | Read path -> Ok(Receipt.paths [ path ])
+                      | _ -> world.Performer None state op
+
+              let dying =
+                  { journal with
+                      Append =
+                          fun entry ->
+                              match entry.Phase with
+                              | JournalPhase.Attempted when entry.Step = 1 -> failwith "the process died between steps"
+                              | _ -> journal.Append entry }
+
+              Expect.throws
+                  (fun () ->
+                      Durable.runWith
+                          asEdit
+                          (DurableServices.create |> DurableServices.withJournal dying)
+                          "inv"
+                          loadRegistry
+                          (OpPerformance.performedWithDetail answeringReads)
+                          DataFrame.noResolve
+                          "verb"
+                          readThenWrite
+                          { Tree = { empty with Files = world.Files }
+                            Bindings = () }
+                      |> ignore)
+                  "the old run dies after performing the read as an op"
+
+              let resumed = durablyIn journal world readThenWrite
+
+              Expect.isFalse resumed.Outcome.Committed "refused"
+
+              Expect.isTrue
+                  (resumed.Outcome.Diagnostics
+                   |> List.exists (fun d -> (sprintf "%A" d).Contains DurableCode.ReplayDivergence))
+                  "as a replay divergence at the ordinal the read held"
+
+              Expect.isEmpty world.Invocations "and no write was performed against the read's record"
+          }
+
+          test "under runReading, the load's read is journaled as the entry read and never as an op stage" {
+              let world = seeded ()
+              let reads = ref 0
+              let journal = Journal.declaringDurable (Journal.inMemory ())
+
+              let durable =
+                  Durable.runReading
+                      (loading world reads)
+                      (DurableServices.create |> DurableServices.withJournal journal)
+                      "inv"
+                      loadRegistry
+                      (OpPerformance.performedWithDetail (world.Performer None))
+                      DataFrame.noResolve
+                      "verb"
+                      loadThenWrite
+                      { Tree = empty; Bindings = () }
+
+              Expect.isTrue durable.Outcome.Committed "committed"
+              Expect.equal durable.Outcome.Performed [ "ApplyOps" ] "only the write"
+              Expect.equal (List.length durable.Outcome.Receipts) 1 "one receipt"
+
+              Expect.equal
+                  (journal.Read "inv"
+                   |> List.filter (fun entry -> entry.Capability = EntryReader.Capability)
+                   |> List.map (fun entry -> entry.Step, entry.Subject)
+                   |> List.distinct)
+                  [ 0, Some "notes/x.md" ]
+                  "the read is the entry read at ordinal 0, named by its path"
+
+              Expect.equal (opStages journal) [ 1 ] "and the one op stage is the write's"
+              Expect.equal world.Invocations [ encodeOp (Write("notes/a.md", "a")) ] "the performer saw the write alone"
           } ]

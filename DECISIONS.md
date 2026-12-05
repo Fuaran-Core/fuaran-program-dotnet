@@ -6262,3 +6262,97 @@ move.
 record field, which the surface guard over `Fuaran.Program.Bounded` reports as one constructor retyped and one
 field added-but-breaking; `LineageRefusal`, `SignedEnvelope.digest` and `SignedEnvelope.lineage` are additive. The
 surface over `Fuaran.Program.Server` does not move. `STABILITY.md` 0.19.0 lists what a consumer meets.
+
+## D79 — A step that moves the PLAN and reaches nothing in the world is a VIEW of the op, not a second way to read: `OpView` gains `Load`, an op planned exactly as an edit is (applied, gated, policy-checked, in the demanded document, on the undo trail) and never staged, so no performer is handed it and `Performed` and `Receipts` name only what reached the world, under both interpreters; a read the load makes of the world goes through the entry reader D39 already gave the plan; giving `Handler.runWith` an entry reader was considered and refused, because the direct interpreter already has the live one and the read would still be spelled as a staged op (2026-12-05)
+
+**2026-12-05. Phase 2829.**
+
+**Context.** A verb whose first step only LOADS into the plan what it will then write — the archive worked example's
+`Load` of the report it rewrites — could view that step only as an `OpView.Edit`, the one shape that moves the
+state. Under a registered op performer every edit is staged and performed, so the performer was handed the load
+and answered an empty receipt: the run reported `Performed = ["ApplyOps"; "ApplyOps"; "ApplyOps"; "ApplyOps"]` and
+four receipts for three file operations, and its dry run, which touched nothing, reported one performed op and one
+receipt. The in-repository verb witness had the same defect in miniature: its `Read` was an edit, its performer
+answered a receipt naming the path it "read", and the archive handler reported four performed ops for three acts.
+
+The premises were checked at the working head. `Durable.runReading` hands the witness an `EntryReader`, and a typed
+read (`Reads`, answering `Read<'T>`) goes through it; `OpView` is a closed union of six cases. `Handler.runWith`
+takes no reader, which was the premise for option (b) below, and it is true only in a narrow sense: the reader is
+not a parameter of either interpreter but a member the host closes its witness over, and under the direct
+interpreter that reader is `EntryReader.live` by D39's own design. Both interpreters stage through the same fold
+(`Durable.runWith` is `Handler.runWith` with a journalling performer), so the durable interpreter stages and
+journals the load as an `ApplyOps` stage today, exactly as the direct one performs it.
+
+**The two options, and what each does.**
+
+(a) **A view case for an op applied while planning and never staged.** `Performed`: a load is never staged, so it
+is never a perform-phase entry; in memory, where the apply is the effect and `Performed` names `ApplyOps` once per
+effect at plan time, nothing changes. `Receipts`: no performer is asked, so none is earned. The demanded
+document: an op's reach reaches the document through `ServerArgumentPolicy.reachOfOp`, over the op and every op
+`OpView.beneath` it, whatever its view, so a load's reach stays in it with no change to the projection. The argument
+policy reads the same function, so an off-list load refuses the effect at the gate, before the first op plans.
+The read itself: the load's `Apply` reads the world through the entry reader, as any plan-phase read does — live
+directly, journaled under `ReadEntry` and served on resume by `Durable.runReading`. One read mechanism, unchanged.
+
+(b) **The direct interpreter gains the entry reader the durable one has, so a read is declared and never spelled as
+an op.** As stated, it changes nothing: the direct interpreter's entry reader is already the live one, and a read
+made inside an op's `Apply` is still made by an op the witness views as an edit, which both interpreters stage.
+`Performed` and `Receipts` would still count the load, under both. For (b) to remove the read from the op stream,
+the read would have to be declared OFF it — a handler member or a stage kind that loads a value into the state
+before or between the stages. That is a second read mechanism beside the entry reader, which the phase was told
+not to build; its reach is not an op's, so the demanded document and the argument policy would each need a second
+source of reach, and the rule that the document and the enforcement are one enumeration would rest on keeping two
+in step; and a declared read has no position in the op sequence, so it could not follow a guard, sit in one arm of
+a branch, or read the address an `Each` element substitutes — each of which an op can. It would also need a wire
+form in the handler document.
+
+**The ruling.**
+
+1. **(a).** `OpView<'Node, 'Op>` gains `Load`, declared last. What an op IS to the handler is the view's to say —
+   `Require` is the precedent, a shape that is applied and never staged — and "this op moves the plan and reaches
+   nothing a performer would have to do" is a fact about the op, not about the read inside it. The entry reader
+   stays the one way a plan reads the world; the view says only whether the op that reads is performed afterwards.
+2. **A load is an edit in every respect but staging.** `Handler.planOps` applies it against the state as of its
+   position, so a later op and a later stage read what it loaded; records it on the undo trail with the state it was
+   applied to; and stages it under no performance. `Undo.defectsOfOps` reads its undo class as an edit's, because
+   it moved the planned state and an undo of the plan must undo that too; `ProgramWire.replayDefectsOfOp` classifies
+   it as an edit and a guard are classified; `OpView.beneath`, `scopeDefects`, `iterations` and `values` treat it
+   as an edit, with nothing beneath it. Making a load NOT an undo step was considered and refused: the plan's state
+   moved, and the drift check — that the inverses fold the committed plan back to the entry state — would fail on
+   every plan holding a load whose effect was left in place.
+3. **The obligation on the witness**, stated in `docs/generic-tier.md` §3.5: an op it views as a load reaches nothing
+   a performer would have to do. If dropping the op from the perform phase would leave the world short of
+   something the plan says happened, the op is an edit. Program cannot check this, as it cannot check that an
+   edit's reach covers what its performer touches; it is the same kind of declaration.
+4. **Declared last, so no other case's tag moves.** Placed beside `Edit`, it renumbered `Require` and every flow
+   shape, which the surface guard reported as five cases removed and six added. Last, the guard reports the one
+   added-but-breaking case and its tag literal: a consumer built against the six-case union and run without a
+   rebuild meets an unmatched case, never a renumbered one.
+5. **The staging model is behind, and this entry says so rather than leaving it to be found.** `proofs/Staging.fst`
+   has no plan-only op: its `op_view` is `OEdit`, `ORequire` and the flow shapes, and every theorem over the
+   `ApplyOps` arm is stated over those. They remain true of the code for every view the model has; they say nothing
+   about a load. The differential test's translation into the model refuses a load (`invalidOp`) rather than
+   translating it as something it is not; no toy composition views one. `performer_handed_the_plan` — the state
+   handed with the last op performed is the plan — now holds when no load follows the last edit, as
+   `ServerEffect.fs` says. Moving the model — an `OLoad` in `op_view`, its clause in `plan_view` and `trail_view`,
+   and a lemma that a load stages nothing — is its own change, with the prover this repository pins. Until it
+   lands, the exclusion is a `policy` row on the proof ladder, `op-view-load-not-modelled` in `proofs.json`.
+6. **Coordination with Phase 2579 (a read that refreshes).** Nothing here forecloses it. A refresh is a property of
+   the READ — what the entry reader serves, and what the journal records on the read's entry — and a load is a
+   property of the OP. A load whose read refreshes a cache is still never staged, and its refresh is whatever 2579
+   rules it is; whether 2579 makes the refresh a field on the read record or a case of the read kind, the view
+   carries no payload that either would have to agree with.
+
+**Migration.** Nothing moves until a witness views an op as a load. A witness that changes a step's view changes
+what its runs perform and journal: under the durable interpreter a run recorded with the step as an edit holds an
+op stage at that ordinal, and a resume under the new view stages the next op there, so the replay is refused as a
+divergence (`durable-replay-divergence`, the subject differing) and never served the wrong record. Pinned in the verb
+witness's tests. A host drains such runs before it changes the view.
+
+**What did not move.** `Edit`, `Require`, the flow shapes and their tags; the in-memory placement; the gate, the
+argument policy and the demanded document and its wire; `OpPerformance`, `OpPrefix`, `OpReceipt`, `Receipts` and the
+journal's records; the program wire and its specification, which carry no view; every `.fst`.
+
+**Class.** Breaking, riding the 0.19.0 draft, whose class is already breaking (D76): the surface guard over
+`Fuaran.Program.Bounded` reports `OpView.Load` as one added-but-breaking union case and its tag literal as additive;
+the surface over `Fuaran.Program.Server` does not move. `STABILITY.md` 0.19.0 lists what a consumer meets.

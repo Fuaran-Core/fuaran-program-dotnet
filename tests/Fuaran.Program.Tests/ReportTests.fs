@@ -286,7 +286,10 @@ let private journal =
 
               // The two reports are plan-phase ordinals, before every staged
               // op: one cursor, plan then perform (D39).
-              Expect.equal durable.Invoked [ 0; 1; 2; 3; 4 ] "two reports, then three performed ops"
+              Expect.equal
+                  durable.Invoked
+                  [ 0; 1; 2; 3 ]
+                  "two reports, then the two performed ops — the read is a load and takes no ordinal (Phase 2829)"
 
               Expect.equal (Durable.findings journal "inv") (Ok archiveFindings) "read off the journal, nothing re-run"
               Expect.equal (Durable.findings journal "other") (Ok []) "another invocation reported nothing"
@@ -311,7 +314,7 @@ let private journal =
 
               Expect.isTrue resumed.Outcome.Committed "the resume completed"
               Expect.equal resumed.Replayed [ 0; 1 ] "both findings served from the journal"
-              Expect.equal resumed.Invoked [ 2; 3; 4 ] "only the ops were performed"
+              Expect.equal resumed.Invoked [ 2; 3 ] "only the ops were performed"
               Expect.equal resumed.Outcome.Findings archiveFindings "the outcome carries the served findings"
               Expect.equal (Durable.findings journal "inv") (Ok archiveFindings) "and the journal holds each once"
               Expect.equal (exitOf resumed.Outcome.Findings) 0 "the outcome the host derives on the resume"

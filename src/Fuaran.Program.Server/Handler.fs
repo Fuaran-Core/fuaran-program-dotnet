@@ -106,6 +106,16 @@ open Fuaran.Program.Bounded
 //    state as of each op beside the op, so a tail that persists what the plan
 //    produced is handed it rather than folding the ops a second time itself.
 //
+//  ── One from the archive worked example (Phase 2829) ────────────────────────
+//  A verb whose first step only LOADS what it will write into the plan had to
+//  view that step as an edit, so a registered performer was handed it and
+//  answered an empty receipt: `Performed` and `Receipts` named an act that
+//  touched nothing (DECISIONS.md D79). The op channel now has a plan-only
+//  shape (`OpView.Load`): applied, gated, policy-checked and on the undo trail
+//  exactly as an edit is, and never staged, so the audit trail names only the
+//  acts that reached the world — under both interpreters, since the durable
+//  one stages through this fold.
+//
 //  And the handler runs under EVERY composition, filled axes or not: it reads
 //  the STATE axis for ops, and the DISPATCH axis — through `IDispatchPosition`
 //  — only for a compute stage and a landing slot. A composition with no
@@ -541,7 +551,10 @@ module Handler =
     /// registered op performer is staged with the state it produced,
     /// prepended onto the reversed staged list exactly as a host call is, so
     /// the perform phase meets the ops in plan order; in memory, nothing is
-    /// staged and the arm is the apply it always was. A BRANCH (Phase 1976)
+    /// staged and the arm is the apply it always was. A LOAD (Phase 2829,
+    /// D79) moves the state and is recorded on the trail exactly as an edit
+    /// is, and is never staged under any performance: it reached nothing a
+    /// performer would have to do. A BRANCH (Phase 1976)
     /// applies its entry condition for its answer — `Ok` takes the true arm,
     /// a `refused` or non-canonical refusal the false arm, and a `malformed`
     /// or `unavailable` one halts the effect with that refusal (Phase 2828,
@@ -610,16 +623,20 @@ module Handler =
                 match state.Stream.Apply op tree with
                 | Error code -> Error code
                 | Ok _ -> Ok(tree, staged, trail, flow)
-            | OpView.Edit ->
+            // A LOAD (Phase 2829, D79) is planned exactly as an edit is — the
+            // state moves and the trail records it — and is never staged, so
+            // no performer is handed it and no receipt answers for it.
+            | OpView.Edit
+            | OpView.Load as view ->
                 match state.Stream.Apply op tree with
                 | Error code -> Error code
                 | Ok tree' ->
                     let trail' = UndoStep.Edit(tree, op) :: trail
 
-                    match performance with
-                    | OpPerformance.InMemory -> Ok(tree', staged, trail', flow)
-                    | OpPerformance.Performed perform ->
+                    match view, performance with
+                    | OpView.Edit, OpPerformance.Performed perform ->
                         Ok(tree', stagedOp perform capability tree tree' op :: staged, trail', flow)
+                    | _ -> Ok(tree', staged, trail', flow)
             | OpView.Choose(entry, whenTrue, whenFalse, exit) ->
                 // A condition that could not be evaluated (Phase 2828, D73) is
                 // not the false answer: a `malformed` or `unavailable` refusal
@@ -889,8 +906,8 @@ module Handler =
                                 Flow = flow }
                         // Performed: the apply is a PLAN. The tree moves — a later
                         // stage reads the planned tree — but the capability is not
-                        // recorded as performed; the staged calls are, one per edit,
-                        // when the perform phase runs them. `Performed` is
+                        // recorded as performed; the staged calls are, one per edit
+                        // (a load stages none), when the perform phase runs them. `Performed` is
                         // deliberately NOT extended here, on the host-call arm's
                         // terms: it is the audit trail of what happened, and at
                         // this point nothing has.

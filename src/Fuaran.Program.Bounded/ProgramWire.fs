@@ -725,6 +725,7 @@ module ProgramWire =
 
         match witness.State.View op with
         | OpView.Edit
+        | OpView.Load
         | OpView.Require -> ofOne op
         // A branch, a repeat (Phase 1976) or a per-element iteration (Phase
         // 1990) re-runs through the ops beneath it, so its defects are the

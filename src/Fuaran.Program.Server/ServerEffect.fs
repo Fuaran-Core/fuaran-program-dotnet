@@ -1615,9 +1615,13 @@ module Receipts =
 /// phase run twice, once inside Program and once outside it. The state handed
 /// with an op is the planned state WITH THAT OP APPLIED, so the state handed
 /// with the last op performed is the state the plan produced
-/// (`performer_handed_the_plan` in `proofs/Staging.fst`); the state before an
-/// op is the state handed with the one before it, or the entry state the host
-/// passed in. A guard (`OpView.Require`) is never handed to the performer.
+/// (`performer_handed_the_plan` in `proofs/Staging.fst`) when no load follows
+/// it; the state before an op is the state handed with the one before it, or
+/// the entry state the host passed in, moved by any load planned between
+/// them. A guard (`OpView.Require`) is never handed to the performer, and
+/// neither is a load (`OpView.Load`, Phase 2829, D79): it moved the plan and
+/// reached nothing a performer would have to do, so it is staged as no call,
+/// named in no `Performed` entry and answered by no receipt.
 ///
 /// **The performer is also handed the run's PREFIX (Phase 2165, D39).** The
 /// state as of the op says what the plan produced; it does not say what the
@@ -1633,7 +1637,8 @@ module Receipts =
 type OpPrefix<'Node> =
     {
         /// The planned state the op was applied TO — the state handed with the
-        /// op before it, or the entry state the host passed in.
+        /// op before it, or the entry state the host passed in, with what any
+        /// load planned since has loaded (Phase 2829).
         Before: 'Node
         /// The receipts the op stages before this one answered, in perform
         /// order; under the durable interpreter a served stage's recorded
@@ -1654,9 +1659,10 @@ type OpPerformance<'Node, 'Op> =
     /// the UI tier's placement, and every placement's default. `Performed`
     /// carries `ApplyOps` once per effect, at plan time, as it always has.
     | InMemory
-    /// The in-memory apply is a plan; this performer performs it. Each op of a
-    /// committed plan is STAGED as its own call and performed in the perform
-    /// phase, in plan order, interleaved with the host calls in stage order —
+    /// The in-memory apply is a plan; this performer performs it. Each edit of
+    /// a committed plan is STAGED as its own call and performed in the perform
+    /// phase, in plan order (a guard and a load are never staged; Phase
+    /// 2829), interleaved with the host calls in stage order —
     /// so `Performed` carries `ApplyOps` once per op PERFORMED, in execution
     /// order, and a part-way failure reports exactly the ops that ran before it
     /// (D8's residual, unchanged in shape) under a `PerformFailed` naming the

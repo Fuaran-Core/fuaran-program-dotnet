@@ -515,7 +515,8 @@ module OpRefusal =
 /// What one op IS to the handler (Phase 1974, the third witness's F-GUARD;
 /// Phase 1976, the two flow shapes the second witness's re-run found
 /// missing; Phase 1990, per-element iteration; Phase 2186, the value
-/// channel). Six shapes, and the handler's `ApplyOps` arm names all six.
+/// channel; Phase 2829, the op that is planned and never performed). Seven
+/// shapes, and the handler's `ApplyOps` arm names all seven.
 /// One level, like `ActionView`: a
 /// branch's arms are ops, and the handler re-views each as it reaches it;
 /// the obligation that `View` unfolds a FINITE tree sits on the witness, as
@@ -612,6 +613,26 @@ type OpView<'Node, 'Op> =
     /// classifier reports `non-literal-write` for it exactly as for an
     /// `Assign` with `from`.
     | Let of placeholder: string * value: StateValue<'Node> * body: 'Op list
+    /// An op that moves the PLAN and reaches nothing in the world (Phase
+    /// 2829, D79) — a step whose whole effect is to load something into the
+    /// planned state. Everything an `Edit` is except STAGED: applied while
+    /// planning against the state the ops before it produced, so a later op
+    /// and a later stage read what it loaded; gated with its effect; its
+    /// reach read by the argument policy and the demanded projection as an
+    /// edit's is, so an off-list load is refused before anything plans;
+    /// recorded on the undo trail with the state it was applied to, and asked
+    /// its undo class as an edit is. Under a registered op performer it is
+    /// NEVER staged, so it is never handed to the performer, never named in
+    /// `Performed` and earns no receipt; in memory it is an edit. The
+    /// witness's obligation: an op viewed this way reaches nothing a
+    /// performer would have to do. A read of the world it makes goes through
+    /// the run's entry reader (D39), which the durable interpreter journals —
+    /// the one way a plan reads the world, whether or not the op that reads is
+    /// performed.
+    ///
+    /// Declared LAST so every earlier case keeps its tag: a consumer built
+    /// against the six-case union meets an unmatched case, never a renumbered one.
+    | Load
 
 module OpView =
     /// A state witness whose ops are all edits — a domain with no op-channel
@@ -632,8 +653,8 @@ module OpView =
         collection
         |> List.collect (fun element -> body |> List.map (substitute placeholder element))
 
-    /// Every op BENEATH an op in its view, to exhaustion: none for an edit or
-    /// a guard; a branch's entry, both arms' ops (and theirs), and its exit; a
+    /// Every op BENEATH an op in its view, to exhaustion: none for an edit, a
+    /// load or a guard; a branch's entry, both arms' ops (and theirs), and its exit; a
     /// repeat's body (and its ops); an `Each`'s LOWERED body — every element's
     /// substituted ops (and theirs), since a placeholder stands for an
     /// address and the policy must see each address. The argument policy and
@@ -644,6 +665,7 @@ module OpView =
     let rec beneath (view: 'Op -> OpView<'Node, 'Op>) (substitute: string -> JVal -> 'Op -> 'Op) (op: 'Op) : 'Op list =
         match view op with
         | OpView.Edit
+        | OpView.Load
         | OpView.Require -> []
         | OpView.Choose(entry, whenTrue, whenFalse, exit) ->
             let arms = whenTrue @ whenFalse
@@ -691,6 +713,7 @@ module OpView =
             let within =
                 match view op with
                 | OpView.Edit
+                | OpView.Load
                 | OpView.Require -> []
                 | OpView.Choose(entry, whenTrue, whenFalse, exit) ->
                     go bound entry
@@ -721,6 +744,7 @@ module OpView =
         let rec go (op: 'Op) : IterationDemand list =
             match view op with
             | OpView.Edit
+            | OpView.Load
             | OpView.Require -> []
             | OpView.Choose(_, whenTrue, whenFalse, _) -> (whenTrue @ whenFalse) |> List.collect go
             | OpView.Repeat(_, body) -> body |> List.collect go
@@ -750,6 +774,7 @@ module OpView =
         let rec go (op: 'Op) : ValueDemand list =
             match view op with
             | OpView.Edit
+            | OpView.Load
             | OpView.Require -> []
             | OpView.Choose(_, whenTrue, whenFalse, _) -> (whenTrue @ whenFalse) |> List.collect go
             | OpView.Repeat(_, body)
@@ -777,9 +802,10 @@ module OpView =
 /// whatever state it was applied to.
 ///
 /// The inverse is a LIST because the UI witness's inverse is a diff, and a
-/// diff is a list. Only an op the witness views as an EDIT is ever asked;
-/// a guard, a branch and a repeat are never edits, and what the member
-/// answers for them is never read.
+/// diff is a list. Only an op the witness views as an EDIT or a LOAD (Phase
+/// 2829) is ever asked — a load moves the planned state, so an undo of the
+/// plan undoes it; a guard, a branch and a repeat are never edits, and what
+/// the member answers for them is never read.
 [<RequireQualifiedAccess>]
 type UndoClass<'Node, 'Op> =
     /// An EXACT inverse. The witness's obligation (K9, docs/generic-tier.md
@@ -825,9 +851,10 @@ type StateWitness<'Node, 'Op> =
         /// The ops that turn one state into the other.
         Diff: 'Node -> 'Node -> 'Op list
         /// Which ops are guards (Phase 1974), branches or repeats (Phase
-        /// 1976). `OpView.edits` for a domain with none.
+        /// 1976), and which move only the plan (Phase 2829). `OpView.edits`
+        /// for a domain with none.
         View: 'Op -> OpView<'Node, 'Op>
-        /// What undoes an EDIT (Phase 1977): its exact inverse computed from
+        /// What undoes an EDIT or a LOAD (Phase 1977): its exact inverse computed from
         /// the pre-state, a declared compensation, or neither with the reason.
         /// Read by the undo posture before a handler runs and by the undo run
         /// after one committed; never by the forward run.

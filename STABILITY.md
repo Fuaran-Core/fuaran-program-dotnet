@@ -50,7 +50,7 @@ first sweep.
 | `integer-only` | profile, **PROPOSED** | 1 | `toy` |
 <!-- /witness-coverage -->
 
-## 0.19.0 — DRAFT (untagged) — an indeterminate step can be reconciled by the host (Phase 2904), and what rode the draft (Phases 2905, 2906)
+## 0.19.0 — DRAFT (untagged) — an indeterminate step can be reconciled by the host (Phase 2904), and what rode the draft (Phases 2905, 2906, 2829)
 
 **Class: breaking.** `v0.18.0` is tagged, so the change opens 0.19.0; the slot is a DRAFT, and tagging `v0.19.0` is
 the release gesture, a separate recorded act. The surface guard over `Fuaran.Program.Server` reports one
@@ -168,6 +168,39 @@ move. `DECISIONS.md` D78 records the design.
 **What did not move.** Every pair signed before this change: version 1, and version 2 naming no predecessor, are
 byte for byte as before in the preimage, the encoded record and the signature. `BindingCheck`, `VerifyRefusal`,
 `VerifiedEnvelope`'s shape, the demanded document and the program wire specification.
+
+### Rides the draft: a step that is planned and never performed (Phase 2829)
+
+**Class: breaking — rides `0.19.0`**, whose class is already breaking, so the slot does not advance. The surface
+guard over `Fuaran.Program.Bounded` reports one added-but-breaking member, the union case `OpView.Load`, and one
+additive member, its tag literal; no other case's tag moves, because the case is declared last. The surface over
+`Fuaran.Program.Server` does not move. `DECISIONS.md` D79 records the ruling.
+
+**What a consumer gains.**
+
+- **A plan-only op.** A state witness views an op as `OpView.Load` when the op moves the PLAN and reaches nothing
+  in the world: the read a verb makes of what it is about to rewrite. It is applied, gated, checked by the
+  argument policy, named in the demanded document and recorded on the undo trail exactly as an edit is, and it is
+  never staged. Under a registered op performer it is never handed to the performer, so `Performed` and `Receipts`
+  name only the acts that reached the world: a handler of one load and three writes reports three performed ops
+  and three receipts, and a dry run that loads and writes nothing reports none.
+- **The durable interpreter agrees.** A load takes no ordinal and no journal record. A read of the world it makes
+  through the run's entry reader is journaled under `ReadEntry`, as every plan-phase read is.
+
+**What a consumer pays.**
+
+- **`OpView` gains the case `Load`.** An exhaustive match over it needs the arm. Where the match reads an op's undo
+  class, its reach or its replay class, the arm is the edit's; where it stages, the arm stages nothing.
+- **Nothing moves until a witness views an op as a load.** A witness that keeps viewing a plan-only step as an
+  `Edit` runs exactly as on 0.18.0. One that changes the view changes what its runs perform and journal: under the
+  durable interpreter, a run recorded with the step as an edit holds an op stage at that ordinal, so a resume of it
+  under the new view is refused as a divergence, never served the wrong record. Drain such runs before the witness
+  changes its view.
+
+**What did not move.** `Edit`, `Require` and the flow shapes and their tags; the in-memory placement, where a load
+is an edit; the gate, the argument policy and the demanded document, which read a load's reach as they read an
+edit's; `OpPerformance`, `OpPrefix`, `OpReceipt` and the journal's records; the program wire, which carries no view;
+and every staging theorem and every `.fst`: the staging model has no plan-only op, and D79 records it as behind.
 
 ## 0.18.0 — the query-schema check asks the evaluator package's schema walk (fuaran#2878)
 

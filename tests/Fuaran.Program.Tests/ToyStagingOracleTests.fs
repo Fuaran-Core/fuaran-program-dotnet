@@ -224,6 +224,10 @@ let private modelWitness
         let rec view (op: ToyOp) : Staging.op_view<JVal, ToyOp> =
             match witness.State.View op with
             | OpView.Edit -> Staging.OEdit op
+            // A load (Phase 2829): the staging model has no plan-only op yet
+            // (D79 §5), and no toy composition views one, so the translation
+            // refuses it rather than reaching the model as something else.
+            | OpView.Load -> invalidOp "unreachable: the staging model has no plan-only op (D79)"
             | OpView.Require -> Staging.ORequire op
             | OpView.Choose(entry, whenTrue, whenFalse, exit) ->
                 Staging.OChoose(entry, whenTrue |> List.map view, whenFalse |> List.map view, modelOpt exit)

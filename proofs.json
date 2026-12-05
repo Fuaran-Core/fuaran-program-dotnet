@@ -1802,6 +1802,16 @@
       "reason": "the staging model takes the journal as a decided reading per ordinal (j_step) and leaves its writes to the host's port, as it always has; a reconciliation is a write, and what it decides is the host's word about a system this host does not own. indeterminate_reinvoked_only_by_name is unchanged and still pins the only two routes by which a step the journal READS as undecided is re-invoked; a reconciled step is not read as undecided."
     },
     {
+      "id": "op-view-load-not-modelled",
+      "level": "policy",
+      "phase": "Phase 2829",
+      "claim": "An op the state witness views as a LOAD (OpView.Load, DECISIONS.md D79) is NOT modelled: the staging model's op_view has no plan-only op, so no theorem states that a load moves the planned state, is recorded on the trail, or stages nothing; and performer_handed_the_plan holds of the code only when no load follows the last edit.",
+      "evidence": {
+        "document": "DECISIONS.md"
+      },
+      "reason": "the load was added to the code before the model, as D73 added the halting refusal classes; every staging theorem stays true of the code for every view the model has, and the differential translation refuses a load rather than reaching the model as another shape. Moving the model (an OLoad in op_view, its clauses in plan_view and trail_view, and a lemma that a load stages nothing) is its own change under the pinned prover. The behaviour is tested in tests/Fuaran.Program.Tests/VerbWitnessTests.fs (Phase 2829)."
+    },
+    {
       "id": "durable-divergence-refused",
       "level": "proved",
       "phase": "Phase 1980",
