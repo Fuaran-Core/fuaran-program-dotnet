@@ -4520,6 +4520,9 @@ moves for a tree that repeats a call. `STABILITY.md` says what a consumer pays.
 
 ## D59 — The argument-policy CHECK lives in `Fuaran.Program.Bounded` beside the clauses it decides, as `ArgumentPolicy.check limiter capability clauses arguments payloadBytes`; the refusal vocabulary and the windowed-limit shapes move with it; `.Server` reads an effect into the check's inputs, and keeps forwarding names through 0.14.0, removed in 0.15.0 (2026-11-03)
 
+> **Note, 2026-12-05.** The forwarding names were not removed in 0.15.0: the deletion rode the untagged
+> 0.19.0 draft, with `Handler.fs`'s one `describe` call moved to `ArgumentPolicy.describe`.
+
 **Context.** The clause vocabulary, `ServerConstraintClause`, has lived in `Fuaran.Program.Bounded`
 since D17, but the check that decides it lived in `Fuaran.Program.Server` as
 `ServerArgumentPolicy.check`. The device domain Phase 2264 composed on Program recorded that as

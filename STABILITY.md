@@ -87,6 +87,12 @@ and names its phase in this heading.
   reconciling it is refused `journal-reconcile-run-complete`.
 - **An older reader refuses the new arms** as an unknown journal phase, so a store holding a reconciliation is
   resumed only by 0.19.0 or later.
+- **The D59 forwarding names are gone.** `Fuaran.Program.Server` no longer spells `ServerConstraintDefect`,
+  `WindowedLimit` (with `none` and `ofClauses`), `WindowedLimiter` (with `unjudgeable`) or
+  `ServerArgumentPolicy.describe`; they were scheduled out in 0.15.0 and the deletion rides this draft. A consumer
+  that opens only `Fuaran.Program.Server` for these names moves to the `Fuaran.Program.Bounded` spellings
+  (`open Fuaran.Program.Bounded`; `ServerArgumentPolicy.describe` becomes `ArgumentPolicy.describe`). The types
+  were already the Bounded ones, so no value changes shape.
 
 ### What did not move
 

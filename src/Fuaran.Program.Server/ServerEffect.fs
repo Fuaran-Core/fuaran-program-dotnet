@@ -592,53 +592,6 @@ type WindowDecision =
     | Admitted of counter: WindowCounter
     | Refused of defect: Fuaran.Program.Bounded.ServerConstraintDefect
 
-// ============================================================================
-//  FORWARDING (Phase 2440, D59) — removed in 0.15.0.
-//
-//  The argument-policy check moved to `Fuaran.Program.Bounded` beside the
-//  clauses it decides (`ArgumentPolicy`), and the vocabulary it decides in
-//  moved with it: `ServerConstraintDefect`, `WindowedLimit` and
-//  `WindowedLimiter`. These names keep a consumer that opens only this
-//  namespace compiling unchanged through 0.14.0 — each is the SAME type or the
-//  same function, not a copy, so a value crosses between the two spellings
-//  freely. Nothing in this package reads them: it names the Bounded
-//  originals, so removing this section in 0.15.0 is a deletion.
-// ============================================================================
-
-/// Forwarding name for `Fuaran.Program.Bounded.ServerConstraintDefect`
-/// (Phase 2440, D59); removed in 0.15.0.
-type ServerConstraintDefect = Fuaran.Program.Bounded.ServerConstraintDefect
-
-/// Forwarding name for `Fuaran.Program.Bounded.WindowedLimit` (Phase 2440,
-/// D59); removed in 0.15.0.
-type WindowedLimit = Fuaran.Program.Bounded.WindowedLimit
-
-/// Forwarding name for `Fuaran.Program.Bounded.WindowedLimiter` (Phase 2440,
-/// D59); removed in 0.15.0.
-type WindowedLimiter = Fuaran.Program.Bounded.WindowedLimiter
-
-/// Forwarding module for `Fuaran.Program.Bounded.WindowedLimit` (Phase 2440,
-/// D59); removed in 0.15.0.
-module WindowedLimit =
-
-    /// `Fuaran.Program.Bounded.WindowedLimit.none`.
-    let none: Fuaran.Program.Bounded.WindowedLimit =
-        Fuaran.Program.Bounded.WindowedLimit.none
-
-    /// `Fuaran.Program.Bounded.WindowedLimit.ofClauses`.
-    let ofClauses
-        (clauses: Fuaran.Program.Bounded.ServerConstraintClause list)
-        : Result<Fuaran.Program.Bounded.WindowedLimit option, Fuaran.Program.Bounded.ServerConstraintDefect> =
-        Fuaran.Program.Bounded.WindowedLimit.ofClauses clauses
-
-/// Forwarding module for `Fuaran.Program.Bounded.WindowedLimiter` (Phase
-/// 2440, D59); removed in 0.15.0.
-module WindowedLimiter =
-
-    /// `Fuaran.Program.Bounded.WindowedLimiter.unjudgeable`.
-    let unjudgeable: Fuaran.Program.Bounded.WindowedLimiter =
-        Fuaran.Program.Bounded.WindowedLimiter.unjudgeable
-
 /// A closed, default-deny registry of the server placement's effect
 /// permissions, plus the performers for the one arm that needs them.
 type ServerEffectRegistry =
@@ -1045,13 +998,6 @@ module ServerArgumentPolicy =
             (ServerEffectRegistry.constraintsFor capability registry)
             (arguments ops effect)
             (payloadBytes ops effect)
-
-    /// Forwarding name for `Fuaran.Program.Bounded.ArgumentPolicy.describe`
-    /// (Phase 2440, D59); removed in 0.15.0. The refusal as the outcome
-    /// document carries it: a closed token naming the clause that refused and
-    /// the host's own declaration, never the value or the size that met it.
-    let describe (defect: Fuaran.Program.Bounded.ServerConstraintDefect) : string =
-        Fuaran.Program.Bounded.ArgumentPolicy.describe defect
 
 // ============================================================================
 //  WINDOWED LIMITS (Phase 2260, D52): the one decision the gate takes from a

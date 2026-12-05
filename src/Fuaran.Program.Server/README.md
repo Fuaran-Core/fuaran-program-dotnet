@@ -161,9 +161,9 @@ ArgumentPolicy.check
 |> Result.mapError ArgumentPolicy.describe
 ```
 
-`ServerConstraintDefect`, `WindowedLimit` and `WindowedLimiter` moved with it. This package keeps
-forwarding names for them, and `ServerArgumentPolicy.describe`, through 0.14.0. They are removed in
-0.15.0 (`DECISIONS.md` D59).
+`ServerConstraintDefect`, `WindowedLimit` and `WindowedLimiter` moved with it, and live only in
+`Fuaran.Program.Bounded`: the forwarding names this package kept through 0.14.0 are removed
+(`DECISIONS.md` D59).
 
 ### Limits over time: a count per window, a quantity per window, a dwell
 

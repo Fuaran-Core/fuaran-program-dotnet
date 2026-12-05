@@ -824,7 +824,7 @@ module Handler =
                 | defect :: _ -> Some(ScopeDefect.describe defect)
                 | [] ->
                     match ServerArgumentPolicy.check state registry effect with
-                    | Error defect -> Some(ServerArgumentPolicy.describe defect)
+                    | Error defect -> Some(ArgumentPolicy.describe defect)
                     | Ok() -> None
 
             match refusal with
