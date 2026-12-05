@@ -70,56 +70,88 @@ module Check =
         | Check.NotDraft, Some text -> not (text.StartsWith "DRAFT")
         | Check.NotDraft, None -> false
 
-module Codec =
-    let rec encode (step: Step) : JVal =
-        match step with
-        | Step.Load p -> JObj [ "load", JStr p ]
-        | Step.Require c -> JObj [ "require", JStr(Check.name c) ]
-        | Step.Test c -> JObj [ "test", JStr(Check.name c) ]
-        | Step.When(c, t, f) ->
-            JObj
-                [ "when", JStr(Check.name c)
-                  "then", JArr(List.map encode t)
-                  "else", JArr(List.map encode f) ]
-        | Step.WriteLoaded p -> JObj [ "writeLoaded", JStr p ]
-        | Step.Delete p -> JObj [ "delete", JStr p ]
-        | Step.Append(p, line) -> JObj [ "append", JStr p; "line", JStr line ]
+/// The step vocabulary's wire form, declared ONCE on Core's `Codec` combinators
+/// (D82): each case is its `$type` tag and its named members, and the writer and
+/// the strict reader both come from the declaration, so they cannot disagree.
+/// A check is a closed name (`Codec.enum`); a branch nests its arms as steps.
+module StepWire =
+    let private unwrap (declared: Result<Codec<'T>, CodecDeclarationFault list>) : Codec<'T> =
+        match declared with
+        | Ok codec -> codec
+        | Error faults -> failwith (faults |> List.map CodecDeclarationFault.describe |> String.concat "; ")
 
-    let private check (text: string) : Result<Check, string> =
-        match Check.all |> List.tryFind (fun c -> Check.name c = text) with
-        | Some c -> Ok c
-        | None -> Error(sprintf "unknown check '%s'" text)
+    let check: Codec<Check> =
+        Codec.enum [ for c in Check.all -> Check.name c, c ] |> unwrap
 
-    let private all (items: Result<'a, string> list) : Result<'a list, string> =
-        List.foldBack
-            (fun item acc ->
-                match item, acc with
-                | Ok x, Ok xs -> Ok(x :: xs)
-                | Error e, _ -> Error e
-                | _, Error e -> Error e)
-            items
-            (Ok [])
+    let private path: CodecFields<string, string> =
+        Codec.record id |> Codec.field "path" id Codec.string
 
-    let rec decode (v: JVal) : Result<Step, string> =
-        match v with
-        | JObj [ "load", JStr p ] -> Ok(Step.Load p)
-        | JObj [ "require", JStr c ] -> check c |> Result.map Step.Require
-        | JObj [ "test", JStr c ] -> check c |> Result.map Step.Test
-        | JObj [ "when", JStr c; "then", JArr t; "else", JArr f ]
-        | JObj [ "else", JArr f; "then", JArr t; "when", JStr c ] ->
-            check c
-            |> Result.bind (fun c ->
-                all (List.map decode t)
-                |> Result.bind (fun t -> all (List.map decode f) |> Result.map (fun f -> Step.When(c, t, f))))
-        | JObj [ "writeLoaded", JStr p ] -> Ok(Step.WriteLoaded p)
-        | JObj [ "delete", JStr p ] -> Ok(Step.Delete p)
-        | JObj [ "append", JStr p; "line", JStr line ] -> Ok(Step.Append(p, line))
-        | _ -> Error "not a step of this vocabulary"
+    let private aCheck: CodecFields<Check, Check> =
+        Codec.record id |> Codec.field "check" id check
 
-    let render (step: Step) : string =
-        Canonical.write Rendering.CrossHost (encode step)
+    let codec: Codec<Step> =
+        ProgramWire.steps "Step" (fun step ->
+            let steps = Codec.list step
 
-    let parse (text: string) : Result<Step, string> = Json.parse text |> Result.bind decode
+            [ Codec.case
+                  "Load"
+                  (function
+                  | Step.Load p -> Some p
+                  | _ -> None)
+                  Step.Load
+                  path
+              Codec.case
+                  "Require"
+                  (function
+                  | Step.Require c -> Some c
+                  | _ -> None)
+                  Step.Require
+                  aCheck
+              Codec.case
+                  "Test"
+                  (function
+                  | Step.Test c -> Some c
+                  | _ -> None)
+                  Step.Test
+                  aCheck
+              Codec.case
+                  "When"
+                  (function
+                  | Step.When(c, t, f) -> Some(c, t, f)
+                  | _ -> None)
+                  Step.When
+                  (Codec.record (fun c t f -> c, t, f)
+                   |> Codec.field "check" (fun (c, _, _) -> c) check
+                   |> Codec.field "then" (fun (_, t, _) -> t) steps
+                   |> Codec.field "else" (fun (_, _, f) -> f) steps)
+              Codec.case
+                  "WriteLoaded"
+                  (function
+                  | Step.WriteLoaded p -> Some p
+                  | _ -> None)
+                  Step.WriteLoaded
+                  path
+              Codec.case
+                  "Delete"
+                  (function
+                  | Step.Delete p -> Some p
+                  | _ -> None)
+                  Step.Delete
+                  path
+              Codec.case
+                  "Append"
+                  (function
+                  | Step.Append(p, line) -> Some(p, line)
+                  | _ -> None)
+                  Step.Append
+                  (Codec.record (fun p line -> p, line)
+                   |> Codec.field "path" fst Codec.string
+                   |> Codec.field "line" snd Codec.string) ])
+        |> unwrap
+
+    let render (step: Step) : string = ProgramWire.encodeText codec step
+
+    let parse (text: string) : Result<Step, string> = ProgramWire.decodeText codec text
 
 module Model =
     /// One step applied to the plan. `read` is the one world read planning makes.
@@ -162,35 +194,39 @@ module Witness =
         | Step.Require _
         | Step.Test _ -> OpView.Require
         | Step.When(c, t, f) -> OpView.Choose(Step.Test c, t, f, Some(Step.Test c))
-        | _ -> OpView.Edit
+        // The load moves the PLAN and reaches nothing a performer does (D79):
+        // planned as an edit, never staged, so no performer is handed it.
+        | Step.Load _ -> OpView.Load
+        | Step.WriteLoaded _
+        | Step.Delete _
+        | Step.Append _ -> OpView.Edit
 
+    /// The state-only short form (D81): `Diff`, `Substitute` and
+    /// `Placeholders` are its defaults. `Undo` keeps the default class,
+    /// `OneWay`, and only states this vocabulary's own reason.
     let create (read: string -> string option) : ArchiveWitness =
-        { State =
-            { Stream =
+        let state =
+            StateWitness.simple
                 { Apply = Model.apply read
-                  Encode = Codec.render
-                  Decode = Codec.parse }
-              Reach = reach
-              AbsoluteTarget =
-                function
+                  Encode = StepWire.render
+                  Decode = StepWire.parse }
+                reach
+                view
+                (function
                 | Step.WriteLoaded p
                 | Step.Delete p
                 | Step.Append(p, _) -> Some p
-                | _ -> None
-              Canonical =
-                fun m ->
+                | _ -> None)
+                (fun m ->
                     Canonical.write
                         Rendering.CrossHost
                         (JObj
                             [ "apply", JBool m.Apply
-                              "loaded", JArr(m.Loaded |> Option.map JStr |> Option.toList) ])
-              Diff = fun _ _ -> []
-              View = view
-              Undo = fun _ -> UndoClass.OneWay "no step of this vocabulary restores a file"
-              Substitute = fun _ _ step -> step
-              Placeholders = fun _ -> [] }
-          Walk = Unfilled
-          Dispatch = Unfilled }
+                              "loaded", JArr(m.Loaded |> Option.map JStr |> Option.toList) ]))
+
+        ProgramWitness.stateOnly
+            { state with
+                Undo = fun _ -> UndoClass.OneWay "no step of this vocabulary restores a file" }
 
 /// The program: one handler, built for one report.
 let archiveReport (name: string) : Handler<Nothing, Step> =
@@ -244,7 +280,6 @@ let performer (root: string) (log: string -> unit) (state: Model) (step: Step) :
         File.AppendAllText(at p, line + "\n")
         log (sprintf "APPEND  %s += %s" p line)
         Ok(OpReceipt.ofWrites [ WriteReceipt.appendedText p (line + "\n") ])
-    | Step.Load _, _ -> Ok OpReceipt.none
     | other, _ -> Error(sprintf "nothing to perform for %A" other)
 
 let noSources (name: string) : Result<Table, Fuaran.Compute.EvalError> =
@@ -380,7 +415,10 @@ let main _ =
     seed tamperedRoot finished
 
     let tampered =
-        document.Replace("{\"delete\":\"reports/q3.txt\"}", "{\"delete\":\"archive/index.txt\"}")
+        document.Replace(
+            "{\"$type\":\"Delete\",\"path\":\"reports/q3.txt\"}",
+            "{\"$type\":\"Delete\",\"path\":\"archive/index.txt\"}"
+        )
 
     printfn "  differs from the original: %b" (tampered <> document)
     let before = snapshot tamperedRoot
@@ -389,7 +427,14 @@ let main _ =
 
     printfn "== H. a document outside the vocabulary"
 
-    receive tamperedRoot name true (document.Replace("{\"delete\":\"reports/q3.txt\"}", "{\"shell\":\"rm -rf /\"}"))
+    receive
+        tamperedRoot
+        name
+        true
+        (document.Replace(
+            "{\"$type\":\"Delete\",\"path\":\"reports/q3.txt\"}",
+            "{\"$type\":\"Shell\",\"command\":\"rm -rf /\"}"
+        ))
     |> ignore
 
     0

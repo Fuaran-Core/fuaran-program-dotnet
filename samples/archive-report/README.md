@@ -29,9 +29,13 @@ nothing else.
 1. **The legacy code** (`archiveReportLegacy`): copy a finished report to `archive/`, delete the
    original, append it to the index; refuse a draft; do nothing on a dry run.
 2. **The same logic as a program**: a closed `Step` vocabulary (load, require, test, when, write,
-   delete, append), its `Codec`, the `Model` the plan threads, and the `Witness` that tells the
-   interpreter what each step can touch (`reach`) and what it is (`view`). `archiveReport` is the
-   handler, built for one report.
+   delete, append), its wire form `StepWire` (declared once as `ProgramWire.steps` over Core's
+   `Codec.case`, with the checks a `Codec.enum`, so every step carries its `$type`), the `Model`
+   the plan threads, and the `Witness` that tells the interpreter what each step can touch
+   (`reach`) and what it is (`view`). The load is viewed as `OpView.Load`: it moves the plan and
+   is never handed to the performer. The witness is the state-only short form,
+   `StateWitness.simple` wrapped by `ProgramWitness.stateOnly`, with only `Undo`'s reason stated.
+   `archiveReport` is the handler, built for one report.
 3. **The receiving host**: a default-deny `ServerEffectRegistry` bounded to exactly the paths the
    job needs, and the `performer`, the only code that touches the disk.
 4. **The run**: sections A to H below.
@@ -46,12 +50,12 @@ nothing else.
 
 ### B. The handler document: canonical bytes, then indented
 
-The program is data. The first line is the canonical wire form (`343` bytes in all); the program
+The program is data. The first line is the canonical wire form (`451` bytes in all); the program
 runs only after the receiver decodes it. The run also prints the same document indented, which
 is not repeated here.
 
 ```json
-{"$type":"Handler","name":"archive-report","stages":[{"$type":"Effect","effect":{"$type":"ApplyOps","ops":[{"load":"reports/q3.txt"},{"require":"report-loaded"},{"require":"not-draft"},{"else":[],"then":[{"writeLoaded":"archive/q3.txt"},{"delete":"reports/q3.txt"},{"append":"archive/index.txt","line":"q3.txt"}],"when":"apply-requested"}]}}]}
+{"$type":"Handler","name":"archive-report","stages":[{"$type":"Effect","effect":{"$type":"ApplyOps","ops":[{"$type":"Load","path":"reports/q3.txt"},{"$type":"Require","check":"report-loaded"},{"$type":"Require","check":"not-draft"},{"$type":"When","check":"apply-requested","else":[],"then":[{"$type":"WriteLoaded","path":"archive/q3.txt"},{"$type":"Delete","path":"reports/q3.txt"},{"$type":"Append","line":"q3.txt","path":"archive/index.txt"}]}]}}]}
 ```
 
 ### C. The demanded document, with the host's policy joined on
@@ -64,7 +68,7 @@ elided here.)
 ```text
 {
   "kind": "demanded",
-  "version": 15,
+  "version": 16,
   "effects": [],
   ...
   "server": {
@@ -85,17 +89,17 @@ elided here.)
 
 ### D. The document received and run, `apply = true`
 
-Compared file for file with the legacy run in A.
+Compared file for file with the legacy run in A. The load is not among the performed steps:
+it is viewed as `OpView.Load`, so it plans and is never staged.
 
 ```text
   committed   true
   flow        [Chose true]
-  performed   ["ApplyOps"; "ApplyOps"; "ApplyOps"; "ApplyOps"]
+  performed   ["ApplyOps"; "ApplyOps"; "ApplyOps"]
   diagnostics []
   act         WRITE   archive/q3.txt (21 bytes)
   act         DELETE  reports/q3.txt
   act         APPEND  archive/index.txt += q3.txt
-  receipt     {"detail":{},"writes":[]}
   receipt     {"detail":{},"writes":[{"digest":"sha256:cd6521508c2f305590bc33a40c94e1f4b58d0aa69488bc968af0b7aad8e99814","target":"archive/q3.txt"}]}
   receipt     {"detail":{},"writes":[{"kind":"delete","target":"reports/q3.txt"}]}
   receipt     {"detail":{},"writes":[{"digest":"sha256:aeb80082f946c9e901d14cdcdab226e0afb136eb16e476b5a55062e51c13ac56","kind":"append","target":"archive/index.txt"}]}
@@ -106,12 +110,14 @@ Compared file for file with the legacy run in A.
 
 ### E. A dry run (`apply = false`): the branch takes its empty arm
 
+Nothing is performed and nothing is receipted: the only step the plan applies outside the
+guards is the load, which reaches no performer.
+
 ```text
   committed   true
   flow        [Chose false]
-  performed   ["ApplyOps"]
+  performed   []
   diagnostics []
-  receipt     {"detail":{},"writes":[]}
   files unchanged: true
 ```
 
@@ -127,7 +133,7 @@ Compared file for file with the legacy run in A.
 
 ### G. A tampered document: the policy refuses it, nothing is performed
 
-The `delete` now names `archive/index.txt`, which the host's allow-list does not permit.
+The `Delete` step now names `archive/index.txt`, which the host's allow-list does not permit.
 
 ```text
   differs from the original: true
@@ -142,11 +148,12 @@ The `delete` now names `archive/index.txt`, which the host's allow-list does not
 
 ```text
   decode REFUSED: { Class = "malformed-referenced-value"
-  Detail = "the op does not decode: not a step of this vocabulary" }
+  Detail =
+   "the op does not decode: malformed-referenced-value: UnknownTag at $["then"][1]["$type"]: expected one of 'Load', 'Require', 'Test', 'When', 'WriteLoaded', 'Delete', 'Append'" }
 ```
 
 ## Files
 
-- `Program.fs`: the legacy function, the vocabulary, codec and witness, the program, the host's
+- `Program.fs`: the legacy function, the vocabulary, its wire form and witness, the program, the host's
   policy and performer, and the run.
 - `ArchiveExample.fsproj`: the console project.
