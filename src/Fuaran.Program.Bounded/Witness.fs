@@ -878,6 +878,45 @@ type StateWitness<'Node, 'Op> =
     }
 
 module StateWitness =
+    /// The SHORT FORM of the state axis (Phase 2831): the five members every
+    /// domain has something to say about — the stream, what an op reaches,
+    /// how the plan views it, the node it addresses and the state's canonical
+    /// encoding — with the four a state-only domain has nothing to say about
+    /// filled by the SAFE answer, each chosen so that leaving it unsaid can
+    /// never make a run look safer than it is:
+    ///
+    /// - `Undo` is `OneWay`, never `Inverse`. An inverse is a claim the undo
+    ///   run holds the witness to (K9); a witness that wrote none has made no
+    ///   such claim, and the posture reading `one-way` is the one reading
+    ///   that cannot promise a restore nothing checked. The reason travels
+    ///   into the undo run's refusal.
+    /// - `Diff` is empty: no ops are offered for turning one state into
+    ///   another, so nothing is offered that was not written.
+    /// - `Substitute` is the identity and `Placeholders` is none: no op reads
+    ///   a placeholder, so no `Each` body's element ever reaches an operand
+    ///   and the scope check has no read to refuse or admit. A domain that
+    ///   iterates fills the full record.
+    ///
+    /// The full record is what a domain GRADUATES to when it has an inverse
+    /// to state, a diff to offer or placeholders to read; `{ simple … with … }`
+    /// changes one member and keeps the rest.
+    let simple
+        (stream: StreamWitness<'Op, 'Node, string>)
+        (reach: 'Op -> OpReach)
+        (view: 'Op -> OpView<'Node, 'Op>)
+        (absoluteTarget: 'Op -> string option)
+        (canonical: 'Node -> string)
+        : StateWitness<'Node, 'Op> =
+        { Stream = stream
+          Reach = reach
+          AbsoluteTarget = absoluteTarget
+          Canonical = canonical
+          Diff = fun _ _ -> []
+          View = view
+          Undo = fun _ -> UndoClass.OneWay "this witness states no inverse for its ops"
+          Substitute = fun _ _ op -> op
+          Placeholders = fun _ -> [] }
+
     /// `OpView.lowered` through the state witness: the lowered form of an
     /// `Each` over ops — its body once per element, each substituted.
     let lowered
@@ -1413,6 +1452,18 @@ type ProgramWitness<'Node, 'Op, 'Walk, 'Dispatch> =
 /// re-resolution) need.
 type FullWitness<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect> =
     ProgramWitness<'Node, 'Op, WalkWitness<'Node>, DispatchWitness<'Node, 'Action, 'Expr, 'Store, 'Effect>>
+
+module ProgramWitness =
+    /// A composition that fills the STATE axis alone (Phase 2831): neither
+    /// optional axis is filled, so the walk and dispatch positions hold
+    /// `Unfilled` and a core path that reads either is not offered to it. The
+    /// shape of every domain without events, a node tree to walk or a binding
+    /// store — the verb's. Pair it with `StateWitness.simple` for the short
+    /// form of the whole composition.
+    let stateOnly (state: StateWitness<'Node, 'Op>) : ProgramWitness<'Node, 'Op, Unfilled, Unfilled> =
+        { State = state
+          Walk = Unfilled
+          Dispatch = Unfilled }
 
 module DispatchPosition =
 

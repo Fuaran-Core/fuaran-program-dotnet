@@ -6441,3 +6441,43 @@ additive.
 **What this does not do, stated.** It adds no deny form (above), no case-insensitive or normalising variant, and no
 bound on a nested member: the policy reads a host call's top-level string and integer members and an op's declared
 reach, as every other clause does.
+
+
+## D81 — A state-only witness has a SHORT FORM: `StateWitness.simple` takes the five members a domain has something to say about (the stream, `Reach`, `View`, `AbsoluteTarget`, `Canonical`) and fills `Diff` empty, `Undo` as `OneWay` with a stated reason, `Substitute` as the identity and `Placeholders` as none; `ProgramWitness.stateOnly` wraps it with neither optional axis filled; each default is the safe answer, and the full record stays what a domain graduates to; additive, with no case and no field (2026-12-05)
+
+**2026-12-05. Phase 2831.**
+
+**Context.** The verb witness (Phase 1974) and the archive sample each wrote out four members of the state axis
+that they had nothing to say about: a `Diff` returning `[]`, an `Undo` answering one-way, an identity
+`Substitute` and a `Placeholders` answering `[]`. Four members to write, and to get right, for a domain whose
+whole content is five.
+
+**Premises checked against the tree first.**
+
+- **Held:** `StateWitness` has nine members, the four the shard names are among them, and `OpView.edits` is the
+  only default today. `OpView.Load` exists since Phase 2829 (D79), a load being applied while planning and never
+  staged.
+- **Held:** `ProgramWitness` has exactly two optional axes, `Walk` and `Dispatch`, and `Unfilled` is the value
+  that fills neither.
+- **Sharpened: an `Each` over the short form is not refused at validation.** The shard says a body that reads a
+  placeholder is refused by the scope check because none is declared. The scope check refuses a read no
+  enclosing `Each` binds; a witness declaring no placeholders has no op that reads one, so there is nothing for
+  it to refuse. The `Each` the view produces is admitted, and the identity `Substitute` lowers each element to
+  the body as written. The behaviour is safe in the sense the other defaults are (the literal text is planned,
+  nothing reads an element it was not given), and a test pins it so a change to either default goes red. A
+  refusal would need a rule that an `Each` over a witness with no placeholders is a defect, which is a change
+  to the scope check and not to a constructor: not made here.
+
+**The decision.** The defaults, and the reason each is the safe one:
+
+- `Undo` is `OneWay "this witness states no inverse for its ops"`. An `Inverse` is a claim the undo run holds
+  the witness to; a short-form witness has made none, so the posture reads `one-way`, never `reversible`.
+- `Diff` is empty, so no op is offered that the domain did not write.
+- `Substitute` is the identity and `Placeholders` is none, as above.
+
+The name is `simple`, the one the shard proposed; it sits in `module StateWitness` beside the type, and
+`stateOnly` in a new `module ProgramWitness`.
+
+**Additive.** Two module functions; no union case and no record field moves, so `StateWitness` and
+`ProgramWitness` keep their shapes and a witness written in full compiles unchanged. `Demanded.Version`, the
+program wire and every `.fst` are as they were.

@@ -37,6 +37,24 @@ A program tree that arrived over the wire is data, not code. This package is wha
   reconnect replay, and routes refusals. No transport type reaches it, so any backend implementing
   the seam serves a bounded program with no bounded code of its own.
 
+## Building a state-only witness
+
+A domain with no events, no tree to walk and no binding store fills the state axis alone. Say the five things
+it has something to say about and take the safe default for the rest:
+
+```fsharp
+let witness =
+    StateWitness.simple stream reach view absoluteTarget canonical
+    |> ProgramWitness.stateOnly
+```
+
+The four defaults are each the answer that cannot make a run look safer than it is. `Undo` reads `OneWay`
+with a stated reason, so the undo posture says `one-way` and never `reversible`; `Diff` is empty;
+`Substitute` is the identity and `Placeholders` is none, so no op reads a placeholder and an `Each` lowers each
+element to the body unsubstituted. A domain that has an inverse, a compensation, a diff or placeholders to state
+**graduates** to the full `StateWitness` record, or changes one member of the short form with `{ … with … }`;
+`docs/generic-tier.md` §3.5 has the record, member by member.
+
 ## Out-of-band edits
 
 A tool outside the interaction loop — a tree inspector or editor — may want to submit a `TreeOp`

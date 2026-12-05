@@ -409,6 +409,24 @@ type StoreWitness<'Store> =
 _Phase 1974: `OpWitness` became `StateWitness`, gaining `Canonical` (from the tree) and `View` (the
 op-channel guard below). It is the one record every domain fills._
 
+**The short form first (Phase 2831).** A domain with no inverse to state, no diff to offer and no
+placeholder to read says five things — the stream, what an op reaches, how the plan views it, the node it
+addresses and the state's canonical encoding — and takes the safe answer for the other four:
+
+```fsharp
+let witness =
+    StateWitness.simple stream reach view absoluteTarget canonical
+    |> ProgramWitness.stateOnly          // Walk = Unfilled, Dispatch = Unfilled
+```
+
+`Undo` reads `OneWay` with a stated reason, never `Inverse`: an inverse is a claim the undo run holds the
+witness to, and a witness that wrote none has made none, so the posture reads `one-way` and promises no
+restore nothing checked. `Diff` is empty. `Substitute` is the identity and `Placeholders` is none, so no op
+reads a placeholder: an `Each` the view produces lowers each element to the body as written, and the scope
+check, with no read to refuse, admits it. A domain that iterates fills the full record below. The full
+record is what a domain **graduates to** — by `{ shortForm with Undo = … }` for one member, or by writing it
+all out — when it has an inverse, a compensation, a diff or a placeholder to state.
+
 ```fsharp
 type OpReach =                                              // what one op REACHES (Phase 1967, D19)
     { Arguments:   (string * string) list                   // author-declared names: a path, a remote, a node id

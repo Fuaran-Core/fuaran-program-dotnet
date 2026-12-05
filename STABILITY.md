@@ -50,7 +50,7 @@ first sweep.
 | `integer-only` | profile, **PROPOSED** | 1 | `toy` |
 <!-- /witness-coverage -->
 
-## 0.19.0 — DRAFT (untagged) — an indeterminate step can be reconciled by the host (Phase 2904), and what rode the draft (Phases 2905, 2906, 2829, 2830)
+## 0.19.0 — DRAFT (untagged) — an indeterminate step can be reconciled by the host (Phase 2904), and what rode the draft (Phases 2905, 2906, 2829, 2830, 2831)
 
 **Class: breaking.** `v0.18.0` is tagged, so the change opens 0.19.0; the slot is a DRAFT, and tagging `v0.19.0` is
 the release gesture, a separate recorded act. The surface guard over `Fuaran.Program.Server` reports one
@@ -201,6 +201,27 @@ additive member, its tag literal; no other case's tag moves, because the case is
 is an edit; the gate, the argument policy and the demanded document, which read a load's reach as they read an
 edit's; `OpPerformance`, `OpPrefix`, `OpReceipt` and the journal's records; the program wire, which carries no view;
 and every staging theorem and every `.fst`: the staging model has no plan-only op, and D79 records it as behind.
+
+### Rides the draft: a state-only witness is built from its short form (Phase 2831)
+
+**Class: additive — rides `0.19.0`**, whose class is already breaking, so the slot does not advance. No union case
+and no record field is added: `StateWitness.simple` and `ProgramWitness.stateOnly` are two new module functions in
+`Fuaran.Program.Bounded`, and `StateWitness`, `ProgramWitness` and `UndoClass` keep their shapes. `Demanded.Version`
+does not move and neither does the program wire. `DECISIONS.md` D81 records the ruling.
+
+**What a consumer gains.**
+
+- **`StateWitness.simple stream reach view absoluteTarget canonical`**, the five members a state-only domain has
+  something to say about. The other four are filled by the safe answer: `Undo` reads `OneWay` with a stated reason
+  (never `Inverse`), `Diff` is empty, `Substitute` is the identity and `Placeholders` is none.
+- **`ProgramWitness.stateOnly state`**, the composition that fills neither optional axis (`Walk` and `Dispatch` are
+  `Unfilled`).
+- A domain graduates by record update, `{ shortForm with Undo = … }`, or by writing the full record as before.
+
+**What a consumer pays.** Nothing: a witness written out in full is unchanged.
+
+**What did not move.** The surface of every existing member, the demanded document, the program wire and every
+`.fst`. A witness built from the short form is, member for member, the full record with those four defaults.
 
 ### Rides the draft: the argument policy bounds a path by its prefix (Phase 2830)
 
