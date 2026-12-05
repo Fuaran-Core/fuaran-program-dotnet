@@ -216,4 +216,45 @@ let tests =
               match verify (addressOf migrate) (projectionOf relaxed migrate) with
               | Error(VerifyRefusal.EnvelopeDrift _) -> ()
               | other -> failtestf "a relaxed policy verified: %A" other
+          }
+
+          // Phase 2830 — a prefix the host WIDENED is the same drift as a list
+          // it relaxed: the signed policy is no longer the recomputed one.
+          test "a widened path prefix is drift, never a verified pair" {
+              let sink, verifier, key = party "operator"
+              let address = addressOf migrate
+
+              let under (prefixes: string list) =
+                  ServerEffectRegistry.permissive ServerEffectRegistry.denyAll
+                  |> ServerEffectRegistry.constrain "ApplyOps" [ ServerConstraintClause.AllowPrefix("path", prefixes) ]
+
+              let signed =
+                  match SignedEnvelope.signAddressed sink None address (projectionOf (under [ "notes/" ]) migrate) with
+                  | Ok signed -> signed
+                  | Error refusal -> failtestf "sign refused: %A" refusal
+
+              let verify (projection: DemandedProjection) =
+                  SignedEnvelope.verifyAddressed verifier (Some key) BindingCheck.Neither address projection signed
+                  |> Async.RunSynchronously
+
+              Expect.isOk (verify (projectionOf (under [ "notes/" ]) migrate)) "the signed policy verifies"
+
+              for widened in [ [ "notes" ]; [ "notes/"; "secrets/" ] ] do
+                  match verify (projectionOf (under widened) migrate) with
+                  | Error(VerifyRefusal.EnvelopeDrift drift) ->
+                      let constraintsOf (p: DemandedProjection) =
+                          p.Server |> Option.map _.Constraints |> Option.defaultValue []
+
+                      Expect.equal
+                          (constraintsOf drift.Excess)
+                          [ { Capability = "ApplyOps"
+                              Clauses = [ ServerConstraintClause.AllowPrefix("path", widened |> List.sort) ] } ]
+                          $"the recomputed policy is the excess: %A{widened}"
+
+                      Expect.equal
+                          (constraintsOf drift.Shortfall)
+                          [ { Capability = "ApplyOps"
+                              Clauses = [ ServerConstraintClause.AllowPrefix("path", [ "notes/" ]) ] } ]
+                          "and the signed one the shortfall"
+                  | other -> failtestf "a widened prefix verified: %A" other
           } ]

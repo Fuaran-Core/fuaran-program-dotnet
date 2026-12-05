@@ -50,7 +50,7 @@ first sweep.
 | `integer-only` | profile, **PROPOSED** | 1 | `toy` |
 <!-- /witness-coverage -->
 
-## 0.19.0 — DRAFT (untagged) — an indeterminate step can be reconciled by the host (Phase 2904), and what rode the draft (Phases 2905, 2906, 2829)
+## 0.19.0 — DRAFT (untagged) — an indeterminate step can be reconciled by the host (Phase 2904), and what rode the draft (Phases 2905, 2906, 2829, 2830)
 
 **Class: breaking.** `v0.18.0` is tagged, so the change opens 0.19.0; the slot is a DRAFT, and tagging `v0.19.0` is
 the release gesture, a separate recorded act. The surface guard over `Fuaran.Program.Server` reports one
@@ -201,6 +201,38 @@ additive member, its tag literal; no other case's tag moves, because the case is
 is an edit; the gate, the argument policy and the demanded document, which read a load's reach as they read an
 edit's; `OpPerformance`, `OpPrefix`, `OpReceipt` and the journal's records; the program wire, which carries no view;
 and every staging theorem and every `.fst`: the staging model has no plan-only op, and D79 records it as behind.
+
+### Rides the draft: the argument policy bounds a path by its prefix (Phase 2830)
+
+**Class: breaking — rides `0.19.0`**, whose class is already breaking, so the slot does not advance. The surface
+guard over `Fuaran.Program.Bounded` reports one added-but-breaking member, the union case
+`ServerConstraintClause.AllowPrefix`, and additive members beside it (`ArgumentPolicy.underPrefix` and the
+discriminator literal); `Demanded.Version` moves from 15 to 16. `Fuaran.Program.Server` does not move.
+`DECISIONS.md` D80 records the ruling.
+
+**What a consumer gains.**
+
+- **A subtree bound.** `ServerConstraintClause.AllowPrefix(argument, prefixes)` admits an effect when every value it
+  carries under `argument` is under one of `prefixes`: `ServerEffectRegistry.constrain "ApplyOps"
+  [ ServerConstraintClause.AllowPrefix("path", [ "archive/" ]) ]` admits `archive/2026/x.md` and refuses
+  `archive-old/x`, `archive/../secrets/x` and `secrets/x`, each as `argument-not-allowed:path`, never naming the value.
+  An effect naming nothing under the argument passes, as under `AllowList`; declare `Required` beside it to refuse that.
+- **The rule, callable.** `ArgumentPolicy.underPrefix prefix value`: ordinal on the value as carried, the prefix
+  ending at a `/`, a `..` segment (split on `/` or `\`) refused rather than normalised, an empty prefix admitting
+  nothing.
+
+**What a consumer pays.**
+
+- **`ServerConstraintClause` gains the case `AllowPrefix`.** An exhaustive match over it needs the arm.
+- **The demanded document is version 16.** It carries `{"clause":"allowPrefix","argument":…,"prefixes":[…]}`, the
+  prefixes sorted. A version-15 reader refuses every version-16 document as an unknown version, and this reader
+  refuses version 15, so a stored or signed document is re-made by the new producer, not read across the boundary.
+  A document declaring no prefix differs from its version-15 bytes in the version alone.
+
+**What did not move.** Every other clause's reading and refusal token, the order refusals are reported in, the
+windowed limits, `SignedEnvelope` (a widened prefix is reported as drift by the comparison it already makes), the
+program wire specification, which carries no demanded-document vocabulary, and every staging theorem and every
+`.fst`: the model takes the argument policy as an arbitrary function, so its laws hold of the new clause as they stand.
 
 ## 0.18.0 — the query-schema check asks the evaluator package's schema walk (fuaran#2878)
 

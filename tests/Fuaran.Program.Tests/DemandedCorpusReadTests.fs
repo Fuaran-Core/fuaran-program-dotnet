@@ -160,7 +160,14 @@ let private renderTier (tier: ServerDemand option) =
                             + string limit
                             + "}"
                         | ServerConstraintClause.Required argument ->
-                            "{\"clause\":\"required\",\"argument\":" + q argument + "}")
+                            "{\"clause\":\"required\",\"argument\":" + q argument + "}"
+                        // The path prefix (Phase 2830).
+                        | ServerConstraintClause.AllowPrefix(argument, prefixes) ->
+                            "{\"clause\":\"allowPrefix\",\"argument\":"
+                            + q argument
+                            + ",\"prefixes\":"
+                            + arr (prefixes |> List.map q)
+                            + "}")
                     |> arr
 
                 "{\"capability\":" + q c.Capability + ",\"clauses\":" + clauses + "}")

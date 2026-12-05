@@ -195,10 +195,10 @@ let private document =
 
               Expect.equal
                   Demanded.Version
-                  15
-                  "the version: 14 when the two clauses moved it, 15 since the closure share (Phase 2446)"
+                  16
+                  "the version: 14 when the two clauses moved it, 16 since the prefix clause (Phase 2830)"
 
-              Expect.stringContains encoded "\"version\":15" "carried in the document"
+              Expect.stringContains encoded "\"version\":16" "carried in the document"
 
               Expect.stringContains
                   encoded

@@ -172,7 +172,7 @@ type UndoPosture =
 /// One clause of a capability's declared argument policy — the vocabulary a
 /// host writes a bound in, and the one this document carries it in.
 ///
-/// **A closed set of ten, and the closure is the point**: this is what a
+/// **A closed set of eleven, and the closure is the point**: this is what a
 /// policy gate can decide about an effect's ARGUMENTS without interpreting a
 /// payload, so a further kind is a deliberate widening of what the gate reasons
 /// over rather than a new option on a record. The fourth, `DenyList`, was such a
@@ -187,7 +187,9 @@ type UndoPosture =
 /// `Required` (Phase 2262, D55) close the two holes a device's interface met
 /// first: a number had a ceiling and no floor, and an argument the effect never
 /// named passed every clause vacuously, so "no duration given" read as "no
-/// limit". Every number here is a 32-bit integer, as every other number in this
+/// limit". `AllowPrefix` (Phase 2830, D80) is the eleventh: "anything under
+/// `archive/`" has an allow-list spelling only over a universe read before the
+/// run, the same staleness `DenyList` answered from the other side. Every number here is a 32-bit integer, as every other number in this
 /// document is; a window and a dwell are in the HOST CLOCK's unit, whatever
 /// unit the host reads it in.
 ///
@@ -259,6 +261,16 @@ type ServerConstraintClause =
     /// read as "no limit" says so here. It decides presence and nothing else:
     /// what the value may be is the other clauses' business.
     | Required of argument: string
+    /// The values permitted for one named argument are those UNDER a declared
+    /// prefix (Phase 2830, D80): a path bound, "anything under `archive/`".
+    /// Every value under the argument must be under at least one prefix, on
+    /// `ArgumentPolicy.underPrefix`'s reading — ordinal on the value exactly as
+    /// the effect carries it, the prefix ending at a `/` so `archive` does not
+    /// admit `archive-old/x`, and a value with a `..` segment refused rather
+    /// than normalised. Vacuously true where the effect names nothing under the
+    /// argument, on the allow-list's reading, and refused under the allow-list's
+    /// token. An EMPTY list is a real declaration that admits no value.
+    | AllowPrefix of argument: string * prefixes: string list
 
 /// Why an effect's ARGUMENTS did not satisfy the policy declared for its
 /// capability — the refusal the argument-policy check produces once the gate
@@ -386,7 +398,8 @@ module WindowedLimit =
                     | ServerConstraintClause.DenyList _
                     | ServerConstraintClause.AtMost _
                     | ServerConstraintClause.AtLeast _
-                    | ServerConstraintClause.Required _ -> Ok declared))
+                    | ServerConstraintClause.Required _
+                    | ServerConstraintClause.AllowPrefix _ -> Ok declared))
             (Ok None)
 
 module WindowedLimiter =
@@ -456,6 +469,23 @@ module ArgumentPolicy =
                 | _ -> None)
         | _ -> []
 
+    /// The value clauses' one reading (Phase 2830 gathered it from the four
+    /// clauses that spelled it apart): VACUOUSLY TRUE when the effect carries no
+    /// value under `argument`, and every value it does carry there must satisfy
+    /// `admits`. A clause bounds what the effect REACHES under that name, and an
+    /// effect naming nothing there reaches nothing there; a host that wants the
+    /// argument mandatory declares `Required`. The refusal is the allow-list's
+    /// token, naming the argument and never the value.
+    let private everyValue
+        (arguments: (string * string) list)
+        (argument: string)
+        (admits: string -> bool)
+        : Result<unit, ServerConstraintDefect> =
+        if arguments |> List.forall (fun (name, value) -> name <> argument || admits value) then
+            Ok()
+        else
+            Error(ServerConstraintDefect.OffList argument)
+
     /// The integer bounds' one reading (Phase 1982; Phase 2262 gave it its
     /// second clause): the allow-list's reading over a number — vacuously true
     /// when the effect names nothing under the argument, and every value it
@@ -467,17 +497,40 @@ module ArgumentPolicy =
         (argument: string)
         (admits: int64 -> bool)
         : Result<unit, ServerConstraintDefect> =
-        if
-            arguments
-            |> List.forall (fun (name, value) ->
-                name <> argument
-                || (match integerOf value with
-                    | Some n -> admits n
-                    | None -> false))
-        then
-            Ok()
-        else
-            Error(ServerConstraintDefect.OffList argument)
+        everyValue arguments argument (fun value ->
+            match integerOf value with
+            | Some n -> admits n
+            | None -> false)
+
+    /// Whether `value` is UNDER `prefix` (Phase 2830, D80) — `AllowPrefix`'s
+    /// reading, written out once so every placement and every port matches one
+    /// rule. Three parts, each a protection:
+    ///
+    /// - **Ordinal, on the value exactly as the effect carries it.** No case
+    ///   folding, no Unicode normalisation, no percent-decoding and no
+    ///   separator conversion: a second spelling of one path would let it pass
+    ///   the bound under one reading and reach the performer under another, the
+    ///   argument `integerOf` makes for a number.
+    /// - **The prefix ends at a separator.** `archive` and `archive/` both admit
+    ///   `archive/x`; neither admits `archive-old/x`. A prefix not ending in `/`
+    ///   also admits the value equal to it, the directory itself. An EMPTY
+    ///   prefix admits nothing: a bound with no extent is not "everything".
+    /// - **A `..` segment is refused, never normalised.** Any value with a
+    ///   segment equal to `..`, split on `/` or on `\` (a performer on a host
+    ///   that reads `\` as a separator would otherwise be handed an escape), is
+    ///   under no prefix. Resolving it would make the gate a path resolver whose
+    ///   answer the performer's own resolution need not share.
+    let underPrefix (prefix: string) (value: string) : bool =
+        let traverses =
+            value.Split([| '/'; '\\' |]) |> Array.exists (fun segment -> segment = "..")
+
+        not traverses
+        && prefix.Length > 0
+        && value.Length >= prefix.Length
+        && value.Substring(0, prefix.Length) = prefix
+        && (prefix.[prefix.Length - 1] = '/'
+            || value.Length = prefix.Length
+            || value.[prefix.Length] = '/')
 
     /// Check one effect's arguments against one declared clause.
     ///
@@ -493,18 +546,8 @@ module ArgumentPolicy =
         : Result<unit, ServerConstraintDefect> =
         match clause with
         | ServerConstraintClause.AllowList(argument, permitted) ->
-            // VACUOUSLY TRUE when the effect carries no value under this
-            // argument, and that is the correct reading rather than a lenient
-            // one: an allow-list bounds what the effect REACHES under that name,
-            // and an effect naming nothing there reaches nothing there. A host
-            // that wants the argument to be mandatory declares `Required`.
-            if
-                arguments
-                |> List.forall (fun (name, value) -> name <> argument || List.contains value permitted)
-            then
-                Ok()
-            else
-                Error(ServerConstraintDefect.OffList argument)
+            // Vacuously true over an absent argument, on `everyValue`'s reading.
+            everyValue arguments argument (fun value -> List.contains value permitted)
         | ServerConstraintClause.Ceiling limit ->
             if payloadBytes <= limit then
                 Ok()
@@ -520,13 +563,7 @@ module ArgumentPolicy =
             // during this run is admitted unless the list names it, which is
             // the case an allow-list over the names that existed before the run
             // refuses.
-            if
-                arguments
-                |> List.forall (fun (name, value) -> name <> argument || not (List.contains value refused))
-            then
-                Ok()
-            else
-                Error(ServerConstraintDefect.OffList argument)
+            everyValue arguments argument (fun value -> not (List.contains value refused))
         | ServerConstraintClause.AtMost(argument, limit) -> everyInteger arguments argument (fun n -> n <= int64 limit)
         | ServerConstraintClause.AtLeast(argument, limit) ->
             // Phase 2262 — `AtMost`'s reading with the other end bounded.
@@ -540,6 +577,11 @@ module ArgumentPolicy =
                 Ok()
             else
                 Error(ServerConstraintDefect.Missing argument)
+        | ServerConstraintClause.AllowPrefix(argument, prefixes) ->
+            // Phase 2830 — the allow-list's reading over a path: every value
+            // under the argument must be under one declared prefix.
+            everyValue arguments argument (fun value ->
+                prefixes |> List.exists (fun prefix -> underPrefix prefix value))
         | ServerConstraintClause.PerWindow _
         | ServerConstraintClause.QuantityPerWindow _
         | ServerConstraintClause.Dwell _ -> Ok()
@@ -1402,6 +1444,7 @@ module Demanded =
         | ServerConstraintClause.Dwell _ -> 7, ""
         | ServerConstraintClause.AtLeast(argument, _) -> 8, argument
         | ServerConstraintClause.Required argument -> 9, argument
+        | ServerConstraintClause.AllowPrefix(argument, _) -> 10, argument
 
     /// One entry per (name, unit), the worst cases of the same quantity SUMMED
     /// in saturating arithmetic, sorted by name then unit (Phase 2261). The sum
@@ -1490,6 +1533,11 @@ module Demanded =
                                         ServerConstraintClause.DenyList(
                                             argument,
                                             refused |> List.distinct |> List.sort
+                                        )
+                                    | ServerConstraintClause.AllowPrefix(argument, prefixes) ->
+                                        ServerConstraintClause.AllowPrefix(
+                                            argument,
+                                            prefixes |> List.distinct |> List.sort
                                         )
                                     | other -> other)
                                 |> List.distinct
@@ -1715,7 +1763,7 @@ module Demanded =
     /// The version this encoder emits, and — see `decodableVersions` — the only
     /// one this reader reads.
     [<Literal>]
-    let Version = 15
+    let Version = 16
 
     // The policy clause's discriminator, written once and read once. A literal
     // spelled at the encoder and again at the reader is the drift this document
@@ -1749,6 +1797,9 @@ module Demanded =
 
     [<Literal>]
     let ClauseRequired = "required"
+
+    [<Literal>]
+    let ClauseAllowPrefix = "allowPrefix"
 
     /// The three common control characters keep their short escapes; every other
     /// control character (U+0000–U+001F) is escaped as `\u00XX`. A raw control
@@ -1919,6 +1970,15 @@ module Demanded =
     /// counted. The members are derived, so a reader checks them rather than
     /// trusting them: one that disagrees with the lists is refused
     /// `NotCanonical`. No other byte moves.
+    ///
+    /// **Version 16 widens the policy-clause vocabulary** (Phase 2830, D80):
+    /// `allowPrefix` joins the clause discriminators, `{"clause":"allowPrefix",
+    /// "argument":a,"prefixes":[…]}`, the prefixes distinct and sorted as a
+    /// permitted set is. No member moves. The version moves on version 12's
+    /// argument — a discriminator selects a shape, so a reader pinned to
+    /// version 15 refuses it at the clause — and a document for a host
+    /// declaring no prefix differs from its version-15 bytes in the version
+    /// alone.
     let encode (projection: DemandedProjection) : string =
         let closure (share: ClosureShare) : string =
             $"""{{"inside":{share.Inside},"exits":{share.Exits},"shareBasisPoints":{share.BasisPoints}}}"""
@@ -2038,7 +2098,11 @@ module Demanded =
                                 | ServerConstraintClause.AtLeast(argument, limit) ->
                                     $"""{{"clause":{q ClauseAtLeast},"argument":{q argument},"limit":{limit}}}"""
                                 | ServerConstraintClause.Required argument ->
-                                    $"""{{"clause":{q ClauseRequired},"argument":{q argument}}}""")
+                                    $"""{{"clause":{q ClauseRequired},"argument":{q argument}}}"""
+                                | ServerConstraintClause.AllowPrefix(argument, prefixes) ->
+                                    let values = prefixes |> List.map q |> arr
+
+                                    $"""{{"clause":{q ClauseAllowPrefix},"argument":{q argument},"prefixes":{values}}}""")
                             |> arr
 
                         $"""{{"capability":{q c.Capability},"clauses":{clauses}}}""")
@@ -2605,6 +2669,12 @@ module Demanded =
                 declaredOnly version path [ "clause"; "argument" ] value
                 |> Result.bind (fun () -> requireString version (child path "argument") "argument" value)
                 |> Result.map ServerConstraintClause.Required
+            | ClauseAllowPrefix ->
+                declaredOnly version path [ "clause"; "argument"; "prefixes" ] value
+                |> Result.bind (fun () -> requireString version (child path "argument") "argument" value)
+                |> Result.bind (fun argument ->
+                    requireStrings version (child path "prefixes") "prefixes" value
+                    |> Result.map (fun prefixes -> ServerConstraintClause.AllowPrefix(argument, prefixes)))
             | other ->
                 failWith
                     DemandedDefect.WrongType

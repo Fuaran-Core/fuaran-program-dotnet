@@ -331,9 +331,13 @@ let private serverClosureOf (projection: DemandedProjection) : string =
 let document =
     testList
         "Phase 2446 - the demanded document carries the closure share at version 15"
-        [ test "the version is 15" {
-              Expect.equal Demanded.Version 15 "the version"
-              Expect.equal Demanded.decodableVersions [ 15 ] "the only version read"
+        [ test "the version is 16 (it was 15 when the share moved it)" {
+              Expect.equal
+                  Demanded.Version
+                  16
+                  "the version: 15 when the share moved it, 16 since the prefix clause (Phase 2830)"
+
+              Expect.equal Demanded.decodableVersions [ 16 ] "the only version read"
           }
 
           test "the client tier's share sits after quantities, the server tier's after constraints" {
@@ -661,7 +665,7 @@ let corpus =
                       "its family is the corpus"
           }
 
-          // The demanded family's documents were re-cut at version 15 by hand,
+          // The demanded family's documents were re-cut at version 15, and at 16 (Phase 2830), by hand,
           // its emitter living in the UI tier's repository. Every document that
           // reads is held to the encoder's own bytes, so a share in the wrong
           // place or with the wrong count cannot sit in the copy unnoticed: the

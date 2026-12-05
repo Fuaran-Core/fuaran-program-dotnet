@@ -6356,3 +6356,88 @@ journal's records; the program wire and its specification, which carry no view; 
 **Class.** Breaking, riding the 0.19.0 draft, whose class is already breaking (D76): the surface guard over
 `Fuaran.Program.Bounded` reports `OpView.Load` as one added-but-breaking union case and its tag literal as additive;
 the surface over `Fuaran.Program.Server` does not move. `STABILITY.md` 0.19.0 lists what a consumer meets.
+
+## D80 — The argument policy bounds a path by its PREFIX: `AllowPrefix(argument, prefixes)`, matched ordinally on the value as carried, the prefix ending at a `/`, a `..` segment refused rather than normalised; no deny form yet; the clause rides the demanded document at version 16, which is Program's own document and not the program wire's, so the specification does not move (2026-12-05)
+
+**2026-12-05. Phase 2830.**
+
+**Context.** A deployer who wants "anything under `archive/`" had two spellings and neither was the bound. An
+`AllowList` over the paths that exist names a universe read BEFORE the run, which is stale the moment a handler
+writes a new file under the directory and then addresses it — the staleness Phase 1975 answered from the
+other side with `DenyList`. A `DenyList` of everything else has no finite spelling. The policy needed a clause that
+admits a SUBTREE.
+
+**Premises checked against the tree first.**
+
+- **Refuted: the clause moves the public wire specification.** The shard asked for `PROGRAM_WIRE.md`, its schemas,
+  its emitters and `wire-fixtures/manifest.json` to move with the codec. They carry no demanded-document vocabulary:
+  no clause discriminator, no refusal token, no `allowList` / `denyList` / `atMost` anywhere in the normative text,
+  the schemas or the manifest. The one mention, §11's open list, says the demanded-effect projection is
+  deliberately NOT a family of the specification — its envelope (`kind`/`version`, declaration-ordered members)
+  predates it, and governing it is future work. The demanded document is encoded by `Demanded.encode` under its OWN
+  version (`Demanded.Version`), and its conformance corpus is this repository's
+  `conformance/demanded-effect-projection.json`. So the clause lives in Program's demanded document and its version
+  alone; the specification repository is untouched, and no specification section is invented to satisfy the
+  shard's wording. D55 found the same of `atLeast` and `required`.
+- **Held: the check sits beside the clauses.** `ArgumentPolicy.check` is in `Demanded.fs` (Phase 2440, D59), and
+  `ServerArgumentPolicy.check` reads an effect into it, so one arm there decides the clause at the gate's position
+  for every placement.
+- **Held: a widened prefix is drift.** `SignedEnvelope.verify` compares the recomputed projection with the signed
+  one as documents and reports a capability's whole clause set as excess and shortfall when it differs, so no
+  code moves there; a test pins it (`HandlerDocumentTests`, "a widened path prefix is drift").
+
+**The clause.** `ServerConstraintClause.AllowPrefix(argument, prefixes)`, appended last so `clauseOrder` extends
+(ordinal 10) rather than renumbering. Every value the effect carries under `argument` must be under at least one
+prefix. It is vacuously true where the effect names nothing under the argument and refuses under the allow-list's
+token, `argument-not-allowed:<argument>`, naming the argument and never the value — the allow-list's reading
+exactly, now written once as `everyValue`, which `AllowList`, `DenyList` and the integer bounds share. An EMPTY
+prefix list is a real declaration that admits no value, as an empty permitted list is.
+
+**The matching rule** (`ArgumentPolicy.underPrefix prefix value`, public so every port matches one rule):
+
+1. **Ordinal, on the value exactly as the effect carries it.** No case folding, no Unicode normalisation, no
+   percent-decoding, no separator conversion. A second spelling of one path would pass the bound under one reading
+   and reach the performer under another — R2's argument for a number (D25). The obligation this puts on a
+   performer is the one R2 put: it acts on the value it is handed, never a decoded form of it.
+2. **The prefix ends at a separator.** `archive` and `archive/` both admit `archive/x`, and neither admits
+   `archive-old/x` or `archivex`. A prefix that does not end in `/` also admits the value equal to it (the directory
+   itself); one that does, does not admit the bare name. An EMPTY prefix admits nothing: a bound with no extent is
+   not "everything", and a host that means everything declares no clause.
+3. **A `..` segment is refused, never normalised.** A value with any segment equal to `..`, splitting on `/` and on
+   `\`, is under no prefix. Normalising would make the gate a path resolver whose answer the performer's own
+   resolution need not share (symbolic links, a host that reads `\` as a separator); refusing is the reading that
+   cannot admit an escape. Splitting on `\` too refuses more than a `/`-only host needs, which is the safe side. A
+   `.` segment and an empty one are left alone: neither moves a resolved path out of the subtree.
+
+**The deny form: not added.** A `DenyPrefix` ("anything except under `secrets/`") is the obvious symmetry, and it
+would read the same `underPrefix`. It is not added, because no consumer has asked for it and each clause is a
+breaking `ServerConstraintClause` case and a demanded-document version: paying both for an unasked shape is the
+opposite of the smallest correct change. Because the rule is one public function, a later deny form is one arm and
+one discriminator, and it inherits the traversal refusal — which a deny form needs even more than an allow form,
+since `archive/../secrets/x` would otherwise slip under a deny of `secrets/`.
+
+**The document.** The demanded document carries `{"clause":"allowPrefix","argument":a,"prefixes":[…]}`, the
+prefixes distinct and sorted as a permitted set is, and moves to **version 16** on version 12's argument: a
+discriminator selects a shape, so a reader pinned to version 15 refuses the clause at the discriminator, and the
+number is what tells it why. A document for a host declaring no prefix differs from its version-15 bytes in the
+version alone. Both in-repository corpora are re-cut in place, as Phases 2195, 2260, 2261, 2262 and 2446 did:
+`demanded-effect-projection.json` at 16, its `previous-version` vector at 15 and its `declared-argument-policy`
+vector carrying the new clause (every clause kind, as its description says); `demanded-closure-share.json`
+re-emitted by its own test, differing in the version alone.
+
+**The proof.** `proofs/EffectGate.fst` takes the argument policy as an arbitrary function (`r_policy`), and its
+staging theorems — `gate_before_perform`, `gate_refusal_halts_run`, `policy_sufficient` — hold for every policy;
+the one section that states clauses one by one, `decide`, covers the three windowed clauses, which read a state.
+`AllowPrefix` is stateless, so every stated law covers it as it stands: an effect the clause refuses halts the run
+before any performer, lands one denial naming the argument, and is equal under every performer. What the model does
+not state is the matching rule itself — that an admitted value lies under a prefix — and it never stated the
+allow-list's membership either; that is a property of the check, pinned by `AllowPrefixTests`. No model grows, no
+`.fst` moves, and `proofs.json` claims nothing new, as D55 found for its two clauses.
+
+**Version.** Breaking, and so on the `0.19.0` draft, whose class is already breaking: `ServerConstraintClause` gains
+a case (an exhaustive `match` breaks) and the demanded document's version moves. `ArgumentPolicy.underPrefix` is
+additive.
+
+**What this does not do, stated.** It adds no deny form (above), no case-insensitive or normalising variant, and no
+bound on a nested member: the policy reads a host call's top-level string and integer members and an op's declared
+reach, as every other clause does.

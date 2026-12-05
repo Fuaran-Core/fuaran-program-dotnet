@@ -136,6 +136,12 @@ presence alone: a call with no `minutes` is refused `argument-required:minutes`,
 `argument-not-allowed:minutes`. It is opt-in; a policy that declares no `Required` reads exactly as
 it did.
 
+A path is bounded by its prefix (Phase 2830): `ServerConstraintClause.AllowPrefix("path", [ "archive/" ])`
+admits every value under `archive/` — including names a handler creates during the run, which an
+allow-list over the existing files cannot — and refuses `archive-old/x` and `archive/../secrets/x` as
+`argument-not-allowed:path`. The match is ordinal on the value as carried, the prefix ends at a `/`,
+and a `..` segment is refused rather than normalised (`ArgumentPolicy.underPrefix`).
+
 ### One check, beside its clauses
 
 The check itself is not this package's. It is a pure function of the declared clauses and what one

@@ -46,6 +46,7 @@
     <Compile Include="HandlerDocumentTests.fs" />
     <Compile Include="AtMostTests.fs" />
     <Compile Include="ArgumentFloorTests.fs" />
+    <Compile Include="AllowPrefixTests.fs" />
     <!-- Phase 2440: the argument-policy check beside its clauses, called from
          Fuaran.Program.Bounded alone. -->
     <Compile Include="BoundedArgumentPolicyTests.fs" />

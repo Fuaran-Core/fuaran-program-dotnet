@@ -145,9 +145,9 @@ let projection =
 let document =
     testList
         "Phase 2130 — the demanded document carries opaqueLeaves at version 8"
-        [ test "the version is 15, and it is the only one read" {
-              Expect.equal Demanded.Version 15 "the version"
-              Expect.equal Demanded.decodableVersions [ 15 ] "the versions read"
+        [ test "the version is 16, and it is the only one read" {
+              Expect.equal Demanded.Version 16 "the version"
+              Expect.equal Demanded.decodableVersions [ 16 ] "the versions read"
           }
 
           test "the member is encoded between iterations and values, and round-trips" {
