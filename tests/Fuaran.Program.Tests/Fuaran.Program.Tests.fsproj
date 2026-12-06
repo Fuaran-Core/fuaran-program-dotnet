@@ -108,6 +108,8 @@
     <Compile Include="ProofsAssetTests.fs" />
     <!-- Phase 2971 (D91): the static discharge spike; the sample list is fixed before the walk. -->
     <Compile Include="StaticDischargeSamples.fs" />
+    <Compile Include="StaticDischarge.fs" />
+    <Compile Include="StaticDischargeTests.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>
   <ItemGroup>
