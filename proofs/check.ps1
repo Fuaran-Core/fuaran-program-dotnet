@@ -167,7 +167,7 @@ $modules = @(
         Source       = "BoundedFold.fst"
         Oracle       = "oracle/BoundedFold.fs"
         Hosts        = @(
-            @{ Project = "Fuaran.Program.Tests"; List = "Phase 1715 - the proved bounded fold as oracle at the toy witness"; MinCases = 7
+            @{ Project = "Fuaran.Program.Tests"; List = "Phase 1715 - the proved bounded fold as oracle at the toy witness"; MinCases = 11
                Subject = "the generic fold at the toy witness: a corpus naming every view shape, refusal, flow shape and iteration, an answering placement, and the specification's driver-semantics-toy family" }
         )
     }
@@ -185,7 +185,7 @@ $modules = @(
         Source       = "Staging.fst"
         Oracle       = "oracle/Staging.fs"
         Hosts        = @(
-            @{ Project = "Fuaran.Program.Tests"; List = "Phase 1717 - the proved staging as oracle at the toy witness"; MinCases = 8
+            @{ Project = "Fuaran.Program.Tests"; List = "Phase 1717 - the proved staging as oracle at the toy witness"; MinCases = 14
                Subject = "the handler loop's and the durable interpreter's staging shapes, every plan-phase halt, the op performer and the op-channel guard, at every failure position of a scripted performer, against Handler.runWith at the toy witness" }
             @{ Project = "Fuaran.Program.Tests"; List = "Phase 1980 - the proved durable replay as oracle at the toy witness"; MinCases = 13
                Subject = "every journal shape the crash fixtures leave, against Durable.runWith at the toy witness, with three go-red bends" }
