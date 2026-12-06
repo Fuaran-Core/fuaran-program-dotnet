@@ -712,7 +712,11 @@ module Facets =
     /// at a time: the store holds the run for the process that first reads or
     /// appends it, refuses every other live process (`JournalStore.RunHeld`)
     /// before it reads or writes, and gives the run to the next process when
-    /// the holder ends. Under the in-memory store it holds by construction.
+    /// the holder ends or RELEASES it (Phase 2853, D88): a release records
+    /// itself and performs nothing, and until the releasing process reads the
+    /// run again an append from it is refused (`JournalStore.RunReleased`), so
+    /// it never writes on a record another process may have resumed since.
+    /// Under the in-memory store it holds by construction.
     /// A journal a host supplies itself carries the obligation itself, and
     /// nothing here can check it — as with `JournalSurvivesRestart`.
     let ofEffect
