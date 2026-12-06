@@ -2734,6 +2734,224 @@
         "runner": "run.ps1 (the Tests project)",
         "note": "a DEFINITION certified, not a property proved: the share is a count over the demanded document, so no model owns it and no prover runs. The corpus is emitted from real walks at the toy witness (a tree with no exits, a tree whose only behaviour is a host call, a server handler mixing compute stages and performed effects, a hand-authored tree with opaque handlers, an opaque leaf, a server walk that found nothing) and carries the reader's refusals of a carried share its lists do not project; a reader in another host certifies against it with no package dependency. DECISIONS.md D71"
       }
+    },
+    {
+      "id": "checked-client-run-preserves-invariants",
+      "level": "proved",
+      "phase": "Phase 2970",
+      "claim": "From a store the program's declared invariants accept, a CHECKED client run ends in a store they accept, and in one of exactly two ways: the run's own outcome with no breach, or the entry store with a breach. There is no third ending (lemma (a) at the client placement). The check is composed around run_action and never enters the fold.",
+      "evidence": {
+        "theorem": "run_checked_preserves_invariants",
+        "model": "proofs/BoundedFold.fst",
+        "prover": "proofs/fstar-pin.json",
+        "supporting": [
+          "store_breaches_nil_iff_hold"
+        ],
+        "definitions": [
+          "condition",
+          "invariant",
+          "reading",
+          "breach",
+          "read_invariant",
+          "store_breaches",
+          "run_checked",
+          "hold"
+        ],
+        "note": "hold is the specification, written without the check: every store-form condition resolves to a value w_is_true accepts, and a state form is passed by at a client run. DECISIONS.md D85, D90"
+      }
+    },
+    {
+      "id": "checked-client-run-breach-rolls-back",
+      "level": "proved",
+      "phase": "Phase 2970",
+      "claim": "A checked client run whose final store the declarations refuse returns the ENTRY store, no effect, the run's own diagnostics, halt flag and placement, and exactly the breaches store_breaches reads off the run's store: one per refused store-form invariant, in declaration order, with its reading (not true, unresolved, errored with its message), never empty.",
+      "evidence": {
+        "theorem": "run_checked_breach_rolls_back",
+        "model": "proofs/BoundedFold.fst",
+        "prover": "proofs/fstar-pin.json",
+        "supporting": [
+          "store_breaches_nil_iff_hold",
+          "store_breaches_cons"
+        ],
+        "definitions": [
+          "store_breaches",
+          "run_checked"
+        ],
+        "note": "Perturbing the ensures to claim the run's own store made the prover refuse this theorem"
+      }
+    },
+    {
+      "id": "checked-client-run-holding-is-run",
+      "level": "proved",
+      "phase": "Phase 2970",
+      "claim": "A checked client run whose final store the declarations accept IS the run: the same outcome, the same placement, and no breach.",
+      "evidence": {
+        "theorem": "run_checked_holding_is_run",
+        "model": "proofs/BoundedFold.fst",
+        "prover": "proofs/fstar-pin.json",
+        "supporting": [
+          "store_breaches_nil_iff_hold"
+        ],
+        "definitions": [
+          "run_checked"
+        ],
+        "note": "an equation against run_action, so every theorem about the fold reaches a checked run that held"
+      }
+    },
+    {
+      "id": "checked-client-run-undeclared-is-run",
+      "level": "proved",
+      "phase": "Phase 2970",
+      "claim": "With no store-form invariant declared, the empty declaration included, a checked client run is the run, byte for byte, with no breach (lemma (c) at the client placement): a program that declares nothing is unchanged by construction.",
+      "evidence": {
+        "theorem": "run_checked_undeclared_is_run",
+        "model": "proofs/BoundedFold.fst",
+        "prover": "proofs/fstar-pin.json",
+        "supporting": [
+          "store_free_holds"
+        ],
+        "definitions": [
+          "store_free"
+        ],
+        "note": "unconditional"
+      }
+    },
+    {
+      "id": "boundary-breach-performs-nothing",
+      "level": "proved",
+      "phase": "Phase 2970",
+      "claim": "A server handler whose plan completed and whose PLANNED state a declared invariant refuses performs nothing: its checked run returns the entry store, not committed, nothing performed, no patch, no notification, no client effect, the plan's diagnostics and findings, and the breaches read off the planned state, never empty, under every performer (lemma (b)). A breach at the phase boundary therefore never leaves a residual.",
+      "evidence": {
+        "theorem": "breach_performs_nothing",
+        "model": "proofs/Staging.fst",
+        "prover": "proofs/fstar-pin.json",
+        "supporting": [
+          "breaches_nil_iff_hold",
+          "plan_pure"
+        ],
+        "definitions": [
+          "condition",
+          "invariant",
+          "reading",
+          "breach",
+          "declarations",
+          "read_invariant",
+          "breaches_of",
+          "run_planned_checked",
+          "run_checked",
+          "hold"
+        ],
+        "note": "a store form reads the planned bindings through the declarations' resolver; a state form is applied through w_apply, its answer discarded, a refusal read as RefusedWith. Dropping the breach from the hypothesis made the prover refuse this theorem. DECISIONS.md D85, D90"
+      }
+    },
+    {
+      "id": "boundary-holding-is-run",
+      "level": "proved",
+      "phase": "Phase 2970",
+      "claim": "A checked handler run whose plan halted on its own, or completed with the declarations accepting the planned state, IS run_planned: the same outcome and the same undo trail, with no breach.",
+      "evidence": {
+        "theorem": "checked_holding_is_run",
+        "model": "proofs/Staging.fst",
+        "prover": "proofs/fstar-pin.json",
+        "supporting": [
+          "breaches_nil_iff_hold"
+        ],
+        "definitions": [
+          "run_planned_checked"
+        ],
+        "note": "an equation against run_planned, so every staging theorem reaches a checked run that held"
+      }
+    },
+    {
+      "id": "boundary-undeclared-is-run",
+      "level": "proved",
+      "phase": "Phase 2970",
+      "claim": "With nothing declared, a checked handler run is run_planned, outcome and trail, with no breach (lemma (c) at the server placement).",
+      "evidence": {
+        "theorem": "checked_undeclared_is_run",
+        "model": "proofs/Staging.fst",
+        "prover": "proofs/fstar-pin.json",
+        "supporting": [],
+        "definitions": [
+          "run_planned_checked"
+        ],
+        "note": "unconditional"
+      }
+    },
+    {
+      "id": "boundary-commit-held",
+      "level": "proved",
+      "phase": "Phase 2970",
+      "claim": "A checked handler run that COMMITS completed its plan, the declarations accepted the planned state and nothing breached; and where nothing staged lands in a binding slot, the committed store IS the planned store, so the declarations accept it (lemma (a) at the server placement, in the strongest form that is true).",
+      "conditional_on": "lands_nowhere for the second clause: a host call's result that lands in a binding slot after the phase boundary is not re-checked",
+      "evidence": {
+        "theorem": "checked_commit_held_at_the_boundary",
+        "model": "proofs/Staging.fst",
+        "prover": "proofs/fstar-pin.json",
+        "supporting": [
+          "perform_nowhere_keeps_store",
+          "breaches_nil_iff_hold"
+        ],
+        "definitions": [
+          "lands_nowhere",
+          "hold"
+        ],
+        "note": "the weakness is stated rather than hidden: the check reads the plan, and the perform phase can land a host call's result afterwards (land). DECISIONS.md D90 'Not claimed'"
+      }
+    },
+    {
+      "id": "checked-client-run-oracle-at-the-toy-witness",
+      "level": "tested",
+      "phase": "Phase 2970",
+      "claim": "At the toy witness the extraction's run_checked and the core's BoundedActions.runChecked agree at every step of the hand-written toy corpus, threaded store to store, at the inert and the answering placement, under a declaration the corpus both holds and breaches (with a state form the client run passes by), under the empty declaration and under one that breaches on every store-form reading: store, effects, diagnostics, halt flag, placement and breaches. A checked run that keeps the breaching store is asserted to lose.",
+      "evidence": {
+        "family": "Phase 1715 - the proved bounded fold as oracle at the toy witness",
+        "host": "tests/Fuaran.Program.Tests/ToyBoundedFoldOracleTests.fs",
+        "cases": [
+          "the checked client run agrees with the model's run_checked, where it holds and where it breaches (Phase 2970)",
+          "with nothing declared, and at every reading a store form has, the checked run agrees with the model (Phase 2970)",
+          "GO RED: a checked run that keeps the breaching store loses the comparison (Phase 2970)"
+        ],
+        "runner": "run.ps1 (the Fuaran.Program.Tests project) and proofs/check.ps1 step 6 (the BoundedFold module's toy host)",
+        "note": "removing the rollback from BoundedActions.runChecked made the first two cases fail"
+      }
+    },
+    {
+      "id": "checked-handler-run-oracle-at-the-toy-witness",
+      "level": "tested",
+      "phase": "Phase 2970",
+      "claim": "At the toy witness the extraction's run_checked and the core's Handler.runWithChecked agree over the whole staging corpus at every failure position: the outcomes, what each performer was asked, and the breach lists, under a declaration whose state form some cases breach, under the empty one and under one that breaches every store-form reading; a breach at the boundary asks no performer. A checked run that performs past a breach is asserted to lose.",
+      "evidence": {
+        "family": "Phase 1717 - the proved staging as oracle at the toy witness",
+        "host": "tests/Fuaran.Program.Tests/ToyStagingOracleTests.fs",
+        "cases": [
+          "the checked handler run agrees with the model's run_checked at every failure position (Phase 2970)",
+          "with nothing declared, and at every reading a store form has, the checked handler run agrees with the model (Phase 2970)",
+          "GO RED: a checked handler run that performs past a breach loses the comparison (Phase 2970)"
+        ],
+        "runner": "run.ps1 (the Fuaran.Program.Tests project) and proofs/check.ps1 step 6 (the Staging module's toy host)",
+        "note": "performing past a breach in Handler.runPlannedAt made the first two cases fail"
+      }
+    },
+    {
+      "id": "declared-invariants-at-the-server-placements",
+      "level": "tested",
+      "phase": "Phase 2970",
+      "claim": "At the toy witness: a declaration is validated by position (empty, over-long, repeated name; a state form that is not a guard); a session whose initial state breaches is refused naming every breach; a handler that would breach rolls itself back and the event carries on, named in the session's breach record; an event whose run breaches a store form rolls back to the last checked state, never past a committed handler, uncommitted with no client effect; the durable boundary performs and journals nothing on a breach; a breaching undo leaves the state as before it, reading the state forms only; and with nothing declared each checked entry point is its unchecked one.",
+      "evidence": {
+        "family": "Phase 2970 - declared invariants at the server placements, at the toy witness",
+        "host": "tests/Fuaran.Program.Tests/ToyStagingOracleTests.fs",
+        "cases": [
+          "a declaration is validated by position, never echoing a name",
+          "a session whose initial state breaches is refused, naming every breach",
+          "a handler that would breach performs nothing and rolls itself back; the event carries on",
+          "an event whose run breaches a store form rolls back to the last checked state, behind any committed handler",
+          "the durable boundary: a breach performs and journals nothing; nothing declared is the durable run",
+          "the end of an undo: a breaching undo leaves the state as before it; a holding one is the undo"
+        ],
+        "runner": "run.ps1 (the Fuaran.Program.Tests project)",
+        "note": "production compositions of the checked handler run; not modelled. Breaking the session's event rollback, the handler's boundary halt and the undo's state-form filter each made a case here fail"
+      }
     }
   ]
 }

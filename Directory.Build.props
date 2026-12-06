@@ -308,7 +308,13 @@
          file store's lock files leave with the hold. Rides it, Phase 2924
          (no type moves, D89): a retry that dies inside its performer reads
          as undecided, so a resume refuses it, or re-invokes it by name, or
-         serves its reconciliation, rather than performing it again. -->
+         serves its reconciliation, rather than performing it again. Rides
+         it, Phase 2970 (additive, D90): a program's declared invariants are
+         checked at every unit's boundary through new checked entry points
+         (BoundedActions.runChecked, Handler.runPlannedChecked and
+         runWithChecked, Durable.runChecked, Undo.runChecked,
+         ServerSession.initChecked and dispatchChecked); a breach rolls the
+         unit back and performs nothing, and nothing declared is the run. -->
     <Version>0.19.0</Version>
     <!-- This repository's restore path is PUBLIC: it publishes to nuget.org, so
          a consumer of the published packages reaches the registry and nothing

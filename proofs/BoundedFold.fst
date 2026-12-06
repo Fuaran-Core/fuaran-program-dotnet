@@ -2699,6 +2699,224 @@ let traced_run_settles_alike (#a: Type0) (#e: Type0) (#v: Type0) (#eff: Type0) (
   traced_agrees w ar node_id (w.w_view act) s pl
 
 (* ═══════════════════════════════════════════════════════════════════
+   10. DECLARED INVARIANTS — the check composed AROUND the run (Phase
+   2970, DECISIONS.md D85 and D90).
+
+   An invariant is the program's, declared once (D85 §1), in one of two
+   forms (§2): over the dispatch axis's binding store, an expression read
+   exactly as `ActionView.Require` reads its condition; or over the state
+   axis, a guard op. The client run moves only the store, so it checks
+   the STORE form and passes the state form by (the server's phase
+   boundary checks that one: `Staging.fst`, section on invariants).
+
+   Nothing above moves. The check is not a shape of the view and not a
+   step of the fold: `run_checked` runs `run_action` exactly as it is and
+   then reads the declarations against the store the run left. Every
+   theorem of sections 1 to 9 is therefore a statement about the run
+   inside it, unchanged, and the theorems below are about the
+   composition: a run from a state the declarations accept ends in one
+   they accept or in a breach at the entry store
+   (`run_checked_preserves_invariants`); a breach rolls the run back
+   whole and names every invariant that failed
+   (`run_checked_breach_rolls_back`, `store_breaches_nil_iff_hold`); and
+   a program that declares no store-form invariant runs exactly the run
+   it ran before (`run_checked_undeclared_is_run`).
+   ═══════════════════════════════════════════════════════════════════ *)
+
+/// F#: `InvariantCondition<'Expr, 'Op>` — one form per axis (D85 §2).
+/// The op type is a parameter the client run never opens: a state-form
+/// condition is the server boundary's to read.
+type condition (e: Type0) (o: Type0) =
+  | OverStore : cond: e -> condition e o
+  | OverState : op: o -> condition e o
+
+/// F#: `Invariant<'Expr, 'Op>` — an author-chosen name and a condition.
+type invariant (e: Type0) (o: Type0) = {
+  i_name: string;
+  i_condition: condition e o;
+}
+
+/// F#: `InvariantReading`, its three store-form cases: the condition
+/// resolved to a value that is not the boolean `true`, did not resolve,
+/// or errored with this text (D85 §5).
+type reading (v: Type0) =
+  | NotTrue : value: v -> reading v
+  | Unresolved : reading v
+  | Erroring : message: string -> reading v
+
+/// F#: `InvariantBreach` — which invariant, and how it read.
+type breach (v: Type0) = {
+  b_name: string;
+  b_reading: reading v;
+}
+
+/// One invariant against one store: `ONone` when it holds, the breach
+/// otherwise. The store form resolves through `w_resolve` and holds
+/// exactly when the value is `true` by `w_is_true`, as the guard's
+/// condition does; the state form is not the client run's to read.
+let read_invariant (#a: Type0) (#e: Type0) (#v: Type0) (#eff: Type0) (#o: Type0)
+                   (w: witness a e v eff) (s: store v) (inv: invariant e o)
+  : opt (breach v) =
+  match inv.i_condition with
+  | OverState _ -> ONone
+  | OverStore c ->
+    (match w.w_resolve s c with
+     | Resolved x -> if w.w_is_true x then ONone else OSome { b_name = inv.i_name; b_reading = NotTrue x }
+     | NotResolved -> OSome { b_name = inv.i_name; b_reading = Unresolved }
+     | Errored m -> OSome { b_name = inv.i_name; b_reading = Erroring m })
+
+/// F#: `Invariants.storeBreaches` — EVERY breach, in declaration order
+/// (D85 §6: each check is pure and independent, so all are reported).
+let rec store_breaches (#a: Type0) (#e: Type0) (#v: Type0) (#eff: Type0) (#o: Type0)
+                       (w: witness a e v eff) (invs: list (invariant e o)) (s: store v)
+  : Tot (list (breach v)) (decreases invs) =
+  match invs with
+  | [] -> []
+  | inv :: rest ->
+    (match read_invariant w s inv with
+     | ONone -> store_breaches w rest s
+     | OSome br -> br :: store_breaches w rest s)
+
+/// F#: `BoundedActions.runChecked` — the run, then the check against the
+/// store it left. Held: the run's outcome and placement, no breach.
+/// Breached: the run rolled back WHOLE to the entry store with no effect
+/// (D85 §6, whatever reading the witness declared: a breach is not a
+/// step's refusal), its diagnostics and halt flag kept as the record of
+/// what ran, its placement as the placement left it, and every breach.
+let run_checked (#a: Type0) (#e: Type0) (#v: Type0) (#eff: Type0) (#p: Type0) (#o: Type0)
+                (w: witness a e v eff) (ar: handler_arm v eff p) (invs: list (invariant e o))
+                (node_id: string) (act: a) (s: store v) (pl: p)
+  : bounded_outcome v eff & p & list (breach v) =
+  let (out, pl') = run_action w ar node_id act s pl in
+  match store_breaches w invs out.o_store with
+  | [] -> (out, pl', [])
+  | bs -> ({ out with o_store = s; o_effects = [] }, pl', bs)
+
+// ─── the theorems (ghost from here) ──────────────────────────────────
+
+/// Whether every store-form invariant HOLDS of a store: its condition
+/// resolves to a value `w_is_true` accepts. The specification the check
+/// is held to, written without the check. Ghost.
+[@@ noextract_to "FSharp"]
+let rec hold (#a: Type0) (#e: Type0) (#v: Type0) (#eff: Type0) (#o: Type0)
+             (w: witness a e v eff) (invs: list (invariant e o)) (s: store v)
+  : Tot bool (decreases invs) =
+  match invs with
+  | [] -> true
+  | inv :: rest ->
+    (match inv.i_condition with
+     | OverState _ -> hold w rest s
+     | OverStore c ->
+       (match w.w_resolve s c with
+        | Resolved x -> w.w_is_true x && hold w rest s
+        | _ -> false))
+
+/// Whether a declaration carries no store-form invariant. Ghost.
+[@@ noextract_to "FSharp"]
+let rec store_free (#e: Type0) (#o: Type0) (invs: list (invariant e o)) : Tot bool (decreases invs) =
+  match invs with
+  | [] -> true
+  | inv :: rest -> OverState? inv.i_condition && store_free rest
+
+/// **`store_breaches_nil_iff_hold`.** The check reports nothing exactly
+/// when every store-form invariant holds — so a breach list is never
+/// empty for a store a declaration refuses, and never names an invariant
+/// of a store it accepts.
+let rec store_breaches_nil_iff_hold (#a: Type0) (#e: Type0) (#v: Type0) (#eff: Type0) (#o: Type0)
+                                    (w: witness a e v eff) (invs: list (invariant e o)) (s: store v)
+  : Lemma (ensures (Nil? (store_breaches w invs s) <==> hold w invs s)) (decreases invs) =
+  match invs with
+  | [] -> ()
+  | _ :: rest -> store_breaches_nil_iff_hold w rest s
+
+/// **`store_breaches_name_the_failing`.** Each breach names an invariant
+/// of the declaration and carries how its condition read against the
+/// store: the value it resolved to when that was not `true`, an
+/// unresolved condition, or the error's text verbatim — and the breaches
+/// come in declaration order, one per failing invariant, the holding
+/// ones skipped. Stated as the equation the definition is, one clause per
+/// head, so a caller can rewrite with it.
+let store_breaches_cons (#a: Type0) (#e: Type0) (#v: Type0) (#eff: Type0) (#o: Type0)
+                        (w: witness a e v eff) (inv: invariant e o) (rest: list (invariant e o)) (s: store v)
+  : Lemma (ensures
+            (store_breaches w (inv :: rest) s ==
+             (match inv.i_condition with
+              | OverState _ -> store_breaches w rest s
+              | OverStore c ->
+                (match w.w_resolve s c with
+                 | Resolved x ->
+                   if w.w_is_true x then store_breaches w rest s
+                   else { b_name = inv.i_name; b_reading = NotTrue x } :: store_breaches w rest s
+                 | NotResolved -> { b_name = inv.i_name; b_reading = Unresolved } :: store_breaches w rest s
+                 | Errored m -> { b_name = inv.i_name; b_reading = Erroring m } :: store_breaches w rest s)))) = ()
+
+/// **`run_checked_holding_is_run`.** When the declarations accept the
+/// store the run left, the checked run IS the run: its outcome, its
+/// placement, and no breach.
+let run_checked_holding_is_run (#a: Type0) (#e: Type0) (#v: Type0) (#eff: Type0) (#p: Type0) (#o: Type0)
+                               (w: witness a e v eff) (ar: handler_arm v eff p) (invs: list (invariant e o))
+                               (node_id: string) (act: a) (s: store v) (pl: p)
+  : Lemma (requires (let (out, _) = run_action w ar node_id act s pl in hold w invs out.o_store))
+          (ensures (let (out, pl') = run_action w ar node_id act s pl in
+                    run_checked w ar invs node_id act s pl == (out, pl', []))) =
+  let (out, _) = run_action w ar node_id act s pl in
+  store_breaches_nil_iff_hold w invs out.o_store
+
+/// **`run_checked_breach_rolls_back`.** When the declarations refuse the
+/// store the run left, the checked run answers the ENTRY store and no
+/// effect, the run's diagnostics and halt flag unchanged, the run's
+/// placement, and the breaches of the refused store — every one, in
+/// declaration order, and at least one.
+let run_checked_breach_rolls_back (#a: Type0) (#e: Type0) (#v: Type0) (#eff: Type0) (#p: Type0) (#o: Type0)
+                                  (w: witness a e v eff) (ar: handler_arm v eff p) (invs: list (invariant e o))
+                                  (node_id: string) (act: a) (s: store v) (pl: p)
+  : Lemma (requires (let (out, _) = run_action w ar node_id act s pl in not (hold w invs out.o_store)))
+          (ensures (let (out, pl') = run_action w ar node_id act s pl in
+                    let (o', pl'', bs) = run_checked w ar invs node_id act s pl in
+                    o'.o_store == s /\ o'.o_effects == [] /\
+                    o'.o_diagnostics == out.o_diagnostics /\ o'.o_halted == out.o_halted /\
+                    pl'' == pl' /\
+                    bs == store_breaches w invs out.o_store /\ Cons? bs)) =
+  let (out, _) = run_action w ar node_id act s pl in
+  store_breaches_nil_iff_hold w invs out.o_store
+
+/// **`run_checked_preserves_invariants`** — lemma (a). From a store the
+/// declarations accept, a checked run ends in a store they accept: the
+/// run's own when it held, the entry store when it breached, which is
+/// the last checked state. There is no third ending.
+let run_checked_preserves_invariants (#a: Type0) (#e: Type0) (#v: Type0) (#eff: Type0) (#p: Type0) (#o: Type0)
+                                     (w: witness a e v eff) (ar: handler_arm v eff p) (invs: list (invariant e o))
+                                     (node_id: string) (act: a) (s: store v) (pl: p)
+  : Lemma (requires hold w invs s)
+          (ensures (let (out, _) = run_action w ar node_id act s pl in
+                    let (o', _, bs) = run_checked w ar invs node_id act s pl in
+                    hold w invs o'.o_store /\
+                    ((Nil? bs /\ o' == out) \/ (Cons? bs /\ o'.o_store == s)))) =
+  let (out, _) = run_action w ar node_id act s pl in
+  store_breaches_nil_iff_hold w invs out.o_store
+
+/// **`run_checked_undeclared_is_run`** — lemma (c). A declaration with no
+/// store-form invariant (the empty one among them) makes the checked run
+/// EXACTLY the run, so every theorem of sections 1 to 9 holds of it as
+/// stated.
+let rec store_free_holds (#a: Type0) (#e: Type0) (#v: Type0) (#eff: Type0) (#o: Type0)
+                         (w: witness a e v eff) (invs: list (invariant e o)) (s: store v)
+  : Lemma (requires store_free invs) (ensures hold w invs s) (decreases invs) =
+  match invs with
+  | [] -> ()
+  | _ :: rest -> store_free_holds w rest s
+
+let run_checked_undeclared_is_run (#a: Type0) (#e: Type0) (#v: Type0) (#eff: Type0) (#p: Type0) (#o: Type0)
+                                  (w: witness a e v eff) (ar: handler_arm v eff p) (invs: list (invariant e o))
+                                  (node_id: string) (act: a) (s: store v) (pl: p)
+  : Lemma (requires store_free invs)
+          (ensures (let (out, pl') = run_action w ar node_id act s pl in
+                    run_checked w ar invs node_id act s pl == (out, pl', []))) =
+  let (out, _) = run_action w ar node_id act s pl in
+  store_free_holds w invs out.o_store;
+  run_checked_holding_is_run w ar invs node_id act s pl
+
+(* ═══════════════════════════════════════════════════════════════════
    THE UI WITNESS — today's fourteen arms seen through the view.
 
    What follows is the adapter Phase 1897 writes (`Fuaran.Program.UI`),

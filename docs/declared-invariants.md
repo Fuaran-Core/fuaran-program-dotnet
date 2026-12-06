@@ -1,10 +1,9 @@
 # Declared invariants — where one lives, what it reads, and what a breach is
 
-**Status:** design note, Phase 2969 (2026-12-06). Records the decisions in `DECISIONS.md` D85. No code
-moves with it: nothing under `src/` or `proofs/` changes, and no wire member moves. Phases 2970 to 2973
-build against it; section 9 says what each of them takes from it. One question is left open for the
-maintainers, the PLACEMENT of the vocabulary (section 8), and every other section holds under either
-answer.
+**Status:** design note, Phase 2969 (2026-12-06), brought to what was built by Phase 2970 (2026-12-06).
+Records the decisions in `DECISIONS.md` D85; D90 records the build. No wire member moves. The question this
+note left open, the PLACEMENT of the vocabulary (section 8), is ruled: the placement is ruled to Program
+(option A). Section 9 says what each of Phases 2970 to 2973 takes from it, and what 2970 built.
 
 ## 1. What an invariant is here
 
@@ -191,11 +190,11 @@ invariant and the unit. The fold never checks and never rolls back.**
 
 | Moment | What is checked | Where |
 |---|---|---|
-| The program starts | every invariant, against the initial state | when the host opens the session or the loop, before any event is accepted |
-| A client event's run ends | every store-form invariant, against the run's final store | around the fold's run (`BoundedActions.run`), after the run has settled |
-| A server handler's plan completes | every invariant, against the planned state (store and tree) | at the phase boundary in `Handler.runPlanned`, after the plan and before the perform phase |
-| The same, under the durable interpreter | the same | at its own phase boundary, before the first perform |
-| An undo run ends | every state-form invariant, against the restored state | at the end of the undo run |
+| The program starts | every invariant, against the initial state | when the host opens the session or the loop, before any event is accepted (`Invariants.breaches`; `ServerSession.initChecked`) |
+| A client event's run ends | every store-form invariant, against the run's final store | around the fold's run, after the run has settled (`BoundedActions.runChecked`); at the server session, the event's final store before the commit (`ServerSession.dispatchChecked`) |
+| A server handler's plan completes | every invariant, against the planned state (store and tree) | at the phase boundary, after the plan and before the perform phase (`Handler.runPlannedChecked`, `runWithChecked`; each handler a session event reaches) |
+| The same, under the durable interpreter | the same | at its own phase boundary, before the first perform (`Durable.runChecked`) |
+| An undo run ends | every state-form invariant, against the restored state | at the inverse handler's phase boundary (`Undo.runChecked`); the bindings an undo restores are restored after it, which is why only the state forms are read |
 
 Every invariant is checked at each moment, in declaration order, and every breach is reported, not
 only the first: each check is pure and independent of the others, so reporting all of them costs
@@ -286,9 +285,10 @@ boolean. A click whose run would break it is rolled back, with no effect perform
 a UI author can use. The UI tier's state-axis ops (tree ops) view as edits, so it has no guard op and
 declares no state-form invariant; nothing in this design asks it to.
 
-## 8. The open question: Program, or the effect-policy library
+## 8. The placement question: Program, or the effect-policy library
 
-**Not ruled here. It is put to the maintainers, and the design above holds under either answer.**
+**Ruled (2026-12-06): the placement is ruled to Program, option A below. The section is kept as the record of
+how the question was framed.**
 
 A ruling has the argument clauses and egress rules leaving this repository for a separate effect-policy
 library, specified as data, installed by the host, on which Program takes no dependency. An invariant
@@ -340,6 +340,16 @@ policy library is a separate, later question, and A does not foreclose it.
 
 ### Under A (as recommended)
 
+- **2970 (the run-time check), as built** (D90). The vocabulary and the check are `Fuaran.Program.Bounded`'s
+  (`Invariant`, `InvariantCondition`, `InvariantBreach`, `InvariantReading`, `Invariants.validate` and the three
+  check functions); the client run is `BoundedActions.runChecked`; the server handler is
+  `Handler.runPlannedChecked` / `runWithChecked`, the durable interpreter `Durable.runChecked`, the undo
+  `Undo.runChecked`, and the session `ServerSession.initChecked` / `dispatchChecked`, each returning the
+  breaches beside an unchanged outcome. The theorems are `BoundedFold.fst` section 10 and the phase-boundary
+  section of `Staging.fst`. Lemma (a) at the server is stated in the form that is true: a committed handler
+  was accepted at its boundary, and its committed store is the planned one where nothing staged lands in a
+  slot, since a host call's result lands after the boundary and is not re-checked. The original framing
+  follows.
 - **2970 (the run-time check)** implements sections 3 to 6, and its declared files are not enough. The
   server handler's phase boundary is in `src/Fuaran.Program.Server/Handler.fs`; the session that holds
   an initial state is `src/Fuaran.Program.Server/ServerSession.fs`; the durable interpreter's boundary is
@@ -382,7 +392,8 @@ policy library is a separate, later question, and A does not foreclose it.
 
 - **Not claimed:** that a host's execution refines the model; that an invariant holds of the WORLD a
   performer acts on (it is checked on the planned state, and what a performer does is trusted on the
-  terms §6 already states); concurrency between two sessions over one state (the specification's §11.2
+  terms §6 already states), nor of what the perform phase LANDS in a binding slot after the boundary, nor
+  that a durable plan act (D63) performed while planning is undone by a breach; concurrency between two sessions over one state (the specification's §11.2
   leaves it open, and so does this); invariants over composition surfaces.
 - **Foreclosed:** an invariant as a view shape, a stage kind, a handler member or a witness member,
   each for the reason given in section 3; a check between the steps of a unit; an invariant that

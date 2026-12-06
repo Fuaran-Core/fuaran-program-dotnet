@@ -50,7 +50,7 @@ first sweep.
 | `integer-only` | profile, **PROPOSED** | 1 | `toy` |
 <!-- /witness-coverage -->
 
-## 0.19.0 — DRAFT (untagged) — an indeterminate step can be reconciled by the host (Phase 2904), and what rode the draft (Phases 2905, 2906, 2829, 2830, 2831, 2832, 2834, 2579, 2852, 2853, 2924)
+## 0.19.0 — DRAFT (untagged) — an indeterminate step can be reconciled by the host (Phase 2904), and what rode the draft (Phases 2905, 2906, 2829, 2830, 2831, 2832, 2834, 2579, 2852, 2853, 2924, 2970)
 
 **Class: breaking.** `v0.18.0` is tagged, so the change opens 0.19.0; the slot is a DRAFT, and tagging `v0.19.0` is
 the release gesture, a separate recorded act. The surface guard over `Fuaran.Program.Server` reports one
@@ -480,6 +480,31 @@ holds, and a consumer can observe it. `DECISIONS.md` D89 records the ruling, ame
 per resume and no count in Program, as D69 ruled; a retry that answered is decided by its answer. `JournalEntry`,
 `JournalPhase`, `JournaledStep` and the stored form; `Journal.attemptsOf` (it counts both attempts); the facets;
 the program wire and its specification; every theorem statement and every `.fst`.
+
+### Rides the draft: a declared invariant is checked at every unit's boundary (Phase 2970)
+
+**Class: additive — rides `0.19.0`**, whose class is already breaking, so the slot does not advance. The surface
+guard over `Fuaran.Program.Bounded` and `Fuaran.Program.Server` reports added members only: new types and new
+entry points, no union case added to an existing union, no record field, no existing member retyped.
+`DECISIONS.md` D90 records the build and D85 the design.
+
+**What a consumer gains.**
+
+- **The vocabulary** (`Fuaran.Program.Bounded`): `Invariant` (a name and an `InvariantCondition`, `OverStore` or
+  `OverState`), `InvariantBreach` and `InvariantReading`, and `Invariants.validate` with its
+  `InvariantDeclarationDefect` tokens; `Invariants.breaches`, `storeBreaches` and `stateBreaches` are the check.
+- **Checked entry points**, each returning the breaches beside the outcome it already returned:
+  `BoundedActions.runChecked`, `Handler.runPlannedChecked`, `Handler.runWithChecked`, `Durable.runChecked`,
+  `Undo.runChecked`, `ServerSession.initChecked` and `ServerSession.dispatchChecked`. A breach at a server
+  boundary performs nothing and rolls the handler back; a client run rolls back to its entry store; a session
+  event rolls back to the last checked state, never past a committed handler.
+
+**What a consumer pays.** Nothing: no existing member changes, and with nothing declared each checked entry
+point is the run it wraps.
+
+**What did not move.** `run`, `runWith`, `runPlanned`, `Undo.run`, the durable entry points, every outcome record,
+`ServerStepOutput`, the demanded document, the program wire, and every statement already in
+`proofs/BoundedFold.fst` and `proofs/Staging.fst`; the new theorems are appended.
 
 ## 0.18.0 — the query-schema check asks the evaluator package's schema walk (fuaran#2878)
 

@@ -15,5 +15,5 @@
     { "path": "oracle/EffectGate.fs", "as": "oracle/EffectGate.fs", "role": "extraction", "note": "The extraction of EffectGate." },
     { "path": "oracle/Undo.fs", "as": "oracle/Undo.fs", "role": "extraction", "note": "The extraction of Undo." }
   ],
-  "sha256": "15a2a24c52d125f1fd2be41a1c5e26a386bc0da02249e9f6762484020820fd62"
+  "sha256": "40cf38c5e55b3e4071ca6fe3e8de7206e419edb623bf31865032ab4343e0a787"
 }

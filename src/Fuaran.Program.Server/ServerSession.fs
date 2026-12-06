@@ -458,7 +458,26 @@ module ServerSession =
     /// re-resolve sequence beside it. A second copy of that sequence would be a
     /// second placement wearing this one's name, which is the thing the whole
     /// arrangement exists to avoid.
-    let directArm
+    let rec directArm
+        (services: ServerServices<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect>)
+        : HandlerArm<'Store, 'Effect, HandlerTally<'Node, 'Op>> =
+        armWith
+            (fun nodeId handler store ->
+                Handler.runWith
+                    services.Witness
+                    (ServerServices.effects services)
+                    services.OpPerformance
+                    services.Sources
+                    nodeId
+                    handler
+                    store)
+            services
+
+    /// `directArm` over the way a handler is run: the plain run, or the run
+    /// checked at its phase boundary (Phase 2970).
+    and private armWith
+        (runHandler:
+            string -> Handler<'Action, 'Op> -> ServerStore<'Node, 'Store> -> HandlerOutcome<'Node, 'Store, 'Op, 'Effect>)
         (services: ServerServices<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect>)
         : HandlerArm<'Store, 'Effect, HandlerTally<'Node, 'Op>> =
         { ReadExtent = ExtentReader.live
@@ -478,11 +497,7 @@ module ServerSession =
                                 Diagnostics = tally.Diagnostics @ [ ServerDiagnostic.HandlerUnregistered ] } }
                 | Some handler ->
                     let outcome =
-                        Handler.runWith
-                            services.Witness
-                            (ServerServices.effects services)
-                            services.OpPerformance
-                            services.Sources
+                        runHandler
                             nodeId
                             handler
                             { Tree = tally.Tree
@@ -520,12 +535,31 @@ module ServerSession =
     /// supplies its own, journaled one. Everything else about the step is
     /// identical, and the difference lives in the arm rather than in a second
     /// copy of this function.
-    let dispatchWith
+    let rec dispatchWith
         (arm: HandlerArm<'Store, 'Effect, HandlerTally<'Node, 'Op>>)
         (session: ServerSession<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect>)
         (nodeId: string)
         (action: 'Action)
         : ServerSession<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect> * ServerStepOutput<'Node, 'Op, 'Effect, 'Reject> =
+        let session', output, _ = dispatchAt (fun _ -> None) arm session nodeId action
+
+        session', output
+
+    /// `dispatchWith` with a check on the store the event's fold left, asked
+    /// BEFORE the commit re-resolves, diffs and hands the ops to the sink
+    /// (Phase 2970): `None` holds; `Some(store, breaches)` rolls the event's
+    /// bindings back to `store` with no client effect, and the step reports
+    /// itself uncommitted. `dispatchWith` asks nothing.
+    and private dispatchAt
+        (check: 'Store -> ('Store * InvariantBreach list) option)
+        (arm: HandlerArm<'Store, 'Effect, HandlerTally<'Node, 'Op>>)
+        (session: ServerSession<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect>)
+        (nodeId: string)
+        (action: 'Action)
+        : ServerSession<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect> *
+          ServerStepOutput<'Node, 'Op, 'Effect, 'Reject> *
+          InvariantBreach list
+        =
         let budget = session.Services.Budget
         let cost = Budget.actionCascadeCost session.Services.Witness action
 
@@ -533,14 +567,16 @@ module ServerSession =
             session,
             rejected
                 session
-                (BudgetExceeded(sprintf "action cascade cost %d exceeds MaxActions %d" cost budget.MaxActions))
+                (BudgetExceeded(sprintf "action cascade cost %d exceeds MaxActions %d" cost budget.MaxActions)),
+            []
         elif session.NodeCount > budget.MaxNodes then
             session,
             rejected
                 session
-                (BudgetExceeded(sprintf "tree cost %d exceeds MaxNodes %d" session.NodeCount budget.MaxNodes))
+                (BudgetExceeded(sprintf "tree cost %d exceeds MaxNodes %d" session.NodeCount budget.MaxNodes)),
+            []
         else
-            let bounded, tally =
+            let run, tally =
                 BoundedActions.run
                     session.Services.Witness
                     arm
@@ -549,11 +585,20 @@ module ServerSession =
                     session.Store
                     (HandlerTally.start session.BaseTree)
 
+            let bounded, breaches =
+                match check run.Store with
+                | None -> run, []
+                | Some(lastChecked, breaches) ->
+                    { run with
+                        Store = lastChecked
+                        Effects = [] },
+                    breaches
+
             let outcome =
                 { Store =
                     { Tree = tally.Tree
                       Bindings = bounded.Store }
-                  Committed = tally.Committed
+                  Committed = tally.Committed && List.isEmpty breaches
                   Performed = tally.Performed
                   Patches = tally.Patches
                   Notifications = tally.Notifications
@@ -563,7 +608,8 @@ module ServerSession =
                   Receipts = tally.Receipts
                   Findings = tally.Findings }
 
-            commit session tally.Tree bounded.Store outcome
+            let session', output = commit session tally.Tree bounded.Store outcome
+            session', output, breaches
 
     /// `dispatchWith` at the plain handler arm.
     let dispatch
@@ -572,3 +618,88 @@ module ServerSession =
         (action: 'Action)
         : ServerSession<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect> * ServerStepOutput<'Node, 'Op, 'Effect, 'Reject> =
         dispatchWith (directArm session.Services) session nodeId action
+
+    // ─── Declared invariants at the session (Phase 2970, DECISIONS.md D85, D90) ──
+
+    /// `init`, refused when the program's declared invariants do not hold of
+    /// the initial state (D85 §6): every invariant, both forms, against the
+    /// tree and the store the session would start from. Nothing has run, so
+    /// there is nothing to roll back; the refusal names every breach. The
+    /// declaration itself is the host's to validate first
+    /// (`Invariants.validate`).
+    let initChecked
+        (invariants: Invariant<'Expr, 'Op> list)
+        (services: ServerServices<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect>)
+        (store: 'Store)
+        (tree: 'Node)
+        : Result<ServerSession<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect>, InvariantBreach list> =
+        match Invariants.breaches services.Witness invariants tree store with
+        | [] -> Ok(init services store tree)
+        | breaches -> Error breaches
+
+    /// `dispatch`, with the program's declared invariants checked at the
+    /// boundary of every unit the event reaches (D85 §4, §6): each handler an
+    /// answered call runs is checked at its own phase boundary
+    /// (`Handler.runWithChecked`), so a handler that would breach performs
+    /// nothing and rolls itself back while the fold carries on, as a halted
+    /// handler does; and the store the event's fold leaves is checked, store
+    /// form, before the commit. A breach there rolls the event back to the
+    /// LAST CHECKED STATE: the entry store when no handler committed during the
+    /// event, otherwise the bindings the last committed handler left, which its
+    /// own check accepted — never past a handler that committed (D7, D8). The
+    /// step then reports itself uncommitted and emits no client effect; what
+    /// the committed handlers did stands.
+    ///
+    /// Beside the step, every breach, by unit, in the order they happened:
+    /// `(Some handler, breaches)` for a handler, by its registered name, and
+    /// `(None, breaches)` for the event's own run. `ServerStepOutput` does not
+    /// move.
+    let dispatchChecked
+        (invariants: Invariant<'Expr, 'Op> list)
+        (session: ServerSession<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect>)
+        (nodeId: string)
+        (action: 'Action)
+        : ServerSession<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect> *
+          ServerStepOutput<'Node, 'Op, 'Effect, 'Reject> *
+          (string option * InvariantBreach list) list
+        =
+        let services = session.Services
+        // The last checked state, and the breaches by unit, as the event's
+        // handlers move them. Local to this one step.
+        let mutable lastChecked = session.Store
+        let recorded = ResizeArray<string option * InvariantBreach list>()
+
+        let arm =
+            armWith
+                (fun nodeId handler store ->
+                    let outcome, breaches =
+                        Handler.runWithChecked
+                            services.Witness
+                            invariants
+                            (ServerServices.effects services)
+                            services.OpPerformance
+                            services.Sources
+                            nodeId
+                            handler
+                            store
+
+                    if not (List.isEmpty breaches) then
+                        recorded.Add(Some handler.Name, breaches)
+
+                    if outcome.Committed then
+                        lastChecked <- outcome.Store.Bindings
+
+                    outcome)
+                services
+
+        let check (store: 'Store) =
+            match Invariants.storeBreaches (DispatchPosition.fold services.Witness.Dispatch).Expr invariants store with
+            | [] -> None
+            | breaches -> Some(lastChecked, breaches)
+
+        let session', output, breaches = dispatchAt check arm session nodeId action
+
+        if not (List.isEmpty breaches) then
+            recorded.Add(None, breaches)
+
+        session', output, List.ofSeq recorded

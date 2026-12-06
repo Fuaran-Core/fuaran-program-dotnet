@@ -118,6 +118,26 @@ per interaction, and a breach is a structured refusal, never a hang and never a 
 
 Bounded code + bounded cost is what makes a program safe to run untrusted on shared infrastructure.
 
+## Declared invariants: a condition a program asks to be stopped on
+
+A program may declare INVARIANTS (`DECISIONS.md` D85, D90): one list for the whole program, handed over by
+the host beside it, never on a handler document or a witness. Each is a name and one condition over one
+state: `InvariantCondition.OverStore expr`, read as the dispatch axis's `Require` reads its condition (it
+holds when it resolves to the boolean `true`), or `InvariantCondition.OverState guardOp`, an op the state
+witness views as a guard, applied for its answer and the answer discarded. `Invariants.validate` refuses a
+declaration, by position, for an empty, over-long (`Invariants.MaxNameLength`, 256) or repeated name, a state
+form that is not a guard, and one that reads a placeholder.
+
+The check is a pure function of the declaration and one state, and it is composed AROUND a run, never inside
+the fold: `Invariants.breaches` is the check on the initial state (every invariant), and
+`BoundedActions.runChecked` is `run` followed by the store-form check of the store the run returned. On a
+breach the checked run answers the ENTRY store with no effect, its diagnostics, halt flag and placement kept,
+and the breaches beside it (`InvariantBreach`: the invariant's name and an `InvariantReading`, `NotTrue`,
+`Unresolved`, `Errored` or, for a state form, `Refused` in the canonical refusal form). With nothing declared
+it is `run`. The breach is host-side: `BoundedOutcome` gains nothing, and the name an author chose is never
+echoed into a document a caller receives. `proofs/BoundedFold.fst` proves both endings and that there is no
+third (`run_checked_preserves_invariants`). The server placements are in `Fuaran.Program.Server`.
+
 ## Deciding a leaf's arguments: `ArgumentPolicy`
 
 A witness that gates its own leaves decides each one's arguments against the declared

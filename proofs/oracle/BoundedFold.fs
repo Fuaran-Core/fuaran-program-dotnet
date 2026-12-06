@@ -1554,6 +1554,165 @@ and reverse_many = (fun ( ops  :  Prims.list<action_view<'a, 'e, 'v>> ) ( steps 
 
 let reverse_action = (fun ( w  :  witness<'a, 'e, 'v, 'eff> ) ( act  :  'a ) ( tr  :  trace<'v> ) -> (reverse (w.w_view act) tr))
 
+type condition<'e, 'o> =
+| OverStore of 'e
+| OverState of 'o
+
+
+let uu___is_OverStore = (fun ( projectee  :  condition<'e, 'o> ) -> (match (projectee) with
+| OverStore (cond) -> begin
+     true
+     end
+| uu___ -> begin
+     false
+     end))
+
+
+let __proj__OverStore__item__cond = (fun ( projectee  :  condition<'e, 'o> ) -> (match (projectee) with
+| OverStore (cond) -> begin
+     cond
+     end))
+
+
+let uu___is_OverState = (fun ( projectee  :  condition<'e, 'o> ) -> (match (projectee) with
+| OverState (op) -> begin
+     true
+     end
+| uu___ -> begin
+     false
+     end))
+
+
+let __proj__OverState__item__op = (fun ( projectee  :  condition<'e, 'o> ) -> (match (projectee) with
+| OverState (op) -> begin
+     op
+     end))
+
+type invariant<'e, 'o> = {i_name : Prims.string; i_condition : condition<'e, 'o>}
+
+
+let __proj__Mkinvariant__item__i_name = (fun ( projectee  :  invariant<'e, 'o> ) -> (match (projectee) with
+| {i_name = i_name; i_condition = i_condition} -> begin
+     i_name
+     end))
+
+
+let __proj__Mkinvariant__item__i_condition = (fun ( projectee  :  invariant<'e, 'o> ) -> (match (projectee) with
+| {i_name = i_name; i_condition = i_condition} -> begin
+     i_condition
+     end))
+
+type reading<'v> =
+| NotTrue of 'v
+| Unresolved
+| Erroring of Prims.string
+
+
+let uu___is_NotTrue = (fun ( projectee  :  reading<'v> ) -> (match (projectee) with
+| NotTrue (value) -> begin
+     true
+     end
+| uu___ -> begin
+     false
+     end))
+
+
+let __proj__NotTrue__item__value = (fun ( projectee  :  reading<'v> ) -> (match (projectee) with
+| NotTrue (value) -> begin
+     value
+     end))
+
+
+let uu___is_Unresolved = (fun ( projectee  :  reading<'v> ) -> (match (projectee) with
+| Unresolved -> begin
+     true
+     end
+| uu___ -> begin
+     false
+     end))
+
+
+let uu___is_Erroring = (fun ( projectee  :  reading<'v> ) -> (match (projectee) with
+| Erroring (message) -> begin
+     true
+     end
+| uu___ -> begin
+     false
+     end))
+
+
+let __proj__Erroring__item__message = (fun ( projectee  :  reading<'v> ) -> (match (projectee) with
+| Erroring (message) -> begin
+     message
+     end))
+
+type breach<'v> = {b_name : Prims.string; b_reading : reading<'v>}
+
+
+let __proj__Mkbreach__item__b_name = (fun ( projectee  :  breach<'v> ) -> (match (projectee) with
+| {b_name = b_name; b_reading = b_reading} -> begin
+     b_name
+     end))
+
+
+let __proj__Mkbreach__item__b_reading = (fun ( projectee  :  breach<'v> ) -> (match (projectee) with
+| {b_name = b_name; b_reading = b_reading} -> begin
+     b_reading
+     end))
+
+
+let read_invariant = (fun ( w  :  witness<'a, 'e, 'v, 'eff> ) ( s  :  store<'v> ) ( inv  :  invariant<'e, 'o> ) -> (match (inv.i_condition) with
+| OverState (uu___) -> begin
+     ONone
+     end
+| OverStore (c) -> begin
+     (match ((w.w_resolve s c)) with
+| Resolved (x) -> begin
+      
+if (w.w_is_true x) then begin
+     ONone
+     end else begin
+     OSome ({b_name = inv.i_name; b_reading = NotTrue (x)})
+     end
+     end
+| NotResolved -> begin
+     OSome ({b_name = inv.i_name; b_reading = Unresolved})
+     end
+| Errored (m) -> begin
+     OSome ({b_name = inv.i_name; b_reading = Erroring (m)})
+     end)
+     end))
+
+
+let rec store_breaches = (fun ( w  :  witness<'a, 'e, 'v, 'eff> ) ( invs  :  Prims.list<invariant<'e, 'o>> ) ( s  :  store<'v> ) -> (match (invs) with
+| [] -> begin
+     []
+     end
+| (inv)::rest -> begin
+     (match ((read_invariant w s inv)) with
+| ONone -> begin
+     (store_breaches w rest s)
+     end
+| OSome (br) -> begin
+     (br)::(store_breaches w rest s)
+     end)
+     end))
+
+
+let run_checked = (fun ( w  :  witness<'a, 'e, 'v, 'eff> ) ( ar  :  handler_arm<'v, 'eff, 'p> ) ( invs  :  Prims.list<invariant<'e, 'o>> ) ( node_id  :  Prims.string ) ( act  :  'a ) ( s  :  store<'v> ) ( pl  :  'p ) -> (
+
+let uu___ = (run_action w ar node_id act s pl)
+in (match (uu___) with
+| (out, pl') -> begin
+     (match ((store_breaches w invs out.o_store)) with
+| [] -> begin
+     ((out), (pl'), ([]))
+     end
+| bs -> begin
+     (({o_store = s; o_effects = []; o_diagnostics = out.o_diagnostics; o_halted = out.o_halted}), (pl'), (bs))
+     end)
+     end)))
+
 type res<'v> =
 | JResolved of 'v
 | JNotResolved

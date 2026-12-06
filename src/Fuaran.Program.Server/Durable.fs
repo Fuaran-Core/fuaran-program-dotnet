@@ -1484,7 +1484,13 @@ module Durable =
     /// its PLAN ACTOR (Phase 2222, D63), for the acts its plan performs, and
     /// its REFRESHING READER (Phase 2579, D86), for the reads that refresh
     /// what they read first — together the run's `PlanRecorders`.
-    let internal runGuarded
+    ///
+    /// `boundary` is asked at the handler's phase boundary (Phase 2970, D90),
+    /// over the witness this run built and the planned store: its breaches
+    /// halt the plan there, so the run performs nothing and rolls back, and
+    /// they are returned beside the outcome. `runGuarded` asks nothing.
+    let internal runGuardedAt
+        (boundary: ProgramWitness<'Node, 'Op, 'Walk, 'Position> -> ServerStore<'Node, 'Store> -> InvariantBreach list)
         (witnessOf: PlanRecorders -> ProgramWitness<'Node, 'Op, 'Walk, 'Position>)
         (services: DurableServices)
         (invocation: string)
@@ -1495,7 +1501,7 @@ module Durable =
         (nodeId: string)
         (handler: Handler<'Action, 'Op>)
         (store: ServerStore<'Node, 'Store>)
-        : DurableOutcome<'Node, 'Store, 'Op, 'Effect>
+        : DurableOutcome<'Node, 'Store, 'Op, 'Effect> * InvariantBreach list
               when 'Position :> IDispatchPosition<'Action, 'Expr, 'Store, 'Effect>
         =
         // Mutable for one reason (Phase 2793, D70): a standing condition that
@@ -2265,9 +2271,12 @@ module Durable =
         // dies performs nothing — a compensation is attempted before it is
         // performed, and nothing a dead process attempts lands — which is the
         // line between the two.
-        let outcome =
+        let outcome, breaches =
             try
-                Handler.runWith witness journalling performing resolve nodeId handler store
+                let outcome, _, breaches =
+                    Handler.runPlannedAt (boundary witness) witness journalling performing resolve nodeId handler store
+
+                outcome, breaches
             with _ ->
                 let owed = compensateOnExit ()
 
@@ -2340,7 +2349,72 @@ module Durable =
           Retryable = toRetry
           Remade = List.ofSeq remade
           Compensated = List.ofSeq compensated
-          Uncompensated = List.ofSeq uncompensated }
+          Uncompensated = List.ofSeq uncompensated },
+        breaches
+
+    /// `runGuardedAt` with nothing asked at the phase boundary: the run every
+    /// durable entry point made before Phase 2970, unchanged.
+    let internal runGuarded
+        (witnessOf: PlanRecorders -> ProgramWitness<'Node, 'Op, 'Walk, 'Position>)
+        (services: DurableServices)
+        (invocation: string)
+        (registry: ServerEffectRegistry)
+        (performance: OpPerformance<'Node, 'Op>)
+        (opRefusal: unit -> string option)
+        (resolve: string -> Result<Fuaran.Core.Table, Fuaran.Compute.EvalError>)
+        (nodeId: string)
+        (handler: Handler<'Action, 'Op>)
+        (store: ServerStore<'Node, 'Store>)
+        : DurableOutcome<'Node, 'Store, 'Op, 'Effect>
+              when 'Position :> IDispatchPosition<'Action, 'Expr, 'Store, 'Effect>
+        =
+        runGuardedAt
+            (fun _ _ -> [])
+            witnessOf
+            services
+            invocation
+            registry
+            performance
+            opRefusal
+            resolve
+            nodeId
+            handler
+            store
+        |> fst
+
+    /// **`runWith`, with the program's declared invariants checked at the
+    /// durable boundary** (Phase 2970, D85 §4, D90): every invariant, both
+    /// forms, against the planned state at the handler's phase boundary — the
+    /// same boundary `Handler.runPlannedChecked` checks, reached through the
+    /// journalled run. A breach performs nothing, journals no perform record,
+    /// and rolls the run back; nothing about the check is journaled, since it
+    /// reads only the plan, and a replay of the invocation reaches the same
+    /// breach. The breaches are returned beside the unchanged
+    /// `DurableOutcome`. With nothing declared it is `runWith`.
+    let runChecked
+        (witness: ProgramWitness<'Node, 'Op, 'Walk, #IDispatchPosition<'Action, 'Expr, 'Store, 'Effect>>)
+        (invariants: Invariant<'Expr, 'Op> list)
+        (services: DurableServices)
+        (invocation: string)
+        (registry: ServerEffectRegistry)
+        (performance: OpPerformance<'Node, 'Op>)
+        (resolve: string -> Result<Fuaran.Core.Table, Fuaran.Compute.EvalError>)
+        (nodeId: string)
+        (handler: Handler<'Action, 'Op>)
+        (store: ServerStore<'Node, 'Store>)
+        : DurableOutcome<'Node, 'Store, 'Op, 'Effect> * InvariantBreach list =
+        runGuardedAt
+            (fun witness planned -> Invariants.breaches witness invariants planned.Tree planned.Bindings)
+            (fun _ -> witness)
+            services
+            invocation
+            registry
+            performance
+            (fun () -> None)
+            resolve
+            nodeId
+            handler
+            store
 
     /// **Run one handler under deterministic replay, performing its ops as the
     /// placement declares** — `runGuarded` above with no control in force.

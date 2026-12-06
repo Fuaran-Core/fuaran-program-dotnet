@@ -465,7 +465,7 @@ module Undo =
     /// `PerformFailed` names the one that did not, with the ones before it
     /// run and not taken back — the perform-failure vocabulary, because this
     /// IS a handler run (`undo_residual_is_prefix`). The model's `undo_run`.
-    let run
+    let rec run
         (witness: ProgramWitness<'Node, 'Op, 'Walk, #IDispatchPosition<'Action, 'Expr, 'Store, 'Effect>>)
         (registry: ServerEffectRegistry)
         (performance: OpPerformance<'Node, 'Op>)
@@ -474,6 +474,26 @@ module Undo =
         (plan: UndoPlan<'Node, 'Op, 'Action>)
         (post: ServerStore<'Node, 'Store>)
         : Result<HandlerOutcome<'Node, 'Store, 'Op, 'Effect>, UndoRefusal> =
+        runAt
+            (fun undoing store -> Handler.runWith witness registry performance resolve nodeId undoing store, [])
+            witness
+            nodeId
+            plan
+            post
+        |> Result.map fst
+
+    /// `run` over the way the inverse handler is run: the plain run, or the
+    /// run checked at its phase boundary (Phase 2970).
+    and private runAt
+        (runHandler:
+            Handler<'Action, 'Op>
+                -> ServerStore<'Node, 'Store>
+                -> HandlerOutcome<'Node, 'Store, 'Op, 'Effect> * InvariantBreach list)
+        (witness: ProgramWitness<'Node, 'Op, 'Walk, #IDispatchPosition<'Action, 'Expr, 'Store, 'Effect>>)
+        (nodeId: string)
+        (plan: UndoPlan<'Node, 'Op, 'Action>)
+        (post: ServerStore<'Node, 'Store>)
+        : Result<HandlerOutcome<'Node, 'Store, 'Op, 'Effect> * InvariantBreach list, UndoRefusal> =
         if not plan.Committed then
             Error
                 { Code = UndoCode.UncommittedPlan
@@ -502,21 +522,56 @@ module Undo =
                         { Name = plan.Handler
                           Stages = [ Effect(ServerEffect.ApplyOps inverses) ] }
 
-                    let outcome =
-                        Handler.runWith witness registry performance resolve nodeId undoing post
+                    let outcome, breaches = runHandler undoing post
 
                     if outcome.Committed then
                         let bindings, diagnostics =
                             restoreBindings witness nodeId plan.Steps outcome.Store.Bindings
 
-                        Ok
+                        Ok(
                             { outcome with
                                 Store =
                                     { outcome.Store with
                                         Bindings = bindings }
-                                Diagnostics = outcome.Diagnostics @ diagnostics }
+                                Diagnostics = outcome.Diagnostics @ diagnostics },
+                            breaches
+                        )
                     else
-                        Ok outcome
+                        Ok(outcome, breaches)
+
+    /// `run`, with the program's declared invariants checked at the end of the
+    /// undo (D85 §4): the STATE-form invariants only, at the inverse handler's
+    /// phase boundary, against the tree the inverse ops leave. An undo that
+    /// would breach performs nothing and leaves the state as it was before the
+    /// undo (`Handler.runWithChecked`; the outcome is uncommitted and no
+    /// binding is restored), and the breaches are returned beside it. Store
+    /// forms are not read here: an undo restores the compute stages' bindings
+    /// after its boundary, so the boundary's bindings are not the ones it
+    /// leaves. The refusals before anything runs are `run`'s, unchanged.
+    let runChecked
+        (witness: ProgramWitness<'Node, 'Op, 'Walk, #IDispatchPosition<'Action, 'Expr, 'Store, 'Effect>>)
+        (invariants: Invariant<'Expr, 'Op> list)
+        (registry: ServerEffectRegistry)
+        (performance: OpPerformance<'Node, 'Op>)
+        (resolve: string -> Result<Fuaran.Core.Table, Fuaran.Compute.EvalError>)
+        (nodeId: string)
+        (plan: UndoPlan<'Node, 'Op, 'Action>)
+        (post: ServerStore<'Node, 'Store>)
+        : Result<HandlerOutcome<'Node, 'Store, 'Op, 'Effect> * InvariantBreach list, UndoRefusal> =
+        let stateForms =
+            invariants
+            |> List.filter (fun invariant ->
+                match invariant.Condition with
+                | InvariantCondition.OverState _ -> true
+                | InvariantCondition.OverStore _ -> false)
+
+        runAt
+            (fun undoing store ->
+                Handler.runWithChecked witness stateForms registry performance resolve nodeId undoing store)
+            witness
+            nodeId
+            plan
+            post
 
     /// Human-readable, log-safe rendering of a refusal: the code, the step's
     /// ordinal and the reason — a capability, or the domain's own reason.

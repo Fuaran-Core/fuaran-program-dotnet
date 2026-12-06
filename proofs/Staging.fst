@@ -1595,6 +1595,253 @@ let plan_halt_performs_nothing (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (
   plan_pure w reg reg.r_perf node_id stages (start s)
 
 (* ───────────────────────────────────────────────────────────────────
+   DECLARED INVARIANTS AT THE PHASE BOUNDARY (Phase 2970, DECISIONS.md
+   D85 and D90)
+
+   The check is composed around the handler, at the one `if` that is the
+   phase boundary: after the plan, before the perform phase. Nothing
+   above moves — `run_planned` and `run` are untouched, and
+   `run_planned_checked` is a second composition of the same `plan`,
+   `perform` and `finish`. Both forms are read against the PLANNED state:
+   a store-form condition resolved against the planned bindings through
+   the dispatch axis's resolver (`dc_resolve`, `ExprWitness.Resolve`), a
+   state-form guard op applied to the planned tree through `w_apply`,
+   its answer discarded (D85 §5). A breach is a plan-phase halt on D8's
+   own terms: the plan is not performed, the handler rolls back to its
+   entry store, and the breaches stand beside the outcome.
+   ─────────────────────────────────────────────────────────────────── *)
+
+/// F#: `InvariantCondition<'Expr, 'Op>` (D85 §2).
+type condition (e: Type0) (o: Type0) =
+  | OverStore : cond: e -> condition e o
+  | OverState : op: o -> condition e o
+
+/// F#: `Invariant<'Expr, 'Op>`.
+type invariant (e: Type0) (o: Type0) = {
+  i_name: string;
+  i_condition: condition e o;
+}
+
+/// F#: `InvariantReading`: the store form's three readings, and the
+/// state form's refusal with its reason verbatim (production reads the
+/// reason's class through `OpRefusal.parse`, D73).
+type reading (v: Type0) =
+  | NotTrue : value: v -> reading v
+  | Unresolved : reading v
+  | Erroring : message: string -> reading v
+  | RefusedWith : reason: string -> reading v
+
+/// F#: `InvariantBreach`.
+type breach (v: Type0) = {
+  br_name: string;
+  br_reading: reading v;
+}
+
+/// What the boundary check reads: the declaration, and the dispatch
+/// axis's resolver and truth test for its store form. The resolver is
+/// `ExprWitness.Resolve` over the bindings, a domain arrow exactly as
+/// `w_apply` is; the truth test is the core's `jv = JBool true`, an arrow
+/// because `v` is abstract here (as `BoundedFold.w_is_true`).
+noeq type declarations (b: Type0) (v: Type0) (e: Type0) (o: Type0) = {
+  dc_list: list (invariant e o);
+  dc_resolve: b -> e -> resolution v;
+  dc_is_true: v -> bool;
+}
+
+/// One invariant against one planned store: `ONone` when it holds.
+let read_invariant (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a: Type0) (#eff: Type0) (#d: Type0) (#e: Type0)
+                   (w: witness t b v o q a eff d) (dc: declarations b v e o) (s: store t b) (inv: invariant e o)
+  : opt (breach v) =
+  match inv.i_condition with
+  | OverStore c ->
+    (match dc.dc_resolve s.st_bindings c with
+     | Resolved x -> if dc.dc_is_true x then ONone else OSome { br_name = inv.i_name; br_reading = NotTrue x }
+     | NotResolved -> OSome { br_name = inv.i_name; br_reading = Unresolved }
+     | Errored m -> OSome { br_name = inv.i_name; br_reading = Erroring m })
+  | OverState op ->
+    (match w.w_apply op s.st_tree with
+     | ROk _ -> ONone
+     | RErr reason -> OSome { br_name = inv.i_name; br_reading = RefusedWith reason })
+
+/// F#: `Invariants.breaches` — every breach, in declaration order.
+let rec breaches_of (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a: Type0) (#eff: Type0) (#d: Type0) (#e: Type0)
+                    (w: witness t b v o q a eff d) (dc: declarations b v e o) (invs: list (invariant e o)) (s: store t b)
+  : Tot (list (breach v)) (decreases invs) =
+  match invs with
+  | [] -> []
+  | inv :: rest ->
+    (match read_invariant w dc s inv with
+     | ONone -> breaches_of w dc rest s
+     | OSome br -> br :: breaches_of w dc rest s)
+
+/// F#: `Handler.runPlannedChecked` — the plan; at the phase boundary, the
+/// check against the planned store when the plan completed; the perform
+/// phase only when the plan completed AND nothing breached; the outcome
+/// (`finish`), the trail, and the breaches. A breach marks the plan
+/// halted, so `finish` rolls it back exactly as a plan-phase halt.
+let run_planned_checked (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a: Type0) (#eff: Type0) (#d: Type0) (#p: Type0) (#e: Type0)
+                        (w: witness t b v o q a eff d) (reg: registry t v o q p) (dc: declarations b v e o)
+                        (node_id: string) (stages: list (stage a v o q)) (s: store t b)
+  : (outcome t b v o eff d & list (step t b o) & list (breach v)) =
+  let planned = plan w reg node_id stages (start s) in
+  let bs = if planned.ac_halted then [] else breaches_of w dc dc.dc_list planned.ac_store in
+  let final =
+    if planned.ac_halted then planned
+    else if Cons? bs then { planned with ac_halted = true }
+    else perform w reg (rev planned.ac_staged) planned in
+  (finish s final, rev final.ac_trail, bs)
+
+/// F#: `Handler.runWithChecked` — the checked run without the trail.
+let run_checked (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a: Type0) (#eff: Type0) (#d: Type0) (#p: Type0) (#e: Type0)
+                (w: witness t b v o q a eff d) (reg: registry t v o q p) (dc: declarations b v e o)
+                (node_id: string) (stages: list (stage a v o q)) (s: store t b)
+  : (outcome t b v o eff d & list (breach v)) =
+  let (out, _, bs) = run_planned_checked w reg dc node_id stages s in
+  (out, bs)
+
+// ─── the boundary theorems (ghost from here) ─────────────────────────
+
+/// Whether every invariant of a declaration HOLDS of a store: a store
+/// form's condition resolves to a value the truth test accepts, a state
+/// form's guard op applies. The specification, written without the
+/// check. Ghost.
+[@@ noextract_to "FSharp"]
+let rec hold (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a: Type0) (#eff: Type0) (#d: Type0) (#e: Type0)
+             (w: witness t b v o q a eff d) (dc: declarations b v e o) (invs: list (invariant e o)) (s: store t b)
+  : Tot bool (decreases invs) =
+  match invs with
+  | [] -> true
+  | inv :: rest ->
+    (match inv.i_condition with
+     | OverStore c ->
+       (match dc.dc_resolve s.st_bindings c with
+        | Resolved x -> dc.dc_is_true x && hold w dc rest s
+        | _ -> false)
+     | OverState op -> ROk? (w.w_apply op s.st_tree) && hold w dc rest s)
+
+/// **`breaches_nil_iff_hold`.** The boundary check reports nothing
+/// exactly when every declared invariant holds of the planned store.
+let rec breaches_nil_iff_hold (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a: Type0) (#eff: Type0) (#d: Type0) (#e: Type0)
+                              (w: witness t b v o q a eff d) (dc: declarations b v e o) (invs: list (invariant e o)) (s: store t b)
+  : Lemma (ensures (Nil? (breaches_of w dc invs s) <==> hold w dc invs s)) (decreases invs) =
+  match invs with
+  | [] -> ()
+  | _ :: rest -> breaches_nil_iff_hold w dc rest s
+
+/// **`breach_performs_nothing`** — lemma (b). When the plan completed
+/// and the declarations refuse the planned store, the handler performs
+/// NOTHING, under every performer at once: it rolls back to the entry
+/// store, does not commit, reports no capability performed, no patch, no
+/// notification and no client effect; it keeps the plan's diagnostics and
+/// findings as the record of what it planned; and it answers every breach
+/// of the planned store. `plan_halt_performs_nothing`'s statement, for
+/// the second way a plan can stop at the boundary.
+let breach_performs_nothing (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a: Type0) (#eff: Type0) (#d: Type0) (#p: Type0) (#e: Type0)
+                            (w: witness t b v o q a eff d) (reg: registry t v o q p) (dc: declarations b v e o)
+                            (node_id: string) (stages: list (stage a v o q)) (s: store t b)
+  : Lemma
+      (requires
+        (let planned = plan w reg node_id stages (start s) in
+         not planned.ac_halted /\ not (hold w dc dc.dc_list planned.ac_store)))
+      (ensures
+        (let planned = plan w reg node_id stages (start s) in
+         let (out, bs) = run_checked w reg dc node_id stages s in
+         out.oc_store == s /\
+         out.oc_committed == false /\
+         out.oc_performed == [] /\
+         out.oc_patches == [] /\
+         out.oc_notifications == [] /\
+         out.oc_client_effects == [] /\
+         out.oc_diagnostics == rev planned.ac_diagnostics /\
+         out.oc_findings == rev planned.ac_findings /\
+         bs == breaches_of w dc dc.dc_list planned.ac_store /\ Cons? bs)) =
+  let planned = plan w reg node_id stages (start s) in
+  plan_pure w reg reg.r_perf node_id stages (start s);
+  breaches_nil_iff_hold w dc dc.dc_list planned.ac_store
+
+/// **`checked_holding_is_run`.** When the plan halted on its own, or
+/// completed with the declarations accepting the planned store, the
+/// checked run IS the run — the outcome and the trail `run_planned`
+/// answers — and reports no breach.
+let checked_holding_is_run (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a: Type0) (#eff: Type0) (#d: Type0) (#p: Type0) (#e: Type0)
+                           (w: witness t b v o q a eff d) (reg: registry t v o q p) (dc: declarations b v e o)
+                           (node_id: string) (stages: list (stage a v o q)) (s: store t b)
+  : Lemma
+      (requires
+        (let planned = plan w reg node_id stages (start s) in
+         planned.ac_halted \/ hold w dc dc.dc_list planned.ac_store))
+      (ensures
+        (let (out, trail) = run_planned w reg node_id stages s in
+         run_planned_checked w reg dc node_id stages s == (out, trail, []))) =
+  let planned = plan w reg node_id stages (start s) in
+  breaches_nil_iff_hold w dc dc.dc_list planned.ac_store
+
+/// **`checked_undeclared_is_run`** — lemma (c). A program declaring no
+/// invariant runs EXACTLY the handler it ran before: the checked run is
+/// `run_planned`'s outcome and trail with no breach, so every theorem
+/// above is a statement about it, unchanged.
+let checked_undeclared_is_run (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a: Type0) (#eff: Type0) (#d: Type0) (#p: Type0) (#e: Type0)
+                              (w: witness t b v o q a eff d) (reg: registry t v o q p) (dc: declarations b v e o)
+                              (node_id: string) (stages: list (stage a v o q)) (s: store t b)
+  : Lemma
+      (requires dc.dc_list == [])
+      (ensures
+        (let (out, trail) = run_planned w reg node_id stages s in
+         run_planned_checked w reg dc node_id stages s == (out, trail, []))) =
+  checked_holding_is_run w reg dc node_id stages s
+
+/// Whether every staged call lands NOWHERE — an op stage, or a host call
+/// declaring no slot. Ghost.
+[@@ noextract_to "FSharp"]
+let rec lands_nowhere (#v: Type0) (#p: Type0) (calls: list (staged_call v p)) : Tot bool (decreases calls) =
+  match calls with
+  | [] -> true
+  | call :: rest -> LNowhere? call.sc_into && lands_nowhere rest
+
+/// The perform phase moves the store only by landing a result in a slot:
+/// over calls that land nowhere it leaves the store as the plan left it.
+let rec perform_nowhere_keeps_store (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a: Type0) (#eff: Type0) (#d: Type0) (#p: Type0)
+                                    (w: witness t b v o q a eff d) (reg: registry t v o q p)
+                                    (calls: list (staged_call v p)) (acc: accumulator t b v o eff d p)
+  : Lemma (requires lands_nowhere calls)
+          (ensures (perform w reg calls acc).ac_store == acc.ac_store)
+          (decreases calls) =
+  match calls with
+  | [] -> ()
+  | call :: rest ->
+    (match reg.r_perf call.sc_performer call.sc_args with
+     | RErr _ -> ()
+     | ROk result -> perform_nowhere_keeps_store w reg rest (land w call result acc))
+
+/// **`checked_commit_held_at_the_boundary`** — lemma (a), at the server.
+/// A checked handler that COMMITS had a plan the declarations accepted:
+/// every invariant held of the planned store, and no breach is reported.
+/// And where nothing the plan staged lands in a slot, the store it
+/// commits IS that planned store, so the declarations hold of the
+/// committed store too. That second clause has the hypothesis it needs
+/// and no weaker one: a host call's result lands in its slot AFTER the
+/// boundary, so a declaration over that slot is not read against the
+/// landed value (D90, "Not claimed").
+let checked_commit_held_at_the_boundary (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a: Type0) (#eff: Type0) (#d: Type0) (#p: Type0) (#e: Type0)
+                                        (w: witness t b v o q a eff d) (reg: registry t v o q p) (dc: declarations b v e o)
+                                        (node_id: string) (stages: list (stage a v o q)) (s: store t b)
+  : Lemma
+      (requires (let (out, _) = run_checked w reg dc node_id stages s in out.oc_committed))
+      (ensures
+        (let planned = plan w reg node_id stages (start s) in
+         let (out, bs) = run_checked w reg dc node_id stages s in
+         not planned.ac_halted /\
+         hold w dc dc.dc_list planned.ac_store /\
+         bs == [] /\
+         (lands_nowhere (rev planned.ac_staged) ==>
+            (out.oc_store == planned.ac_store /\ hold w dc dc.dc_list out.oc_store)))) =
+  let planned = plan w reg node_id stages (start s) in
+  breaches_nil_iff_hold w dc dc.dc_list planned.ac_store;
+  if not planned.ac_halted && hold w dc dc.dc_list planned.ac_store && lands_nowhere (rev planned.ac_staged)
+  then perform_nowhere_keeps_store w reg (rev planned.ac_staged) planned
+  else ()
+
+(* ───────────────────────────────────────────────────────────────────
    THE STAGED READ AND THE REPORT (Phase 2212; D34, D44, D45)
 
    Stated over ONE stage, which is where each arm lives: what an admitted

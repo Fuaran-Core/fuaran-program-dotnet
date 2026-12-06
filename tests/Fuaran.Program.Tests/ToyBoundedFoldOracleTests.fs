@@ -588,6 +588,136 @@ let private shapeOf (action: ToyAction) : string =
     | ActionView.Each _ -> "Each"
     | ActionView.Leaf _ -> "Leaf"
 
+// ─── Phase 2970 — the checked client run beside the model's `run_checked` ───
+//
+// The same corpus, threaded, through `BoundedActions.runChecked` and the
+// extraction's `run_checked` at the same declarations. The translations are
+// constructor for constructor, as above.
+
+type private ToyInvariant = Invariant<ToyExpr, ToyOp>
+
+let private modelInvariant (invariant: ToyInvariant) : BoundedFold.invariant<ToyExpr, ToyOp> =
+    { i_name = invariant.Name
+      i_condition =
+        match invariant.Condition with
+        | InvariantCondition.OverStore condition -> BoundedFold.OverStore condition
+        | InvariantCondition.OverState guard -> BoundedFold.OverState guard }
+
+/// A production breach in the model's shape. A client run reads no state
+/// form, so a `Refused` reading here is itself the divergence.
+let private modelBreach (b: InvariantBreach) : BoundedFold.breach<JVal> =
+    { b_name = b.Invariant
+      b_reading =
+        match b.Reading with
+        | InvariantReading.NotTrue value -> BoundedFold.NotTrue value
+        | InvariantReading.Unresolved -> BoundedFold.Unresolved
+        | InvariantReading.Errored message -> BoundedFold.Erroring message
+        | InvariantReading.Refused refusal -> BoundedFold.Erroring("a client run read a state form: " + string refusal) }
+
+/// Three declarations: one that holds and breaks as the corpus moves `ok` and
+/// `muted` (with a state form a client run must skip), the empty one, and one
+/// that breaches on every reading the store form has.
+let private holdingAndBreaking: ToyInvariant list =
+    [ { Name = "ok"
+        Condition = InvariantCondition.OverStore(Read "ok") }
+      { Name = "muted"
+        Condition = InvariantCondition.OverStore(Read "muted") }
+      { Name = "a state form, skipped by a client run"
+        Condition = InvariantCondition.OverState(Relabel("absent", "=never")) } ]
+
+let private everyReading: ToyInvariant list =
+    [ { Name = "constant"
+        Condition = InvariantCondition.OverStore(Const(JBool true)) }
+      { Name = "unresolved"
+        Condition = InvariantCondition.OverStore Missing }
+      { Name = "errored"
+        Condition = InvariantCondition.OverStore(Fail "boom") }
+      { Name = "not true"
+        Condition = InvariantCondition.OverStore(Const(JStr "yes")) } ]
+
+type private CheckedFold =
+    ToyInvariant list
+        -> HandlerArm<ToyStore, ToyEffect, int>
+        -> string
+        -> ToyAction
+        -> ToyStore
+        -> int
+        -> BoundedOutcome<ToyStore, ToyEffect> * int * InvariantBreach list
+
+let private checkedProduction: CheckedFold =
+    fun invariants arm nodeId action s placement ->
+        BoundedActions.runChecked toyWitness invariants arm nodeId action s placement
+
+/// The threaded comparison, from a seed every declaration above that CAN hold
+/// holds of: each step's store, effects, diagnostics, halt flag, placement and
+/// breaches must agree. Also how many steps breached and how many held, so a
+/// test can say the comparison reached both.
+let private checkedDivergences
+    (fold: CheckedFold)
+    (invariants: ToyInvariant list)
+    (prodArm: HandlerArm<ToyStore, ToyEffect, int>)
+    (modelArm: BoundedFold.handler_arm<JVal, ToyEffect, int>)
+    : string list * int * int =
+    let seed = Map.ofList [ "title", JStr "t"; "ok", JBool true; "muted", JBool true ]
+
+    let modelInvariants = invariants |> List.map modelInvariant
+
+    toyCorpus
+    |> List.fold
+        (fun (prodStore, modelStore, prodCount, modelCount, found, breached, held) (label, action) ->
+            let prod, prodCount', prodBreaches =
+                fold invariants prodArm "n1" action prodStore prodCount
+
+            let model, modelCount', modelBreaches =
+                BoundedFold.run_checked
+                    (toyModelWitnessIn prodStore)
+                    modelArm
+                    modelInvariants
+                    "n1"
+                    action
+                    modelStore
+                    modelCount
+
+            let prodState = prod.Store |> Map.toList
+            let modelState = model.o_store |> List.sortBy fst
+            let prodBreaches' = prodBreaches |> List.map modelBreach
+
+            let found' =
+                if
+                    prodState <> modelState
+                    || prod.Effects <> model.o_effects
+                    || (prod.Diagnostics |> List.map modelDiagnostic) <> model.o_diagnostics
+                    || prod.Halted <> model.o_halted
+                    || prodCount' <> modelCount'
+                    || prodBreaches' <> modelBreaches
+                then
+                    found
+                    @ [ sprintf
+                            "%s: store %A / %A, effects %A / %A, halted %b / %b, placement %d / %d, breaches %A / %A"
+                            label
+                            prodState
+                            modelState
+                            prod.Effects
+                            model.o_effects
+                            prod.Halted
+                            model.o_halted
+                            prodCount'
+                            modelCount'
+                            prodBreaches'
+                            modelBreaches ]
+                else
+                    found
+
+            let breached', held' =
+                if List.isEmpty prodBreaches then
+                    breached, held + 1
+                else
+                    breached + 1, held
+
+            prod.Store, model.o_store, prodCount', modelCount', found', breached', held')
+        (seed, Map.toList seed, 0, 0, [], 0, 0)
+    |> fun (_, _, _, _, found, breached, held) -> found, breached, held
+
 [<Tests>]
 let tests =
     testList
@@ -745,4 +875,56 @@ let tests =
               Expect.isNonEmpty
                   (toyDivergences closureInvoking carrying HandlerArm.inert (BoundedFold.inert_arm ()))
                   "a fold that invokes the closure a Ring carries MUST diverge from the proved model — a comparison that cannot lose is not evidence"
+          }
+
+          test
+              "the checked client run agrees with the model's run_checked, where it holds and where it breaches (Phase 2970)" {
+              for arm, modelArm, armName in
+                  [ HandlerArm.inert, BoundedFold.inert_arm (), "inert"
+                    toyArm, toyModelArm, "answering" ] do
+                  let found, breached, held =
+                      checkedDivergences checkedProduction holdingAndBreaking arm modelArm
+
+                  match found with
+                  | [] -> ()
+                  | first :: _ -> failtestf "the checked run and run_checked disagree (%s arm):\n%s" armName first
+
+                  // Not vacuous: the corpus breaches the declaration (it
+                  // writes `muted` false and `ok` true) and holds it too.
+                  Expect.isGreaterThan breached 0 (sprintf "a step breached at the %s arm" armName)
+                  Expect.isGreaterThan held 0 (sprintf "a step held at the %s arm" armName)
+          }
+
+          test
+              "with nothing declared, and at every reading a store form has, the checked run agrees with the model (Phase 2970)" {
+              let found, breached, _ = checkedDivergences checkedProduction [] toyArm toyModelArm
+
+              Expect.isEmpty found "the empty declaration diverged"
+              Expect.equal breached 0 "nothing declared, nothing breached"
+
+              let found, breached, held =
+                  checkedDivergences checkedProduction everyReading toyArm toyModelArm
+
+              Expect.isEmpty found "every reading diverged"
+              Expect.equal held 0 "every step breaches a declaration that cannot hold"
+              Expect.isGreaterThan breached 0 "every step breached"
+          }
+
+          test "GO RED: a checked run that keeps the breaching store loses the comparison (Phase 2970)" {
+              // The defect lemma (a) rules out: report the breach and keep the
+              // store the run reached.
+              let keeping: CheckedFold =
+                  fun invariants arm nodeId action s placement ->
+                      let outcome, placement' =
+                          BoundedActions.run toyWitness arm nodeId action s placement
+
+                      outcome,
+                      placement',
+                      Invariants.storeBreaches (DispatchPosition.fold toyWitness.Dispatch).Expr invariants outcome.Store
+
+              let found, _, _ = checkedDivergences keeping holdingAndBreaking toyArm toyModelArm
+
+              Expect.isNonEmpty
+                  found
+                  "a checked run that does not roll a breach back MUST diverge from the proved model — a comparison that cannot lose is not evidence"
           } ]

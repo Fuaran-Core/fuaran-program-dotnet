@@ -1260,6 +1260,162 @@ let private divergences (cases: StagingCase list) : string list =
               | Some report -> report
               | None -> () ]
 
+// ─── Phase 2970 — the checked handler run beside `run_planned_checked` ──────
+//
+// `Handler.runWithChecked` against the extraction's `run_checked` at the same
+// declarations, over the whole corpus at every failure position. The model's
+// declarations are built from the production ones constructor for
+// constructor; its store-form resolver is the toy's own `resolveWith` over the
+// bindings, and its refusal reason reaches production's shape through
+// `OpRefusal.parse`, the one reading production makes of it (D73).
+
+type private ToyInvariant = Invariant<ToyExpr, ToyOp>
+
+let private modelDeclarations (invariants: ToyInvariant list) : Staging.declarations<ToyStore, JVal, ToyExpr, ToyOp> =
+    { dc_list =
+        invariants
+        |> List.map (fun invariant ->
+            { Staging.i_name = invariant.Name
+              Staging.i_condition =
+                match invariant.Condition with
+                | InvariantCondition.OverStore condition -> Staging.OverStore condition
+                | InvariantCondition.OverState guard -> Staging.OverState guard })
+      dc_resolve =
+        fun bindings expr ->
+            match resolveWith (fun key -> Map.tryFind key bindings) expr with
+            | ExprResolution.Resolved value -> Staging.Resolved value
+            | ExprResolution.NotResolved -> Staging.NotResolved
+            | ExprResolution.Errored message -> Staging.Errored message
+      dc_is_true = fun value -> value = JBool true }
+
+let private productionBreach (b: Staging.breach<JVal>) : InvariantBreach =
+    { Invariant = b.br_name
+      Reading =
+        match b.br_reading with
+        | Staging.NotTrue value -> InvariantReading.NotTrue value
+        | Staging.Unresolved -> InvariantReading.Unresolved
+        | Staging.Erroring message -> InvariantReading.Errored message
+        | Staging.RefusedWith reason -> InvariantReading.Refused(OpRefusal.parse reason) }
+
+/// A declaration over the durable tree's `readout` (a state form, which the
+/// cases that touch `readout`, and every case over the loop tree, breach) and
+/// a store form that holds; and one that breaches on every reading.
+let private readoutIdle: ToyInvariant list =
+    [ { Name = "readout is idle"
+        Condition = InvariantCondition.OverState(Relabel("readout", "=idle")) }
+      { Name = "always"
+        Condition = InvariantCondition.OverStore(Const(JBool true)) } ]
+
+let private neverHolds: ToyInvariant list =
+    [ { Name = "unresolved"
+        Condition = InvariantCondition.OverStore Missing }
+      { Name = "errored"
+        Condition = InvariantCondition.OverStore(Fail "boom") }
+      { Name = "not true"
+        Condition = InvariantCondition.OverStore(Const(JStr "yes")) } ]
+
+type private CheckedRun =
+    { Run: Run
+      ProductionBreaches: InvariantBreach list
+      ModelBreaches: InvariantBreach list }
+
+type private CheckedHandler =
+    ToyInvariant list
+        -> ToyWitness
+        -> ServerEffectRegistry
+        -> OpPerformance<ToyNode, ToyOp>
+        -> (string -> Result<Table, Fuaran.Compute.EvalError>)
+        -> string
+        -> ToyHandler
+        -> ToyServerStore
+        -> ToyOutcome * InvariantBreach list
+
+let private checkedProduction: CheckedHandler =
+    fun invariants witness registry performance resolve nodeId handler store ->
+        Handler.runWithChecked witness invariants registry performance resolve nodeId handler store
+
+let private runChecked
+    (production: CheckedHandler)
+    (invariants: ToyInvariant list)
+    (case: StagingCase)
+    (failAt: int option)
+    : CheckedRun =
+    let productionLog = Log()
+    let modelLog = Log()
+    let productionScript = scripted productionLog failAt
+    let modelScript = scripted modelLog failAt
+
+    let outcome, breaches =
+        production
+            invariants
+            (witnessOf case)
+            (registryFor case productionScript)
+            (performanceOf case productionScript)
+            case.Resolve
+            "call"
+            case.Handler
+            case.Store
+
+    let modelRegistry' = registryFor case modelScript
+
+    let model, modelBreaches =
+        Staging.run_checked
+            (modelWitness (witnessOf case) modelRegistry' case.Resolve)
+            (modelRegistry (performanceOf case modelScript) case.Resolve modelRegistry')
+            (modelDeclarations invariants)
+            "call"
+            (case.Handler.Stages |> List.map modelStage)
+            { st_tree = case.Store.Tree
+              st_bindings = case.Store.Bindings }
+
+    { Run =
+        { Production = outcome
+          ProductionLog = List.ofSeq productionLog
+          ProductionHanded = List.ofSeq productionScript.Handed
+          Model = productionShaped model
+          ModelLog = List.ofSeq modelLog
+          ModelHanded = List.ofSeq modelScript.Handed }
+      ProductionBreaches = breaches
+      ModelBreaches = modelBreaches |> List.map productionBreach }
+
+let private allStagingCases () : StagingCase list =
+    loopCases
+    @ durableCases
+    @ planHaltCases
+    @ opCases
+    @ guardCases
+    @ loadCases
+    @ stagedReadCases
+    @ reportCases
+
+/// Every divergence of the checked run from the model's, over the whole corpus
+/// at every failure position, and how many runs breached and how many held.
+let private checkedDivergences (production: CheckedHandler) (invariants: ToyInvariant list) =
+    let runs =
+        [ for c in allStagingCases () do
+              for failAt in positions c do
+                  yield c, failAt, runChecked production invariants c failAt ]
+
+    let found =
+        [ for c, failAt, checkedRun in runs do
+              match divergence c failAt checkedRun.Run with
+              | Some report -> yield report
+              | None ->
+                  if checkedRun.ProductionBreaches <> checkedRun.ModelBreaches then
+                      yield
+                          sprintf
+                              "%s (%s), failure at %A: the breaches differ\n  production: %A\n  model:      %A"
+                              c.Name
+                              c.Origin
+                              failAt
+                              checkedRun.ProductionBreaches
+                              checkedRun.ModelBreaches ]
+
+    let breached =
+        runs |> List.filter (fun (_, _, r) -> not (List.isEmpty r.ProductionBreaches))
+
+    found, List.length breached, List.length runs - List.length breached
+
 // ─── The tests ──────────────────────────────────────────────────────────────
 
 [<Tests>]
@@ -1674,6 +1830,68 @@ let stagingTests =
               | None ->
                   failtest
                       "the comparison harness did not report a performer that lied — a harness that cannot lose is not evidence"
+          }
+
+          test "the checked handler run agrees with the model's run_checked at every failure position (Phase 2970)" {
+              let found, breached, held = checkedDivergences checkedProduction readoutIdle
+              expectNoDivergence "the checked handler run" found
+              Expect.isGreaterThan breached 0 "a run breached at its phase boundary"
+              Expect.isGreaterThan held 0 "a run held at its phase boundary"
+
+              // A breach performs nothing (`breach_performs_nothing`): asked
+              // directly of production, at a case that stages host calls.
+              let c =
+                  loopCases |> List.find (fun c -> c.Functions = [ "first"; "second"; "third" ])
+
+              let r = runChecked checkedProduction readoutIdle c None
+              Expect.isNonEmpty r.ProductionBreaches "the loop tree has no readout, so the state form refuses"
+              Expect.isEmpty r.Run.ProductionLog "a breach at the boundary asked no performer"
+              Expect.isFalse r.Run.Production.Committed "a breach at the boundary does not commit"
+
+              Expect.equal
+                  (render r.Run.Production.Store.Tree, r.Run.Production.Store.Bindings)
+                  (render c.Store.Tree, c.Store.Bindings)
+                  "a breach at the boundary leaves the entry store"
+          }
+
+          test
+              "with nothing declared, and at every reading a store form has, the checked handler run agrees with the model (Phase 2970)" {
+              let found, breached, _ = checkedDivergences checkedProduction []
+              expectNoDivergence "the checked handler run, nothing declared" found
+              Expect.equal breached 0 "nothing declared, nothing breached"
+
+              // Nothing declared IS the unchecked run (`checked_undeclared_is_run`).
+              for c in allStagingCases () do
+                  let checkedRun = runChecked checkedProduction [] c None
+
+                  Expect.equal
+                      (projectionOf checkedRun.Run.Production)
+                      (projectionOf (runCase c None).Production)
+                      c.Name
+
+              // A declaration that cannot hold breaches every run whose plan
+              // completed; a run whose plan halted is not checked
+              // (`checked_holding_is_run`), so those alone hold here.
+              let found, breached, _ = checkedDivergences checkedProduction neverHolds
+              expectNoDivergence "the checked handler run, every reading" found
+              Expect.isGreaterThan breached 0 "a run breached every reading"
+          }
+
+          test "GO RED: a checked handler run that performs past a breach loses the comparison (Phase 2970)" {
+              // The defect `breach_performs_nothing` rules out: report the
+              // breach and run the handler anyway.
+              let performing: CheckedHandler =
+                  fun invariants witness registry performance resolve nodeId handler store ->
+                      let _, breaches =
+                          Handler.runWithChecked witness invariants registry performance resolve nodeId handler store
+
+                      Handler.runWith witness registry performance resolve nodeId handler store, breaches
+
+              let found, _, _ = checkedDivergences performing readoutIdle
+
+              Expect.isNonEmpty
+                  found
+                  "a checked run that performs past a breach MUST diverge from the proved model — a comparison that cannot lose is not evidence"
           } ]
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -4293,4 +4511,302 @@ let stagedReadAndReportTests =
                   (modelRecorded elsewhere entries archived)
                   (productionRecorded entries archived)
                   "the harness did not notice a model keyed on the wrong address"
+          } ]
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  Phase 2970 — declared invariants at the server placements, at the toy.
+//
+//  The declaration's validation, the check on the initial state, the session's
+//  per-handler and per-event checks, the durable boundary and the end of an
+//  undo, each over the guard composition, where a CHECK relabel is a guard.
+// ═══════════════════════════════════════════════════════════════════════════
+
+let private stateInvariant (name: string) (guard: ToyOp) : ToyInvariant =
+    { Name = name
+      Condition = InvariantCondition.OverState guard }
+
+let private storeInvariant (name: string) (condition: ToyExpr) : ToyInvariant =
+    { Name = name
+      Condition = InvariantCondition.OverStore condition }
+
+let private readoutStaysIdle =
+    [ stateInvariant "readout is idle" (Relabel("readout", "=idle")) ]
+
+let private touchReadout: ToyHandler =
+    { Name = "touch-readout"
+      Stages = [ Effect(ServerEffect.ApplyOps [ touch "readout" ]) ] }
+
+let private touchRefresh: ToyHandler =
+    { Name = "touch-refresh"
+      Stages = [ Effect(ServerEffect.ApplyOps [ touch "refresh" ]) ] }
+
+let private sessionServices =
+    ServerServices.createPermissive guardedWitness
+    |> ServerServices.withHandler "/readout" touchReadout
+    |> ServerServices.withHandler "/refresh" touchRefresh
+
+let private ring (endpoint: string) : ToyAction = Ring(endpoint, false, ignore)
+
+let private openSession (invariants: ToyInvariant list) (store: ToyStore) =
+    match ServerSession.initChecked invariants sessionServices store durableTree with
+    | Ok session -> session
+    | Error breaches -> failtestf "the initial state breached: %A" breaches
+
+[<Tests>]
+let declaredInvariantTests =
+    testList
+        "Phase 2970 - declared invariants at the server placements, at the toy witness"
+        [ test "a declaration is validated by position, never echoing a name" {
+              let declared =
+                  [ stateInvariant "" (Relabel("readout", "=idle"))
+                    stateInvariant (String.replicate (Invariants.MaxNameLength + 1) "n") (Relabel("readout", "=idle"))
+                    storeInvariant "ok" (Read "ok")
+                    storeInvariant "ok" (Read "ok")
+                    stateInvariant "an edit" (touch "readout") ]
+
+              let defects = Invariants.validate guardedWitness.State declared
+
+              Expect.equal
+                  defects
+                  [ InvariantDeclarationDefect.EmptyName 0
+                    InvariantDeclarationDefect.NameTooLong 1
+                    InvariantDeclarationDefect.RepeatedName(3, 2)
+                    InvariantDeclarationDefect.NotAGuard 4 ]
+                  "each defect, in declaration order"
+
+              Expect.equal
+                  (defects |> List.map InvariantDeclarationDefect.token)
+                  [ "invariant-name-empty"
+                    "invariant-name-too-long"
+                    "invariant-name-repeated"
+                    "invariant-not-a-guard" ]
+                  "the stable tokens"
+
+              Expect.isEmpty
+                  (Invariants.validate guardedWitness.State (readoutStaysIdle @ [ storeInvariant "ok" (Read "ok") ]))
+                  "a well-formed declaration has no defect"
+          }
+
+          test "a session whose initial state breaches is refused, naming every breach" {
+              let busy =
+                  { durableTree with
+                      Children = [ leaf "refresh" "refresh"; leaf "readout" "busy" ] }
+
+              match ServerSession.initChecked readoutStaysIdle sessionServices Map.empty busy with
+              | Ok _ -> failtest "a breaching initial state opened a session"
+              | Error breaches ->
+                  Expect.equal (breaches |> List.map _.Invariant) [ "readout is idle" ] "the breach names its invariant"
+
+                  match breaches with
+                  | [ { Reading = InvariantReading.Refused refusal } ] ->
+                      Expect.equal refusal.Class OpRefusalClass.Refused "a guard that answers false is a refusal"
+                  | other -> failtestf "expected one refused reading, got %A" other
+
+              match
+                  ServerSession.initChecked
+                      [ storeInvariant "ok" (Read "ok") ]
+                      sessionServices
+                      (Map.ofList [ "ok", JBool true ])
+                      durableTree
+              with
+              | Ok session ->
+                  Expect.equal session.Store (Map.ofList [ "ok", JBool true ]) "the session opens on its store"
+              | Error breaches -> failtestf "a holding initial state was refused: %A" breaches
+          }
+
+          test "a handler that would breach performs nothing and rolls itself back; the event carries on" {
+              let session = openSession readoutStaysIdle Map.empty
+
+              let session', output, breaches =
+                  ServerSession.dispatchChecked readoutStaysIdle session "call" (ring "/readout")
+
+              Expect.isFalse output.Committed "the event reports the handler that rolled back"
+              Expect.equal (render session'.BaseTree) (render durableTree) "the tree is as the session opened"
+
+              match breaches with
+              | [ Some "touch-readout", [ { Invariant = "readout is idle" } ] ] -> ()
+              | other -> failtestf "expected the handler's breach by its name, got %A" other
+
+              // A handler that holds commits as the unchecked one does.
+              let checkedSession, checkedOutput, none =
+                  ServerSession.dispatchChecked readoutStaysIdle session "call" (ring "/refresh")
+
+              let plainSession, plainOutput =
+                  ServerSession.dispatch session "call" (ring "/refresh")
+
+              Expect.isEmpty none "nothing breached"
+              Expect.isTrue checkedOutput.Committed "the holding handler committed"
+              Expect.equal (render checkedSession.BaseTree) (render plainSession.BaseTree) "the same tree"
+              Expect.equal checkedOutput.Ops plainOutput.Ops "the same diff"
+          }
+
+          test
+              "an event whose run breaches a store form rolls back to the last checked state, behind any committed handler" {
+              let okay = [ storeInvariant "ok" (Read "ok") ]
+              let session = openSession okay (Map.ofList [ "ok", JBool true ])
+
+              // The handler commits, and its edit stands; the event's own write
+              // breaches, so the bindings are the ones the handler left.
+              let session', output, breaches =
+                  ServerSession.dispatchChecked
+                      okay
+                      session
+                      "call"
+                      (Seq [ ring "/refresh"; Put("ok", Some(JBool false), None) ])
+
+              Expect.equal session'.Store (Map.ofList [ "ok", JBool true ]) "the bindings are the last checked ones"
+              Expect.isFalse output.Committed "the event reports itself uncommitted"
+              Expect.isEmpty output.ClientEffects "and emits nothing"
+
+              Expect.notEqual
+                  (render session'.BaseTree)
+                  (render durableTree)
+                  "the committed handler's edit stands: the rollback never passes a committed handler"
+
+              match breaches with
+              | [ None,
+                  [ { Invariant = "ok"
+                      Reading = InvariantReading.NotTrue(JBool false) } ] ] -> ()
+              | other -> failtestf "expected the event's breach, got %A" other
+
+              // Nothing declared: the checked step IS the step.
+              let plainSession, plainOutput =
+                  ServerSession.dispatch session "call" (Seq [ ring "/refresh"; Put("ok", Some(JBool false), None) ])
+
+              let checkedSession, checkedOutput, none =
+                  ServerSession.dispatchChecked
+                      []
+                      session
+                      "call"
+                      (Seq [ ring "/refresh"; Put("ok", Some(JBool false), None) ])
+
+              Expect.isEmpty none "nothing declared, nothing breached"
+              Expect.equal checkedSession.Store plainSession.Store "the same bindings"
+              Expect.equal checkedOutput.Committed plainOutput.Committed "the same verdict"
+              Expect.equal checkedOutput.Ops plainOutput.Ops "the same diff"
+          }
+
+          test "the durable boundary: a breach performs and journals nothing; nothing declared is the durable run" {
+              let performed = Log()
+
+              let registry =
+                  ServerEffectRegistry.denyAll
+                  |> ServerEffectRegistry.register "audit" (fun _ ->
+                      performed.Add "audit"
+                      Ok(JStr "noted"))
+                  |> ServerEffectRegistry.permissive
+
+              let handler: ToyHandler =
+                  { Name = "audit-then-touch"
+                    Stages =
+                      [ Effect(ServerEffect.HostCall("audit", JStr "note", None))
+                        Effect(ServerEffect.ApplyOps [ touch "readout" ]) ] }
+
+              let services () =
+                  DurableServices.create |> DurableServices.withJournal (Journal.inMemory ())
+
+              let outcome, breaches =
+                  Durable.runChecked
+                      guardedWitness
+                      readoutStaysIdle
+                      (services ())
+                      "inv"
+                      registry
+                      OpPerformance.InMemory
+                      Fuaran.Compute.DataFrame.noResolve
+                      "call"
+                      handler
+                      durableStore
+
+              Expect.isNonEmpty breaches "the planned state breaches"
+              Expect.isFalse outcome.Outcome.Committed "the run rolled back"
+              Expect.isEmpty outcome.Invoked "no performer was invoked"
+              Expect.isEmpty performed "the host call did not run"
+
+              let checkedRun, none =
+                  Durable.runChecked
+                      guardedWitness
+                      []
+                      (services ())
+                      "inv"
+                      registry
+                      OpPerformance.InMemory
+                      Fuaran.Compute.DataFrame.noResolve
+                      "call"
+                      handler
+                      durableStore
+
+              let plain =
+                  Durable.runWith
+                      guardedWitness
+                      (services ())
+                      "inv"
+                      registry
+                      OpPerformance.InMemory
+                      Fuaran.Compute.DataFrame.noResolve
+                      "call"
+                      handler
+                      durableStore
+
+              Expect.isEmpty none "nothing declared, nothing breached"
+              Expect.equal (projectionOf checkedRun.Outcome) (projectionOf plain.Outcome) "the same outcome"
+              Expect.equal checkedRun.Invoked plain.Invoked "the same invocations"
+          }
+
+          test "the end of an undo: a breaching undo leaves the state as before it; a holding one is the undo" {
+              let forward, plan =
+                  Handler.runPlanned
+                      guardedWitness
+                      (ServerEffectRegistry.permissive ServerEffectRegistry.denyAll)
+                      OpPerformance.InMemory
+                      Fuaran.Compute.DataFrame.noResolve
+                      "call"
+                      touchRefresh
+                      durableStore
+
+              Expect.isTrue forward.Committed "the forward run committed"
+
+              let undo invariants =
+                  Undo.runChecked
+                      guardedWitness
+                      invariants
+                      (ServerEffectRegistry.permissive ServerEffectRegistry.denyAll)
+                      OpPerformance.InMemory
+                      Fuaran.Compute.DataFrame.noResolve
+                      "call"
+                      plan
+                      forward.Store
+
+              // The undo would put `refresh` back; a declaration that it stays
+              // touched refuses that, and a store form is not read here.
+              let staysTouched =
+                  [ stateInvariant "refresh stays touched" (Relabel("refresh", "=refresh-touched"))
+                    storeInvariant "never read at an undo" Missing ]
+
+              match undo staysTouched with
+              | Error refusal -> failtestf "the undo was refused before running: %A" refusal
+              | Ok(outcome, breaches) ->
+                  Expect.equal (breaches |> List.map _.Invariant) [ "refresh stays touched" ] "the state form alone"
+                  Expect.isFalse outcome.Committed "the undo rolled back"
+
+                  Expect.equal
+                      (render outcome.Store.Tree)
+                      (render forward.Store.Tree)
+                      "the state is as it was before the undo"
+
+              let plain =
+                  Undo.run
+                      guardedWitness
+                      (ServerEffectRegistry.permissive ServerEffectRegistry.denyAll)
+                      OpPerformance.InMemory
+                      Fuaran.Compute.DataFrame.noResolve
+                      "call"
+                      plan
+                      forward.Store
+
+              match undo readoutStaysIdle, plain with
+              | Ok(outcome, []), Ok expected ->
+                  Expect.equal (projectionOf outcome) (projectionOf expected) "a holding undo is the undo"
+                  Expect.equal (render outcome.Store.Tree) (render durableTree) "and it undid the edit"
+              | other -> failtestf "expected a holding undo, got %A" other
           } ]

@@ -1119,7 +1119,10 @@ module Handler =
     /// — which a composition with no dispatch axis cannot hold — and for a
     /// landing slot, which such a composition has no channel for. The
     /// model's `run_planned`.
-    let runPlanned
+    ///
+    /// Since Phase 2970 the body is `runPlannedAt` below, at the boundary that
+    /// reads nothing: the run a program declaring no invariant runs, exactly.
+    let rec runPlanned
         (witness: ProgramWitness<'Node, 'Op, 'Walk, #IDispatchPosition<'Action, 'Expr, 'Store, 'Effect>>)
         (registry: ServerEffectRegistry)
         (performance: OpPerformance<'Node, 'Op>)
@@ -1128,6 +1131,28 @@ module Handler =
         (handler: Handler<'Action, 'Op>)
         (store: ServerStore<'Node, 'Store>)
         : HandlerOutcome<'Node, 'Store, 'Op, 'Effect> * UndoPlan<'Node, 'Op, 'Action> =
+        let outcome, plan, _ =
+            runPlannedAt (fun _ -> []) witness registry performance resolve nodeId handler store
+
+        outcome, plan
+
+    /// The handler run with a CHECK at its phase boundary (Phase 2970, D90):
+    /// `boundary` is asked of the PLANNED store when the plan completed, and a
+    /// non-empty answer stops the run there as a plan-phase halt does — the
+    /// plan is not performed, the handler rolls back to its entry state, and
+    /// the answer is returned beside the outcome. The model's
+    /// `run_planned_checked` (`proofs/Staging.fst`); `runPlanned` is this at
+    /// the boundary that answers nothing (`checked_undeclared_is_run`).
+    and internal runPlannedAt
+        (boundary: ServerStore<'Node, 'Store> -> InvariantBreach list)
+        (witness: ProgramWitness<'Node, 'Op, 'Walk, #IDispatchPosition<'Action, 'Expr, 'Store, 'Effect>>)
+        (registry: ServerEffectRegistry)
+        (performance: OpPerformance<'Node, 'Op>)
+        (resolve: string -> Result<Fuaran.Core.Table, Fuaran.Compute.EvalError>)
+        (nodeId: string)
+        (handler: Handler<'Action, 'Op>)
+        (store: ServerStore<'Node, 'Store>)
+        : HandlerOutcome<'Node, 'Store, 'Op, 'Effect> * UndoPlan<'Node, 'Op, 'Action> * InvariantBreach list =
         let start =
             { Store = store
               Halted = false
@@ -1175,10 +1200,15 @@ module Handler =
 
         // The phase boundary. Nothing external has run above this line, and
         // nothing below it can be undone — which is the entire content of the
-        // atomicity decision, in one `if`.
+        // atomicity decision, in one `if`. A plan that completed is checked
+        // here (Phase 2970): a breach is a plan-phase halt on D8's own terms.
+        let breaches = if planned.Halted then [] else boundary planned.Store
+
         let final =
             if planned.Halted then
                 planned
+            elif not (List.isEmpty breaches) then
+                { planned with Halted = true }
             else
                 perform channel (List.rev planned.Staged) planned
 
@@ -1207,7 +1237,8 @@ module Handler =
               Flow = List.rev final.Flow
               Receipts = List.rev final.Receipts
               Findings = List.rev final.Findings },
-            plan
+            plan,
+            breaches
         else
             { Store = final.Store
               Committed = true
@@ -1222,7 +1253,58 @@ module Handler =
               Flow = List.rev final.Flow
               Receipts = List.rev final.Receipts
               Findings = List.rev final.Findings },
-            plan
+            plan,
+            breaches
+
+    /// `runPlanned` with the program's declared invariants checked at the
+    /// phase boundary (Phase 2970, DECISIONS.md D85, D90): every invariant,
+    /// both forms, against the PLANNED state — the tree the plan's ops left and
+    /// the bindings its compute stages wrote (`Invariants.breaches`). All
+    /// holding, the answer is `runPlanned`'s with no breach. Any breached, the
+    /// handler does not commit and performs nothing: the outcome a plan-phase
+    /// halt produces — the entry state, no patches, notifications or client
+    /// effects, `Performed` empty, the plan's diagnostics, flow and findings
+    /// kept — and every breach beside it, in declaration order
+    /// (`breach_performs_nothing`). `HandlerOutcome` does not move, so the
+    /// outcome document a caller receives reads `committed: false` and never
+    /// names an invariant (D85 §6). A host call's result lands in its slot
+    /// AFTER the boundary, so a store-form condition over that slot is not read
+    /// against the landed value (D90, "Not claimed").
+    let runPlannedChecked
+        (witness: ProgramWitness<'Node, 'Op, 'Walk, #IDispatchPosition<'Action, 'Expr, 'Store, 'Effect>>)
+        (invariants: Invariant<'Expr, 'Op> list)
+        (registry: ServerEffectRegistry)
+        (performance: OpPerformance<'Node, 'Op>)
+        (resolve: string -> Result<Fuaran.Core.Table, Fuaran.Compute.EvalError>)
+        (nodeId: string)
+        (handler: Handler<'Action, 'Op>)
+        (store: ServerStore<'Node, 'Store>)
+        : HandlerOutcome<'Node, 'Store, 'Op, 'Effect> * UndoPlan<'Node, 'Op, 'Action> * InvariantBreach list =
+        runPlannedAt
+            (fun planned -> Invariants.breaches witness invariants planned.Tree planned.Bindings)
+            witness
+            registry
+            performance
+            resolve
+            nodeId
+            handler
+            store
+
+    /// `runPlannedChecked` without the plan.
+    let runWithChecked
+        (witness: ProgramWitness<'Node, 'Op, 'Walk, #IDispatchPosition<'Action, 'Expr, 'Store, 'Effect>>)
+        (invariants: Invariant<'Expr, 'Op> list)
+        (registry: ServerEffectRegistry)
+        (performance: OpPerformance<'Node, 'Op>)
+        (resolve: string -> Result<Fuaran.Core.Table, Fuaran.Compute.EvalError>)
+        (nodeId: string)
+        (handler: Handler<'Action, 'Op>)
+        (store: ServerStore<'Node, 'Store>)
+        : HandlerOutcome<'Node, 'Store, 'Op, 'Effect> * InvariantBreach list =
+        let outcome, _, breaches =
+            runPlannedChecked witness invariants registry performance resolve nodeId handler store
+
+        outcome, breaches
 
     /// `runPlanned` without the plan: the outcome alone. The signature every
     /// placement called before Phase 1977, unchanged.

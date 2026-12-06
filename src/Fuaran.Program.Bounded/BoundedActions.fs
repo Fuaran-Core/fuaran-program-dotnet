@@ -155,9 +155,11 @@ type BoundedOutcome<'Store, 'Effect> =
         /// enclosing sequence ran, and `Diagnostics` ends with the refusal that
         /// says why. `Store` is the store AS OF THE HALT — the fold never rolls
         /// back; a placement that does is the handler, whose atomicity unit it
-        /// is (D8). `false` on every outcome the UI tier produces: none of its
-        /// arms views as a guard, and the model proves it never halts
-        /// (`ui_never_halts`). Under a witness declaring
+        /// is (D8). The model's own UI view (`ui_view`) has no guard, branch
+        /// or repeat, and `ui_never_halts` proves no outcome under THAT view
+        /// halts; it is a statement about the model's view, not about the
+        /// shipped UI witness, which since Phase 2107 views its `Require` and
+        /// `Choose` actions as the core's and so can halt. Under a witness declaring
         /// `RefusalReading.Halts` (Phase 2441) a refusal halts too, and the
         /// run `run` returns is SETTLED: `Store` is then the entry store and
         /// `Effects` is empty, with `Diagnostics` ending in the refusal — the
@@ -829,6 +831,37 @@ module BoundedActions =
         (s: 'Store)
         : BoundedOutcome<'Store, 'Effect> =
         run witness HandlerArm.inert nodeId action s () |> fst
+
+    /// `run`, then the program's declared invariants against the store it left
+    /// (Phase 2970, DECISIONS.md D85, D90): the check is composed AROUND the
+    /// fold, never inside it. Every STORE-form invariant is read
+    /// (`Invariants.storeBreaches`); a state-form one is the server boundary's.
+    /// When all hold, the answer is `run`'s, with no breach. When any is
+    /// breached the run rolls back WHOLE — the entry store and no effect,
+    /// whatever reading of a refusal the witness declared, because a breach is
+    /// not a step's refusal — with its diagnostics and `Halted` kept as the
+    /// record of what ran, its placement as the placement left it, and every
+    /// breach in declaration order beside it. An empty declaration, or one with
+    /// no store form, answers exactly `run`. The model's `run_checked`
+    /// (`proofs/BoundedFold.fst` section 10).
+    ///
+    /// The placement is not rolled back: what a placement accumulated is its
+    /// own, and a placement whose answers commit themselves (the server
+    /// session's handlers) rolls back to its own last checked state.
+    let runChecked
+        (witness: ProgramWitness<'Node, 'Op, 'Walk, #IDispatchPosition<'Action, 'Expr, 'Store, 'Effect>>)
+        (invariants: Invariant<'Expr, 'Op> list)
+        (arm: HandlerArm<'Store, 'Effect, 'Placement>)
+        (nodeId: string)
+        (action: 'Action)
+        (s: 'Store)
+        (placement: 'Placement)
+        : BoundedOutcome<'Store, 'Effect> * 'Placement * InvariantBreach list =
+        let outcome, p = run witness arm nodeId action s placement
+
+        match Invariants.storeBreaches (DispatchPosition.fold witness.Dispatch).Expr invariants outcome.Store with
+        | [] -> outcome, p, []
+        | breaches -> { outcome with Store = s; Effects = [] }, p, breaches
 
     // ─── The reversible fragment (Phase 1976) ───────────────────────────────
     //

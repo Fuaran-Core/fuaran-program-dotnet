@@ -267,6 +267,26 @@ placeholder through the state witness's `Substitute`, and an op sequence reading
 `Each` binds is refused before its first op plans. The policy and the demanded document read an op's
 reach over itself and every op beneath it, both arms and every substituted element included.
 
+### Declared invariants at the phase boundary
+
+A program's declared invariants (`DECISIONS.md` D85, D90; the vocabulary is `Fuaran.Program.Bounded`'s) are
+checked at the boundary of every unit, never between stages. `Handler.runPlannedChecked` /
+`Handler.runWithChecked` check every invariant against the PLANNED state once the plan completes, before the
+perform phase: a breach halts the plan there, so nothing is performed, the handler rolls back as a plan-phase
+halt does, and the breaches are returned beside the unchanged `HandlerOutcome`. `Durable.runChecked` is the
+same boundary inside the durable interpreter; the check reads only the plan, so nothing new is journaled and a
+replay reaches the same verdict. `Undo.runChecked` checks the state forms at the inverse handler's boundary,
+so an undo that would breach leaves the state as it was before it. At the session, `ServerSession.initChecked`
+refuses an initial state that breaches, and `ServerSession.dispatchChecked` checks each handler an event
+reaches at its own boundary and the event's final store before the commit; an event that breaches rolls its
+bindings back to the LAST CHECKED STATE (the store the last committed handler left, or the entry store), never
+past a handler that committed, reports itself uncommitted and emits no client effect, and the breach record
+names each unit (`Some handler`, or `None` for the event). With nothing declared each is its unchecked entry
+point. What is not claimed: the check reads the plan, so a host call's result that lands in a binding slot
+after the boundary is not re-checked, and a durable plan act performed while planning stands as it does under
+a plan-phase halt. `proofs/Staging.fst` proves the boundary (`breach_performs_nothing`,
+`checked_commit_held_at_the_boundary`).
+
 The question the note left open — **idempotency on replay** — is answered by the second interpreter
 below, and answered with its boundary attached rather than in general. The note itself
 ([`docs/server-handler-atomicity.md`](../../docs/server-handler-atomicity.md)) remains the record of

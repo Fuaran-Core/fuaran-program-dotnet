@@ -313,10 +313,12 @@ the UI witness — each statement says what it said. The reading, and what it bu
 
 `ui_view_no_require` and `ui_view_no_flow` prove the UI witness's `View` produces no `VRequire`, no
 `VChoose` and no `VRepeat` at any depth, `ui_witness` declares `Continues`, and `ui_never_halts` is
-the corollary: the UI tier never halts, so a leaf's refusal is a diagnostic and the chain carries
-on, exactly as before either shape or the declaration existed. It is these lemmas, not a convention,
-that let `run_total`, `run_no_closure`, `chain_homomorphism` and `reserved_untouched` keep their
-pre-1967 statements word for word.
+the corollary: no outcome under the MODEL's UI view halts, so a leaf's refusal is a diagnostic and the
+chain carries on, exactly as before either shape or the declaration existed. It is these lemmas, not a
+convention, that let `run_total`, `run_no_closure`, `chain_homomorphism` and `reserved_untouched` keep their
+pre-1967 statements word for word. All of this is about the model's fourteen-arm `ui_view`, not the shipped
+UI witness: since Phase 2107 that witness's adapter views its `Require` and `Choose` actions as the core's,
+so a shipped UI run can halt, and no theorem here says otherwise of it.
 
 ### 12. `halting_run_all_or_nothing` / `halted_ends_with_refusal` / `continuing_run_is_fold` — the halting reading (Phase 2441)
 
@@ -458,6 +460,21 @@ arrow reads the state; `GridWitnessTests` (Phase 2186) pins it, with the unresol
 refusals, the demanded document's `values`, the `non-literal-write` classification and the argument
 policy's read of the value's reach.
 
+### 13. `run_checked_preserves_invariants` / `run_checked_breach_rolls_back` / `run_checked_undeclared_is_run` — declared invariants around the client run (Phase 2970)
+
+A program may declare invariants (`DECISIONS.md` D85, D90). The check is COMPOSED AROUND the fold, never
+inside it: `run_checked` is `run_action` followed by `store_breaches` over the store the run returned, and
+on any breach the entry store with no effect, the run's diagnostics, halt flag and placement kept. So no
+statement above moves. `store_breaches_nil_iff_hold` and `store_breaches_cons` characterise the check
+exactly (empty iff every store form resolves to a value `w_is_true` accepts; one breach per failing
+invariant, in declaration order, with its reading). `run_checked_holding_is_run` and
+`run_checked_breach_rolls_back` are the two endings as equations against `run_action`;
+`run_checked_preserves_invariants` is lemma (a): from a store the declarations accept, the result store
+is accepted too, and it is either the run's own outcome with no breach or the entry store with a breach,
+with no third ending. `run_checked_undeclared_is_run` (with `store_free_holds`) is lemma (c): with no
+store form declared, the empty declaration included, the checked run IS the run. A state form is passed by
+here, because a client event moves no state on the state axis.
+
 ### Phase 1715's lemmas, one by one
 
 Nothing is dropped silently. Each Phase-1715 name is either kept with its statement, or restated
@@ -584,6 +601,10 @@ Over the generic tier's view, for every witness (Phase 1898):
     Beside it, unconditional: `halted_ends_with_refusal` (every halted outcome, every witness),
     `continuing_run_is_fold` (a witness declaring `Continues` folds as before the declaration
     existed) and `traced_run_settles_alike`.
+14. **A checked client run ends in a store the declarations accept, or rolls back to the entry store
+    with no effect** — `run_checked_preserves_invariants`, `run_checked_breach_rolls_back`,
+    `run_checked_holding_is_run`, `store_breaches_nil_iff_hold`, `store_breaches_cons`, and with nothing
+    declared it is the run, `run_checked_undeclared_is_run` (Phase 2970). Unconditional.
 
 At the UI witness (Phase 1715's five, each a corollary of the generic theorem above it):
 
@@ -593,10 +614,11 @@ At the UI witness (Phase 1715's five, each a corollary of the generic theorem ab
 13. **`Chain` is the fold's homomorphism** — `chain_homomorphism`.
 14. **Host-reserved keys untouched** — `reserved_untouched`, conditional on the same seam
     hypothesis as 4, discharged the same way.
-15. **The UI tier never halts** — `ui_never_halts`, through `ui_view_no_require` (Phase 1967) and
+15. **The model's UI view never halts** — `ui_never_halts`, through `ui_view_no_require` (Phase 1967) and
     `ui_view_no_flow` (Phase 1976: no UI arm views as a branch or a repeat; Phase 1990 adds no UI
     arm either, so the statement stands unchanged). Unconditional; it is what keeps 11–14 at their
-    pre-1967 statements.
+    pre-1967 statements. It is a statement about the model's `ui_view`; the shipped UI witness views its
+    `Require` and `Choose` as the core's since Phase 2107, and can halt.
 
 **The conditional theorems, named:** `fold_reserved_untouched` and `reserved_untouched` (on the
 placement seam); `run_action_blind` (on the witness's blindness); `reverse_run` and
@@ -632,6 +654,12 @@ The extracted model agrees with production over two corpora and one seam:
 And a **go-red case**: a fold that INVOKES the closure a `Call` carries, committed deliberately,
 which the comparison is asserted to fail on. A differential that cannot be made to lose is not
 evidence of anything.
+
+Since Phase 2970 the toy corpus is also threaded through the CHECKED run, `BoundedActions.runChecked` beside
+`run_checked`, at a declaration the corpus both holds and breaches (with a state form the client run must
+pass by), at the empty one and at one that breaches on every store-form reading, at the inert and the
+answering placement, comparing the breaches beside everything above; and a go-red (a checked run that keeps
+the breaching store) is asserted to lose.
 
 `check.ps1` step 6 asserts a CASE COUNT and not only an exit code, because an Expecto filter
 that matches nothing prints a green.
@@ -1193,6 +1221,23 @@ A handler that halted while planning rolls back to the entry store and reports n
 performed, under every performer at once, because nothing reached the perform phase. This is
 the plan-phase half of D8's "at most a prefix": the prefix is empty when the plan fails.
 
+### Declared invariants at the phase boundary — `breach_performs_nothing` / `checked_holding_is_run` / `checked_commit_held_at_the_boundary` (Phase 2970)
+
+The server handler's check (D85, D90) is composed around `plan`, `perform` and `finish`:
+`run_planned_checked` plans, checks every declared invariant against the PLANNED store when the plan
+completed (`breaches_of`: a store form resolved through the declarations' resolver over the bindings, a
+state form applied through `w_apply` with its answer discarded and a refusal read as `RefusedWith`), and
+on a breach marks the plan halted, so `finish` rolls back exactly as for a plan-phase halt.
+`breach_performs_nothing` is lemma (b): entry store, not committed, nothing performed, no patch, no
+notification, no client effect, the plan's diagnostics and findings kept, and the breaches non-empty,
+under every performer. `checked_holding_is_run` (plan halted, or the planned store accepted) and
+`checked_undeclared_is_run` (lemma (c), nothing declared) are equations against `run_planned`, trail
+included. `checked_commit_held_at_the_boundary` is lemma (a) at the server, in the strongest form that is
+true: a committed checked run completed its plan, the declarations accepted the planned store and nothing
+breached; and where nothing staged lands in a binding slot (`lands_nowhere`, with
+`perform_nowhere_keeps_store`), the committed store IS the planned store and so is accepted. A host call's
+result that lands in a slot after the boundary is not re-checked, and the theorem does not say it is.
+
 ### What the staging model does NOT own
 
 The handler is generic in its tree, bindings, values, ops, actions and client effects, and the
@@ -1296,6 +1341,11 @@ The denial sink (`OnDenied`) is a unit-returning observer and is not modelled.
 31. **A staged read is `staged-query` in both closed defect vocabularies and a report in neither;
     the undo of a staged read is refused at it** — `staged_read_named_in_both_vocabularies`,
     `report_names_no_defect`, `staged_read_undo_refused` (`Undo.fst`, Phase 2212).
+32. **A declared invariant that the planned state breaches performs nothing and rolls the handler back;
+    a handler that commits was accepted at its boundary; with nothing declared the checked run is the
+    run** — `breach_performs_nothing`, `checked_holding_is_run`, `checked_undeclared_is_run`,
+    `checked_commit_held_at_the_boundary` (conditional on `lands_nowhere` for its second clause),
+    `breaches_nil_iff_hold`, `perform_nowhere_keeps_store` (Phase 2970).
 
 Since Phase 1976 the op view is taken to EXHAUSTION (`op_view o`, `views`), as the action view has
 been since Phase 1898: `plan_ops` plans the views (`plan_views` / `plan_view` / `plan_repeat`, and
@@ -1367,6 +1417,12 @@ resume that retried it and left with no result, reads through the same adaptor a
 and 16 govern its resume; the retryable refusal with no later attempt still reads as `JUnrun`, as D69 left
 it. The reading is production's (`Journal.stepOf`); no theorem statement and no `.fst` moved.
 
+**And the checked handler run** (Phase 2970, D90): `Handler.runWithChecked` beside `run_checked` over the
+whole staging corpus at every failure position, under a declaration whose state form the cases that touch
+`readout` (and every case over the loop tree) breach, under the empty declaration, and under one that breaches
+on every store-form reading. The outcomes, the performer logs and the breach lists must agree; a go-red
+committed beside it (a checked run that performs past a breach) is asserted to lose.
+
 #### Assumed, and stated
 
 - **The performer is a function of the call.** The model's `r_perf` is pure, so a stateful
@@ -1434,6 +1490,13 @@ it. The reading is production's (`Journal.stepOf`); no theorem statement and no 
   the refresh is not PERFORMED on a resume is not expressible in a model whose live answer is a value;
   it is production's, and `RefreshingReadTests` holds it with a falsifier. As with a standing
   condition's asking (D70), what the model does not carry is the host's port. No `.fst` changed for it.
+- **That a declared invariant holds of what the perform phase lands, or of the world** (Phase 2970, D90).
+  The check reads the planned state; a host call's result that lands in a binding slot afterwards is not
+  checked, and what a performer does is trusted on the terms above. Under the durable interpreter a plan
+  act (D63) is performed while planning, so a breach at the boundary halts after it, as a plan-phase halt
+  does. The session's event-level check and the undo's end-of-run check are production's compositions of
+  the checked handler run and are tested (`Phase 2970 - declared invariants at the server placements`),
+  not modelled.
 - **The performer's own effect.** What a host function does when invoked is the host's. The
   theorem bounds what the handler reports and when it stops asking; it cannot bound what an
   invocation did.

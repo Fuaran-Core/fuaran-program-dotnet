@@ -1480,3 +1480,196 @@ module DispatchPosition =
         | None ->
             invalidOp
                 "unreachable: a composition that fills no dispatch axis holds no action, so no path that reads the fold is reached for it"
+
+// ═══ declared invariants (Phase 2970, DECISIONS.md D85, D90) ═══════════════
+
+/// The condition of a declared invariant, in one of the two forms the two
+/// guards are split into (D85 §2): over the dispatch axis's binding store, an
+/// expression read as `ActionView.Require` reads its condition; over the state
+/// axis's state, an op the state witness views as `OpView.Require`, applied for
+/// its answer and the answer discarded. At a state-only composition the
+/// expression type is `Nothing`, so a store form cannot be written there.
+[<RequireQualifiedAccess>]
+type InvariantCondition<'Expr, 'Op> =
+    | OverStore of condition: 'Expr
+    | OverState of guard: 'Op
+
+/// One invariant a program declares (D85 §1): a name its author chose and a
+/// condition over ONE state. The declaration is the PROGRAM's, one list for the
+/// whole program, handed over by the host beside the program; it is never a
+/// member of a handler document or of a witness. The name is author-chosen and
+/// so untrusted: it is host-side data, never echoed into a document a caller
+/// receives (D85 §6).
+type Invariant<'Expr, 'Op> =
+    { Name: string
+      Condition: InvariantCondition<'Expr, 'Op> }
+
+/// How a breached invariant read (D85 §5). The store form: resolved to a value
+/// other than the boolean `true`, not resolved, or errored with the text the
+/// domain gave. The state form: the guard op refused, read in the canonical
+/// refusal form (D73), so its class says whether the condition was false
+/// (`refused`, and any reason in no canonical form) or could not be evaluated
+/// (`malformed`, `unavailable`). Every one is a breach: an invariant that cannot
+/// be shown to hold has not held.
+[<RequireQualifiedAccess>]
+type InvariantReading =
+    | NotTrue of value: JVal
+    | Unresolved
+    | Errored of message: string
+    | Refused of refusal: OpRefusal
+
+/// One breached invariant: its declared name and how it read. Host-side only.
+type InvariantBreach =
+    { Invariant: string
+      Reading: InvariantReading }
+
+/// Why a declaration is refused before anything runs (D85 §3). Each names the
+/// declaration's POSITION, never its name, so a refusal can be shown to a
+/// caller without echoing author-chosen text.
+[<RequireQualifiedAccess>]
+type InvariantDeclarationDefect =
+    /// The name is empty.
+    | EmptyName of index: int
+    /// The name is longer than `Invariants.MaxNameLength`, the handler name's
+    /// bound.
+    | NameTooLong of index: int
+    /// The name was declared before, at `first`.
+    | RepeatedName of index: int * first: int
+    /// A state-form condition whose op the state witness does not view as a
+    /// guard: an edit applied for its answer answers `Ok` whenever it applies,
+    /// so it would hold vacuously.
+    | NotAGuard of index: int
+    /// A state-form condition whose op reads a placeholder: it sits at no
+    /// `Each`, so nothing could bind one.
+    | ReadsPlaceholder of index: int
+
+module InvariantDeclarationDefect =
+
+    /// The defect's class as a stable token.
+    let token (defect: InvariantDeclarationDefect) : string =
+        match defect with
+        | InvariantDeclarationDefect.EmptyName _ -> "invariant-name-empty"
+        | InvariantDeclarationDefect.NameTooLong _ -> "invariant-name-too-long"
+        | InvariantDeclarationDefect.RepeatedName _ -> "invariant-name-repeated"
+        | InvariantDeclarationDefect.NotAGuard _ -> "invariant-not-a-guard"
+        | InvariantDeclarationDefect.ReadsPlaceholder _ -> "invariant-reads-placeholder"
+
+/// The declaration's validation and the check itself (Phase 2970, D90). The
+/// check is a pure function of the declaration and ONE state: it evaluates
+/// through the arrows the contract already has (`ExprWitness.Resolve`,
+/// `Stream.Apply`) and never enters the fold. Where it runs is the placement's:
+/// on the initial state when the host opens a session or a loop
+/// (`Invariants.breaches`; `ServerSession.initChecked`), around the client run
+/// (`BoundedActions.runChecked`), at the server handler's phase boundary
+/// (`Handler.runPlannedChecked`, `ServerSession.dispatchChecked`), at the
+/// durable interpreter's (`Durable.runChecked`), and at the end of an undo run
+/// (`Undo.runChecked`).
+module Invariants =
+
+    /// The longest name a declaration admits: the handler name's bound.
+    [<Literal>]
+    let MaxNameLength = 256
+
+    /// The defects of a declaration, in declaration order; empty when it may
+    /// be used. A host refuses the whole declaration on any.
+    let validate
+        (state: StateWitness<'Node, 'Op>)
+        (declared: Invariant<'Expr, 'Op> list)
+        : InvariantDeclarationDefect list =
+        declared
+        |> List.mapi (fun index invariant ->
+            let named =
+                if System.String.IsNullOrEmpty invariant.Name then
+                    [ InvariantDeclarationDefect.EmptyName index ]
+                elif invariant.Name.Length > MaxNameLength then
+                    [ InvariantDeclarationDefect.NameTooLong index ]
+                else
+                    match declared |> List.tryFindIndex (fun other -> other.Name = invariant.Name) with
+                    | Some first when first < index -> [ InvariantDeclarationDefect.RepeatedName(index, first) ]
+                    | _ -> []
+
+            let formed =
+                match invariant.Condition with
+                | InvariantCondition.OverStore _ -> []
+                | InvariantCondition.OverState op ->
+                    (match state.View op with
+                     | OpView.Require -> []
+                     | _ -> [ InvariantDeclarationDefect.NotAGuard index ])
+                    @ (if List.isEmpty (state.Placeholders op) then
+                           []
+                       else
+                           [ InvariantDeclarationDefect.ReadsPlaceholder index ])
+
+            named @ formed)
+        |> List.concat
+
+    /// How one STORE-form condition reads against a store; `None` when it
+    /// holds. The model's `read_invariant`.
+    let private readStore (expr: ExprWitness<'Expr, 'Store>) (store: 'Store) (condition: 'Expr) =
+        match expr.Resolve store condition with
+        | ExprResolution.Resolved(JBool true) -> None
+        | ExprResolution.Resolved value -> Some(InvariantReading.NotTrue value)
+        | ExprResolution.NotResolved -> Some InvariantReading.Unresolved
+        | ExprResolution.Errored message -> Some(InvariantReading.Errored message)
+
+    /// How one STATE-form guard reads against a state; `None` when it holds.
+    /// Applied through `Stream.Apply`, the answer discarded.
+    let private readState (state: StateWitness<'Node, 'Op>) (node: 'Node) (guard: 'Op) =
+        match state.Stream.Apply guard node with
+        | Ok _ -> None
+        | Error reason -> Some(InvariantReading.Refused(OpRefusal.parse reason))
+
+    let private breach (invariant: Invariant<'Expr, 'Op>) (reading: InvariantReading option) =
+        reading
+        |> Option.map (fun reading ->
+            { Invariant = invariant.Name
+              Reading = reading })
+
+    /// Every breach of the STORE-form invariants against a binding store, in
+    /// declaration order; a state-form invariant is passed by. What the client
+    /// run checks (a client event moves no state on the state axis). The
+    /// model's `store_breaches` (`proofs/BoundedFold.fst`).
+    let storeBreaches
+        (expr: ExprWitness<'Expr, 'Store>)
+        (declared: Invariant<'Expr, 'Op> list)
+        (store: 'Store)
+        : InvariantBreach list =
+        declared
+        |> List.choose (fun invariant ->
+            match invariant.Condition with
+            | InvariantCondition.OverStore condition -> breach invariant (readStore expr store condition)
+            | InvariantCondition.OverState _ -> None)
+
+    /// Every breach of the STATE-form invariants against a state, in
+    /// declaration order; a store-form invariant is passed by. What the end of
+    /// an undo run checks.
+    let stateBreaches
+        (state: StateWitness<'Node, 'Op>)
+        (declared: Invariant<'Expr, 'Op> list)
+        (node: 'Node)
+        : InvariantBreach list =
+        declared
+        |> List.choose (fun invariant ->
+            match invariant.Condition with
+            | InvariantCondition.OverState guard -> breach invariant (readState state node guard)
+            | InvariantCondition.OverStore _ -> None)
+
+    /// Every breach of EVERY invariant against a state and a binding store, in
+    /// declaration order: the check on the initial state, before anything runs,
+    /// and at the server's phase boundary. The model's `breaches_of`
+    /// (`proofs/Staging.fst`). A store form is read through the composition's
+    /// dispatch axis; at a composition that fills none the expression type has
+    /// no values, so no store form exists to read.
+    let breaches
+        (witness: ProgramWitness<'Node, 'Op, 'Walk, #IDispatchPosition<'Action, 'Expr, 'Store, 'Effect>>)
+        (declared: Invariant<'Expr, 'Op> list)
+        (node: 'Node)
+        (store: 'Store)
+        : InvariantBreach list =
+        declared
+        |> List.choose (fun invariant ->
+            match invariant.Condition with
+            | InvariantCondition.OverStore condition ->
+                let fold = DispatchPosition.fold witness.Dispatch
+                breach invariant (readStore fold.Expr store condition)
+            | InvariantCondition.OverState guard -> breach invariant (readState witness.State node guard))

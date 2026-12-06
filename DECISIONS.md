@@ -7260,3 +7260,63 @@ later attempt performed again, passes on both, as it must.
 **Class.** No union case, record field, member or signature moves; the surface is unchanged and the change is a
 reading a consumer can observe. It RIDES `0.19.0`, which is untagged and whose class is already breaking;
 `<Version>` does not move and `STABILITY.md` appends to that entry, under what a consumer pays.
+
+## D90 — A declared invariant is CHECKED: the placement is ruled to Program; the check is composed around the runs as new entry points (`BoundedActions.runChecked`; `Handler.runPlannedChecked` / `runWithChecked`; `Durable.runChecked`; `Undo.runChecked`; `ServerSession.initChecked` / `dispatchChecked`), each returning the breaches beside an unchanged outcome; a server breach is a halt at the phase boundary, so nothing is performed; the session rolls back to the last checked state; with nothing declared each is the run it wraps; the theorems are about the composition; extends D85 (2026-12-06)
+
+**2026-12-06. Phase 2970.**
+
+**Context.** D85 decided what an invariant is, where it is declared and what a breach is, and left one question
+to the maintainers: whether the vocabulary stays in Program or moves to the effect-policy library. **The
+placement is ruled to Program**, as D85's design note recommended (option A), and this entry records what was
+built on that answer.
+
+**Premises checked first.** D85 superseded the shard's "restate the fold's model over the invariant shape": the
+check is composed around `BoundedActions.run` and `Handler.runPlanned`, so no statement of either model moves,
+and the theorems are about the composition. The check never runs in the fold. The run, `runWith`, `runPlanned`
+and every outcome type keep their signatures. And one premise was sharpened: a server handler's perform phase
+can still land a host call's result in a binding slot AFTER the boundary, so "the committed store satisfies
+the declarations" is not true unconditionally; it is stated below in the form that is.
+
+**1. The vocabulary** (`Fuaran.Program.Bounded`): `InvariantCondition.OverStore` / `.OverState`, `Invariant`,
+`InvariantReading` (`NotTrue`, `Unresolved`, `Errored`, `Refused` with the canonical refusal), `InvariantBreach`,
+`InvariantDeclarationDefect` with its tokens, and `Invariants.validate`, `storeBreaches`, `stateBreaches` and
+`breaches`. Every type is new; no record gains a field and no closed union a case.
+
+**2. The client run.** `BoundedActions.runChecked` runs `run` and checks the store forms against the store it
+returned; a breach answers the entry store with no effect, keeping the diagnostics, the halt flag and the
+placement. D60's settle is not changed: a breach is not a step's refusal.
+
+**3. The server handler.** `Handler.runPlannedChecked` checks every invariant against the planned state when the
+plan completed, and a breach marks the plan halted at the boundary, so `finish` rolls back as for a plan-phase
+halt and nothing is performed. `runPlanned` is the same function with a boundary that asks nothing.
+`Durable.runChecked` reaches the same boundary through the journalled run; the check reads only the plan, so
+nothing is journaled for it. `Undo.runChecked` checks the state forms at the inverse handler's boundary, since
+the bindings an undo restores are restored after it. The Indeterminate and Unrun arms of the durable wrapper
+answer as they did.
+
+**4. The session.** `ServerSession.initChecked` refuses an initial state that breaches, naming every breach.
+`dispatchChecked` runs each handler an event reaches through the checked handler run, so a breaching handler
+rolls itself back while the fold carries on, and checks the event's final store (store forms) before the commit.
+An event breach rolls the bindings back to the last checked state: the store the last committed handler left,
+or the entry store. A handler that committed is never rolled back (D7, D8), and its edit stands. The step reports
+itself uncommitted with no client effect; `ServerStepOutput` does not move, and the breach record (`Some
+handler` or `None` for the event, with the breaches) is returned beside it.
+
+**5. The theorems.** `BoundedFold.fst` §10: `run_checked_preserves_invariants` (a), `run_checked_breach_rolls_back`,
+`run_checked_holding_is_run`, `run_checked_undeclared_is_run` (c). `Staging.fst`, at the phase boundary:
+`breach_performs_nothing` (b), `checked_holding_is_run`, `checked_undeclared_is_run` (c), and
+`checked_commit_held_at_the_boundary` (a at the server: a committed run was accepted at its boundary, and where
+nothing staged lands in a slot the committed store is the planned store). Each is tied to production by a
+differential host at the toy witness with a go-red.
+
+**Why nothing is amended.** D85 is extended, not changed: every decision in it is what was built. D8's boundary
+gains the second condition D85 named; D19 §1 and D60 are untouched.
+
+**Not claimed.** That an invariant holds of what the perform phase lands after the boundary, or of the world a
+performer acts on; under the durable interpreter a plan act performed while planning stands, as under any
+plan-phase halt. Concurrency between two sessions over one state. The session's event check and the undo's
+end-of-run check as theorems: they are production's compositions of the checked handler run, tested and not
+modelled.
+
+**Class.** Additive. The surface guard reports added members only, over both packages. The change rides the
+`0.19.0` draft, whose class is already breaking, so the slot does not advance.

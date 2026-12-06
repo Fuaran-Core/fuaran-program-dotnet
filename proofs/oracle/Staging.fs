@@ -1648,6 +1648,234 @@ in (match (uu___) with
      out
      end)))
 
+type condition<'e, 'o> =
+| OverStore of 'e
+| OverState of 'o
+
+
+let uu___is_OverStore = (fun ( projectee  :  condition<'e, 'o> ) -> (match (projectee) with
+| OverStore (cond) -> begin
+     true
+     end
+| uu___ -> begin
+     false
+     end))
+
+
+let __proj__OverStore__item__cond = (fun ( projectee  :  condition<'e, 'o> ) -> (match (projectee) with
+| OverStore (cond) -> begin
+     cond
+     end))
+
+
+let uu___is_OverState = (fun ( projectee  :  condition<'e, 'o> ) -> (match (projectee) with
+| OverState (op) -> begin
+     true
+     end
+| uu___ -> begin
+     false
+     end))
+
+
+let __proj__OverState__item__op = (fun ( projectee  :  condition<'e, 'o> ) -> (match (projectee) with
+| OverState (op) -> begin
+     op
+     end))
+
+type invariant<'e, 'o> = {i_name : Prims.string; i_condition : condition<'e, 'o>}
+
+
+let __proj__Mkinvariant__item__i_name = (fun ( projectee  :  invariant<'e, 'o> ) -> (match (projectee) with
+| {i_name = i_name; i_condition = i_condition} -> begin
+     i_name
+     end))
+
+
+let __proj__Mkinvariant__item__i_condition = (fun ( projectee  :  invariant<'e, 'o> ) -> (match (projectee) with
+| {i_name = i_name; i_condition = i_condition} -> begin
+     i_condition
+     end))
+
+type reading<'v> =
+| NotTrue of 'v
+| Unresolved
+| Erroring of Prims.string
+| RefusedWith of Prims.string
+
+
+let uu___is_NotTrue = (fun ( projectee  :  reading<'v> ) -> (match (projectee) with
+| NotTrue (value) -> begin
+     true
+     end
+| uu___ -> begin
+     false
+     end))
+
+
+let __proj__NotTrue__item__value = (fun ( projectee  :  reading<'v> ) -> (match (projectee) with
+| NotTrue (value) -> begin
+     value
+     end))
+
+
+let uu___is_Unresolved = (fun ( projectee  :  reading<'v> ) -> (match (projectee) with
+| Unresolved -> begin
+     true
+     end
+| uu___ -> begin
+     false
+     end))
+
+
+let uu___is_Erroring = (fun ( projectee  :  reading<'v> ) -> (match (projectee) with
+| Erroring (message) -> begin
+     true
+     end
+| uu___ -> begin
+     false
+     end))
+
+
+let __proj__Erroring__item__message = (fun ( projectee  :  reading<'v> ) -> (match (projectee) with
+| Erroring (message) -> begin
+     message
+     end))
+
+
+let uu___is_RefusedWith = (fun ( projectee  :  reading<'v> ) -> (match (projectee) with
+| RefusedWith (reason) -> begin
+     true
+     end
+| uu___ -> begin
+     false
+     end))
+
+
+let __proj__RefusedWith__item__reason = (fun ( projectee  :  reading<'v> ) -> (match (projectee) with
+| RefusedWith (reason) -> begin
+     reason
+     end))
+
+type breach<'v> = {br_name : Prims.string; br_reading : reading<'v>}
+
+
+let __proj__Mkbreach__item__br_name = (fun ( projectee  :  breach<'v> ) -> (match (projectee) with
+| {br_name = br_name; br_reading = br_reading} -> begin
+     br_name
+     end))
+
+
+let __proj__Mkbreach__item__br_reading = (fun ( projectee  :  breach<'v> ) -> (match (projectee) with
+| {br_name = br_name; br_reading = br_reading} -> begin
+     br_reading
+     end))
+
+type declarations<'b, 'v, 'e, 'o> = {dc_list : Prims.list<invariant<'e, 'o>>; dc_resolve : 'b  ->  'e  ->  resolution<'v>; dc_is_true : 'v  ->  Prims.bool}
+
+
+let __proj__Mkdeclarations__item__dc_list = (fun ( projectee  :  declarations<'b, 'v, 'e, 'o> ) -> (match (projectee) with
+| {dc_list = dc_list; dc_resolve = dc_resolve; dc_is_true = dc_is_true} -> begin
+     dc_list
+     end))
+
+
+let __proj__Mkdeclarations__item__dc_resolve = (fun ( projectee  :  declarations<'b, 'v, 'e, 'o> ) -> (match (projectee) with
+| {dc_list = dc_list; dc_resolve = dc_resolve; dc_is_true = dc_is_true} -> begin
+     dc_resolve
+     end))
+
+
+let __proj__Mkdeclarations__item__dc_is_true = (fun ( projectee  :  declarations<'b, 'v, 'e, 'o> ) -> (match (projectee) with
+| {dc_list = dc_list; dc_resolve = dc_resolve; dc_is_true = dc_is_true} -> begin
+     dc_is_true
+     end))
+
+
+let read_invariant = (fun ( w  :  witness<'t, 'b, 'v, 'o, 'q, 'a, 'eff, 'd> ) ( dc  :  declarations<'b, 'v, 'e, 'o> ) ( s  :  store<'t, 'b> ) ( inv  :  invariant<'e, 'o> ) -> (match (inv.i_condition) with
+| OverStore (c) -> begin
+     (match ((dc.dc_resolve s.st_bindings c)) with
+| Resolved (x) -> begin
+      
+if (dc.dc_is_true x) then begin
+     ONone
+     end else begin
+     OSome ({br_name = inv.i_name; br_reading = NotTrue (x)})
+     end
+     end
+| NotResolved -> begin
+     OSome ({br_name = inv.i_name; br_reading = Unresolved})
+     end
+| Errored (m) -> begin
+     OSome ({br_name = inv.i_name; br_reading = Erroring (m)})
+     end)
+     end
+| OverState (op) -> begin
+     (match ((w.w_apply op s.st_tree)) with
+| ROk (uu___) -> begin
+     ONone
+     end
+| RErr (reason) -> begin
+     OSome ({br_name = inv.i_name; br_reading = RefusedWith (reason)})
+     end)
+     end))
+
+
+let rec breaches_of = (fun ( w  :  witness<'t, 'b, 'v, 'o, 'q, 'a, 'eff, 'd> ) ( dc  :  declarations<'b, 'v, 'e, 'o> ) ( invs  :  Prims.list<invariant<'e, 'o>> ) ( s  :  store<'t, 'b> ) -> (match (invs) with
+| [] -> begin
+     []
+     end
+| (inv)::rest -> begin
+     (match ((read_invariant w dc s inv)) with
+| ONone -> begin
+     (breaches_of w dc rest s)
+     end
+| OSome (br) -> begin
+     (br)::(breaches_of w dc rest s)
+     end)
+     end))
+
+
+let run_planned_checked = (fun ( w  :  witness<'t, 'b, 'v, 'o, 'q, 'a, 'eff, 'd> ) ( reg  :  registry<'t, 'v, 'o, 'q, 'p> ) ( dc  :  declarations<'b, 'v, 'e, 'o> ) ( node_id  :  Prims.string ) ( stages  :  Prims.list<stage<'a, 'v, 'o, 'q>> ) ( s  :  store<'t, 'b> ) -> (
+
+let planned = (plan w reg node_id stages (start s))
+in (
+
+let bs =  
+if planned.ac_halted then begin
+     []
+     end else begin
+     (breaches_of w dc dc.dc_list planned.ac_store)
+     end
+in (
+
+let final =  
+if planned.ac_halted then begin
+     planned
+     end else begin
+      
+if (match (bs) with
+| (hd)::tl -> begin
+     true
+     end
+| uu___ -> begin
+     false
+     end) then begin
+     {ac_store = planned.ac_store; ac_halted = true; ac_performed = planned.ac_performed; ac_externally = planned.ac_externally; ac_staged = planned.ac_staged; ac_patches = planned.ac_patches; ac_notifications = planned.ac_notifications; ac_client_effects = planned.ac_client_effects; ac_diagnostics = planned.ac_diagnostics; ac_trail = planned.ac_trail; ac_findings = planned.ac_findings}
+     end else begin
+     (perform w reg (rev planned.ac_staged) planned)
+     end
+     end
+in (((finish s final)), ((rev final.ac_trail)), (bs))))))
+
+
+let run_checked = (fun ( w  :  witness<'t, 'b, 'v, 'o, 'q, 'a, 'eff, 'd> ) ( reg  :  registry<'t, 'v, 'o, 'q, 'p> ) ( dc  :  declarations<'b, 'v, 'e, 'o> ) ( node_id  :  Prims.string ) ( stages  :  Prims.list<stage<'a, 'v, 'o, 'q>> ) ( s  :  store<'t, 'b> ) -> (
+
+let uu___ = (run_planned_checked w reg dc node_id stages s)
+in (match (uu___) with
+| (out, uu___1, bs) -> begin
+     ((out), (bs))
+     end)))
+
 
 let exit_violation_reason = (fun ( took_true  :  Prims.bool ) ( answer  :  res<'t> ) -> (match (answer) with
 | ROk (uu___) -> begin
