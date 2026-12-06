@@ -2281,6 +2281,70 @@ let private oracle =
               Expect.notEqual (productionRead entries "Live") model "the model refuses the read production serves"
           } ]
 
+// ─── a compensation performed on every exit (Phase 2852, D87) ───────────────
+//
+// The host's case: a run takes a CLAIM under a plan-phase act (a bounded
+// wait, D63's act), a later step refuses, and the claim is still taken.
+
+/// The toy claim queue: `claim` takes the claim and answers its ticket.
+let private claiming (world: World) (claims: int ref) =
+    Map.ofList
+        [ "claim",
+          fun () ->
+              claims.Value <- claims.Value + 1
+              world.Set("claim", "held")
+              Ok(JStr "ticket-1") ]
+
+/// Take the claim, then verify under it, then release it — the releasing
+/// step on the run's own path.
+let private claimVerifyRelease: Handler<ToyAction, ToyOp> =
+    { Name = "gate"
+      Stages =
+        [ Effect(ServerEffect.ApplyOps [ Relabel("title", actingMarker + "claim") ])
+          Effect(ServerEffect.HostCall("verify", JStr "tree", None))
+          Effect(ServerEffect.HostCall("release", JStr "ticket-1", None)) ] }
+
+let private refusingVerify (world: World) (verifies: int ref) =
+    registryOf
+        [ "verify",
+          fun _ ->
+              verifies.Value <- verifies.Value + 1
+              Error "verify-red"
+          "release",
+          fun _ ->
+              world.Remove "claim"
+              Ok(JStr "released") ]
+
+let private compensation =
+    testList
+        "a compensation performed on every exit (Phase 2852)"
+        [ test
+              "premise: a run that takes a claim and halts on a later refusal leaves it taken, and nothing in the journal says so" {
+              let world = World()
+              let claims = ref 0
+              let journal = freshJournal ()
+
+              let outcome =
+                  runPlanning
+                      (fun plan -> actingWitness world plan (claiming world claims))
+                      (DurableServices.create |> DurableServices.withJournal journal)
+                      (refusingVerify world (ref 0))
+                      claimVerifyRelease
+
+              Expect.isFalse outcome.Outcome.Committed "the verify refused, so the run did not commit"
+              Expect.equal claims.Value 1 "the claim was taken"
+              Expect.isTrue (world.Holds "claim") "and it is still taken after the run halted"
+
+              Expect.equal
+                  (Journal.describe (journal.Read "inv"))
+                  [ "0 PlanAct claim attempted"
+                    "0 PlanAct claim completed"
+                    "1 host:verify attempted"
+                    "1 host:verify refused"
+                    "-1 Invocation completed" ]
+                  "the journal records the take and the refusal, and nothing about giving the claim back"
+          } ]
+
 [<Tests>]
 let tests =
     testList
@@ -2293,4 +2357,5 @@ let tests =
           retry
           reconciliation
           standingTests
-          oracle ]
+          oracle
+          compensation ]
