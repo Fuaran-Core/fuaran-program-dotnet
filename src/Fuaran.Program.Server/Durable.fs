@@ -1530,6 +1530,12 @@ module Durable =
 
         let mutable exiting = false
 
+        // Whether the run may OWE a compensation: its journal held a
+        // declaration at entry, or its plan made one.
+        let mutable declaring =
+            recorded
+            |> List.exists (fun entry -> entry.Capability = DeclareCompensationCapability)
+
         let append (step: int) (capability: string) (subject: string option) (phase: JournalPhase) =
             services.Journal.Append
                 { Invocation = invocation
@@ -1967,6 +1973,7 @@ module Durable =
                 if not (Map.containsKey compensation.Name services.Compensators) then
                     Error(CompensationRecorder.Unregistered + ":" + compensation.Name)
                 else
+                    declaring <- true
                     let record = CompensationRecord.encode compensation
 
                     wrapAt
@@ -2165,8 +2172,7 @@ module Durable =
         // served; one that refused retryably is performed again; one left
         // undecided closes by its declared repeat-safety, as any step does.
         // Answers the number of compensations the exit owed.
-        let compensateOnExit () : int =
-            exiting <- true
+        let compensateOwed () : int =
             let entries = Journal.current (services.Journal.Read invocation)
             let steps = entries |> List.map _.Step |> List.distinct |> List.sort
 
@@ -2233,6 +2239,12 @@ module Durable =
                 | _ -> uncompensated.Add name
 
             List.length owed
+
+        // A run that holds no declaration, recorded before or made by this
+        // run, owes nothing, and its exit reads nothing more.
+        let compensateOnExit () : int =
+            exiting <- true
+            if declaring then compensateOwed () else 0
 
         // The invocation marker (see below), written once, by the run that
         // completes the invocation.
