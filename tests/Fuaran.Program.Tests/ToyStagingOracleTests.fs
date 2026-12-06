@@ -4802,3 +4802,87 @@ let declaredInvariantTests =
                   Expect.equal (render outcome.Store.Tree) (render durableTree) "and it undid the edit"
               | other -> failtestf "expected a holding undo, got %A" other
           } ]
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  A halt at the server session: which store the session holds afterwards.
+//
+//  Two units can halt during one event, and they settle differently, each as
+//  its decision says. A HANDLER is the atomicity unit (D8): one that halts
+//  rolls itself back to the store it was handed, and the fold carries on. The
+//  event's own fold never rolls back (D19 §1): under `Continues` a guard halt
+//  keeps the writes before it, and under `Halts` the run settles to the entry
+//  store (D60). `dispatch` commits what the run returned; `dispatchChecked`
+//  with nothing declared is the same step.
+// ═══════════════════════════════════════════════════════════════════════════
+
+let private haltingHandler: ToyHandler =
+    { Name = "touch-then-halt"
+      Stages =
+        [ Effect(ServerEffect.ApplyOps [ touch "readout" ])
+          Compute(Seq [ Put("inside", Some(JStr "ran"), None); Need(Const(JBool false)) ]) ] }
+
+[<Tests>]
+let sessionHaltTests =
+    testList
+        "a halt at the server session"
+        [ test "a halted handler rolls itself back; the event's writes around it stand" {
+              let services =
+                  ServerServices.createPermissive guardedWitness
+                  |> ServerServices.withHandler "/halts" haltingHandler
+
+              let session = ServerSession.init services Map.empty durableTree
+
+              let event =
+                  Seq
+                      [ Put("before", Some(JStr "ran"), None)
+                        ring "/halts"
+                        Put("after", Some(JStr "ran"), None) ]
+
+              let session', (output: ServerStepOutput<ToyNode, ToyOp, ToyEffect, string>) =
+                  ServerSession.dispatch session "call" event
+
+              Expect.equal
+                  session'.Store
+                  (Map.ofList [ "after", JStr "ran"; "before", JStr "ran" ])
+                  "the handler's write is gone; the event's writes before and after it stand"
+
+              Expect.equal (render session'.BaseTree) (render durableTree) "the handler's edit is gone"
+              Expect.isFalse output.Committed "the event reports the handler that rolled back"
+
+              let checkedSession, (checkedOutput: ServerStepOutput<ToyNode, ToyOp, ToyEffect, string>), breaches =
+                  ServerSession.dispatchChecked [] session "call" event
+
+              Expect.isEmpty breaches "nothing declared, nothing breached"
+              Expect.equal checkedSession.Store session'.Store "the checked step holds the same store"
+              Expect.equal checkedOutput.Committed output.Committed "and the same verdict"
+          }
+
+          test "an event whose own fold halts keeps its prefix under Continues and settles under Halts" {
+              let event =
+                  Seq
+                      [ Put("before", Some(JStr "ran"), None)
+                        Need(Const(JBool false))
+                        Put("after", Some(JStr "ran"), None) ]
+
+              let step witness =
+                  let session =
+                      ServerSession.init (ServerServices.createPermissive witness) Map.empty durableTree
+
+                  let session', (output: ServerStepOutput<ToyNode, ToyOp, ToyEffect, string>) =
+                      ServerSession.dispatch session "call" event
+
+                  let checkedSession, (_: ServerStepOutput<ToyNode, ToyOp, ToyEffect, string>), breaches =
+                      ServerSession.dispatchChecked [] session "call" event
+
+                  Expect.isEmpty breaches "nothing declared, nothing breached"
+                  Expect.equal checkedSession.Store session'.Store "the checked step holds the same store"
+                  Expect.isTrue output.Committed "no handler was reached, so nothing rolled back"
+                  session'.Store
+
+              Expect.equal
+                  (step ToyDomain.witness)
+                  (Map.ofList [ "before", JStr "ran" ])
+                  "Continues: the write before the guard stands, the one after never ran"
+
+              Expect.equal (step ToyDomain.halting) Map.empty "Halts: the run settles to the entry store"
+          } ]
