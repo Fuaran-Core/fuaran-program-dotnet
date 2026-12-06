@@ -301,7 +301,11 @@
          every exit of the run that did not reach its discharge performs it,
          last declared first, journaled under Compensate; PlanRecorders gains
          Compensate, DurableServices gains Compensators and DurableOutcome
-         gains Compensated and Uncompensated. -->
+         gains Compensated and Uncompensated. Rides it, Phase 2853 (breaking,
+         D88): JournalStore gains Release, a live process giving up its hold
+         on an incomplete run, recorded at Journal.ReleaseStep; an append to a
+         released run before a read is refused JournalStore.RunReleased; the
+         file store's lock files leave with the hold. -->
     <Version>0.19.0</Version>
     <!-- This repository's restore path is PUBLIC: it publishes to nuget.org, so
          a consumer of the published packages reaches the registry and nothing

@@ -50,7 +50,7 @@ first sweep.
 | `integer-only` | profile, **PROPOSED** | 1 | `toy` |
 <!-- /witness-coverage -->
 
-## 0.19.0 — DRAFT (untagged) — an indeterminate step can be reconciled by the host (Phase 2904), and what rode the draft (Phases 2905, 2906, 2829, 2830, 2831, 2832, 2834, 2579, 2852)
+## 0.19.0 — DRAFT (untagged) — an indeterminate step can be reconciled by the host (Phase 2904), and what rode the draft (Phases 2905, 2906, 2829, 2830, 2831, 2832, 2834, 2579, 2852, 2853)
 
 **Class: breaking.** `v0.18.0` is tagged, so the change opens 0.19.0; the slot is a DRAFT, and tagging `v0.19.0` is
 the release gesture, a separate recorded act. The surface guard over `Fuaran.Program.Server` reports one
@@ -403,6 +403,49 @@ the ruling.
 (`UndoClass.Compensate`, `Undo.run`), which undoes a committed plan's ops and is not a run's exit; the witness, the
 bounded fold and the staging; the facets, which derive from the handlers and read no compensation; the program wire
 and its specification; and every `.fst`.
+
+### Rides the draft: a live process gives up its hold on an incomplete run, and the lock files leave with it (Phase 2853)
+
+**Class: breaking — rides `0.19.0`**, whose class is already breaking, so the slot does not advance. The surface
+guard over `Fuaran.Program.Server` reports one added-but-breaking record field, `JournalStore.Release`, and the
+primary constructor it widens; `Journal.ReleaseStep`, `Journal.ReleaseCapability` and `JournalStore.RunReleased`
+are additive. No union case moves, the journal's records and their stored form do not move, and neither does the
+program wire. `DECISIONS.md` D88 records the ruling.
+
+**What a consumer gains.**
+
+- **A release.** `store.Release run` gives up this process's hold on a run it will not go on with here and now.
+  An incomplete run records the release (`-2 Release completed`, at `Journal.ReleaseStep` under
+  `Journal.ReleaseCapability`) and stays resumable: the next process that reads it takes it, this one included,
+  and a resume reads past the release exactly as it would read the run unreleased. A completed run, or one with
+  no record, records nothing; a run this process does not hold is answered `Ok` with nothing touched.
+- **A compensation stands as it stood.** A release performs, declares and discharges nothing: a compensation the
+  run declared and has not performed is still owed and is performed by the resume's exit, one refused retryably
+  is performed again, and a run whose compensations all ran is complete, so its release records nothing and
+  `Close` retires it.
+- **No lock files left behind.** A run's lock file exists while a live process holds the run and leaves with the
+  hold: removed by the system when the handle closes on Windows (a kill included), removed by the store on Linux
+  once it has checked its descriptor still names the file. A host that closes or releases every run it holds
+  finds only journals under the directory, and can move or remove it on every platform.
+
+**What a consumer pays.**
+
+- **`JournalStore` gains `Release`.** A host that constructs a store record itself adds the member; one built from
+  `JournalStore.file` or `JournalStore.inMemory` changes nothing.
+- **A released run is the next READ's.** Until this process reads a run it released, an append to it is refused
+  (`JournalStoreRefusedException`, class `JournalStore.RunReleased`). The durable interpreter reads first, so a
+  resume is unaffected; a host appending by hand reads first.
+- **A close refused on a run this process did not hold gives back the hold it took to answer.** On 0.18.0 the
+  refused close kept that hold until the process ended.
+- **On Linux the store reads `/proc/self/fd`** to tell a lock file it locked is still named; a process that cannot
+  read it is refused the run (`JournalStore.HoldUnavailable`) rather than trusted. On macOS (not measured) the
+  lock files stay, as before.
+
+**What did not move.** `JournalEntry`, `JournalPhase`, `JournaledStep` and the stored form (a release is an
+ordinary entry, a completion at a negative ordinal no step takes); the hold itself (one
+live process per run, `RunHeld`, `HoldUnavailable`); the in-memory store's contract, which records a release and
+holds nothing; the durable interpreter, its exit and its compensations; the facets; the program wire and its
+specification; every `.fst`.
 
 ## 0.18.0 — the query-schema check asks the evaluator package's schema walk (fuaran#2878)
 

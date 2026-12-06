@@ -305,6 +305,17 @@ seam; it is the seam both other placements already have, used deliberately.
 > in-memory store holds by construction: no other process can reach it. A journal a host supplies itself
 > carries the obligation itself.
 >
+> **A live process can give a run up, since [D88](../DECISIONS.md) (Phase 2853).** `JournalStore.Release`
+> gives up the process's hold on a run it will not go on with here: an incomplete run records the release
+> (`Journal.ReleaseStep`) and stays resumable by the next process that reads it, which reads past the release
+> as though it were not there, so a compensation the run declared stays owed, or performed, as it stood. The
+> claim above still holds across a release, because the process that let the run go may not write on what it
+> read before: until it reads the run again, its append is refused (`JournalStore.RunReleased`). The lock
+> files leave with the hold, so a host that closes or releases every run it holds finds only journals, and
+> can move or remove the directory on every platform; disposing the directory under a live hold is the
+> platform's act (Windows refuses a move, Linux admits it), and a later release or close is answered, never
+> raised.
+>
 > **An undecided step can be RECONCILED by the host, since [D76](../DECISIONS.md) (Phase 2904).** A step
 > the journal holds as attempted with no result had two courses on a resume: the default refuses it
 > (`durable-indeterminate-step`), and `acceptingIndeterminateReplay` performs it again, recording an

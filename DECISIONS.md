@@ -7060,3 +7060,120 @@ and the staging; the facets; the program wire and its specification; every `.fst
 `DurableOutcome` gains `Compensated` and `Uncompensated`, so a host constructing one in full adds the field.
 Everything else is additive. It RIDES `0.19.0`, whose class is already breaking and which is untagged; `<Version>`
 does not move and `STABILITY.md` appends to that entry.
+
+## D88 — A live process can GIVE UP its hold on an incomplete run: the store gains `Release`, which records the release in the run's journal (`Journal.ReleaseStep`, under `Journal.ReleaseCapability`) and gives the hold up, leaving the run incomplete and resumable by the next process that reads it; until this process reads a released run again an append to it is refused (`JournalStore.RunReleased`); a close refused on a run the process did not hold gives back the hold it took to answer; a release performs, declares and discharges nothing, so a run's compensations stand as they stood; the lock files leave with the hold (delete-on-close on Windows, removed by the store on Linux once its descriptor shows the file is still named, kept on macOS); disposing the directory under a live hold is the platform's act and every later release or close of the run is answered; amends D72 §4 and §5 (2026-12-06)
+
+**2026-12-06. Phase 2853.**
+
+**Context.** D72 made the file store hold a run for one live process and gave that hold up only by a close that
+retires the run, or by the process's end. A host met both limits on the day it adopted the release. It disposes of
+an invocation, whatever the invocation's verb answered, by moving the invocation's journal directory aside: with the
+run incomplete, the hold is still open in that directory, and on Windows the system refuses the move, so the verb
+failed after its effects had landed. A host that ends an invocation in a process that goes on had no way to let an
+incomplete run go but to end the process. And the store's directory kept one `.lock` file per run it had ever held,
+which a host whose readers walk the whole tree met as files it did not write and, while held, could not open. The
+ruling this entry implements is that the host needs a contract from the store, not a second hold of its own beside
+it.
+
+**The premise, checked first, and held.** At the working head `JournalStore` had two members, `Journal` and
+`Close`, and nothing on it gave up a hold on an incomplete run. Reproduced on Windows with two runs in one live
+process: `Close` of the incomplete run answered `journal-store-run-incomplete` and kept the hold; a move of the
+directory under that hold raised `IOException` (access denied); a retired run left its `.lock` beside where its
+journal was. One fact sharpened the case: on the same machine a RECURSIVE REMOVAL of the directory under the same
+live hold SUCCEEDED, because the lock file is opened with deletion shared. The refusal the host met is a move's,
+not disposal's in general. Linux was not measured on the machine that reproduced it; its outcome is the process
+tests' on the repository's Linux CI.
+
+**1. The release is a member of the store, and it answers D72's reason for refusing one.** `Release: string ->
+Result<unit, string>`. D72 §4 rejected a release member for two reasons. The second, that the record type grows, is
+the price, and it is paid: the class is breaking. The first was that a release would let a live process hand a run
+on while it may still hold the record it read. That window is now closed by the store rather than left to the host:
+the store marks the run RELEASED for the process, and until a read takes the hold afresh, an append to the run from
+this process is refused (`JournalStore.RunReleased`, raised as `JournalStoreRefusedException` before anything is
+written). A process cannot write on a record it read before letting the run go, because another process may have
+resumed and extended it since; a resume reads first, which is what it does already, so the interpreter is
+unaffected. The mark is the process's, as the hold is: any read of the run in the process re-enters it. Rejected:
+*refuse the release while the process may be mid-run.* No store can see a run in flight; the mark refuses the stale
+append itself, which is the act that would do the harm. Rejected: *a release that hands the run to a named process.*
+The next process is whoever reads it next, as after a death.
+
+**2. What a release records, and what a resume sees.** An incomplete run with a record gains one entry: ordinal
+`Journal.ReleaseStep` (`-2`), capability `Journal.ReleaseCapability` (`Release`), a completion with the value
+`"released"`. Negative and apart from the invocation marker, it is no step's, no result's and no compensation's:
+`Journal.stepOf`, `isComplete`, `retryable`, `indeterminate`, `compensating`, the divergence check, the exit's
+ordinal past every step and `Durable.tally` all pass it by, so a released run resumes exactly as it would have
+unreleased, and a reader of the journal sees when and how often it was let go. A completed run, or one with no
+record, records nothing: there is nothing to hand on. A release of a run this process does not hold touches nothing
+and answers `Ok`, as a close of a run with no record does. Rejected: *a journal phase of its own.* A closed union
+case would make every match on `JournalPhase` grow and the stored form move for a record no reader acts on; a
+reserved ordinal and capability is how the invocation marker and D87's records are carried. Rejected: *record
+nothing.* The shard asks for a release that is explicit and journalled, and an audit of a run handed between
+processes should not have to infer the hand-off from timestamps.
+
+**3. What `Close` does on a released run.** It reads the run under a hold it takes for the purpose. Completed (a
+later process finished it), it retires the run and clears the mark. Incomplete, it answers `RunIncomplete` and GIVES
+THE HOLD BACK, and the run stays released. Generally: a refused close leaves the hold as it found it, so a close by a
+process that did not hold the run no longer keeps a hold it took only to answer (D72 §4's last sentence is about the
+process that holds it, and still holds for that one).
+
+**4. A release and the run's compensations (D87).** A release is a store act: it performs, declares and discharges
+nothing. A compensation the run declared and never performed, because the process that declared it died before the
+exit, stays owed, and the resume's exit performs it; one refused retryably stays owed and is performed again by the
+resume; a run whose compensations have all run is complete, so its release records nothing and `Close` retires it.
+Each of the three is a test. Rejected: *a release performs the compensations owed.* Owing is the exit's to settle,
+and a release is the opposite of an exit: the run is not over, and the next process may still reach the discharge on
+the run's own path.
+
+**5. The lock files leave with the hold.** A run's lock file exists while a live process holds the run, and the store
+removes it when it gives the hold up — by a close, a release, or a refused close giving back what it took. On Windows
+the hold is opened delete-on-close: the system removes the file the handle opened when the handle closes, a kill
+included, and never another file of the same name. On Linux the store removes the file its descriptor names at that
+moment, read from `/proc/self/fd`, so it removes its own lock wherever a host's move put it and never a file another
+process created at the old path. D72 §5 kept the files for a reason that still stands: a process that has opened a
+lock file and not yet locked it, when its holder removes it, would lock a file no longer named while a third process
+creates and locks a new one. On Windows that window does not exist, because the exclusive open is the lock. On Linux
+the open and the lock are two calls, so every hold, once locked, checks the descriptor table that its file is still
+named, and opens again if it is not; a process that cannot read the table is refused the run (`HoldUnavailable`)
+rather than trusted. A process killed on Linux leaves its lock file, which the next holder of that run takes and
+removes. On macOS no such check is available here, so the store never removes a lock file there, as under D72; macOS
+remains unmeasured. Program offers no listing of a run's files; `fileOf` names the journal. Rejected: *a sibling
+directory the store owns for its locks.* It writes outside the directory the host named, at a path the host did not
+choose and may not own, and two spellings of one directory would name two lock directories, which is two holds on one
+run. Rejected: *lock the journal file itself.* Removing a retired journal opens the same window with the record
+inside it.
+
+**6. Disposing a directory under a live hold.** The store's guarantee is the release: a host that closes or releases
+every run it holds can then move or remove the directory on every platform, and nothing of the store's is open in it.
+Disposing under a live hold is the host's act, and its outcome is the platform's: on Windows a move is refused by the
+system, an `IOException` out of the host's own call with the hold and the run untouched, while a removal is admitted;
+on Linux both are admitted, and the hold stays on the lock file wherever the move put it. In every case a later
+`Release` or `Close` of the run is answered, never raised: it gives the hold up, removes the lock file where it now
+is, and records nothing where no journal is left at the directory's path. Each outcome is a process test that runs on
+its own platform. Rejected: *make the store tolerate a move under a live hold on Windows.* Only by keeping nothing
+open in the directory, which is the hold.
+
+**7. The host case.** A host that ends an invocation it will not go on with in this process, and then moves or
+removes the invocation's journal directory, releases the run first: it closes a completed run and releases an
+incomplete one, then disposes of the directory. It needs no hold of its own beside the store's, and the lock it kept
+for want of one retires in the release that adopts this.
+
+**8. The specification and the proofs.** The journal is a host document (D61), not on the program wire, so the
+specification does not move; neither does any `.fst` or `proofs.json`.
+
+**Falsifiers.**
+
+- *A release leaves the run resumable and records itself.* Falsified by a resume after a release that differs from
+  one without it: the compensation tests read the outcome and the journal line for line.
+- *The store refuses a stale append on a released run.* With the refusal disabled, two tests fail.
+- *The lock files leave with the hold.* With delete-on-close disabled on Windows, seven of the twelve tests fail.
+- *A refused close gives back the hold it took.* With the hold kept, the cross-process test of it fails: another
+  process cannot take the run.
+- *On Linux a descriptor names its file until it is removed, and a removed one reads `(deleted)`.* Falsified by a
+  kernel that reports otherwise: the hold is refused `HoldUnavailable`, loudly, or re-opens until its bound and is
+  refused as held.
+
+**Class.** Breaking: `JournalStore` gains `Release`, so a host constructing a store record adds the member.
+`Journal.ReleaseStep`, `Journal.ReleaseCapability` and `JournalStore.RunReleased` are additive. The surface guard over
+`Fuaran.Program.Server` reports exactly that: one added-but-breaking record field and the constructor it widens. It
+RIDES `0.19.0`, whose class is already breaking and which is untagged; `<Version>` does not move and `STABILITY.md`
+appends to that entry.
