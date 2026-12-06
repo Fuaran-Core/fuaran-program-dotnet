@@ -167,7 +167,7 @@ $modules = @(
         Source       = "BoundedFold.fst"
         Oracle       = "oracle/BoundedFold.fs"
         Hosts        = @(
-            @{ Project = "Fuaran.Program.Tests"; List = "Phase 1715 - the proved bounded fold as oracle at the toy witness"; MinCases = 7
+            @{ Project = "Fuaran.Program.Tests"; List = "Phase 1715 - the proved bounded fold as oracle at the toy witness"; MinCases = 11
                Subject = "the generic fold at the toy witness: a corpus naming every view shape, refusal, flow shape and iteration, an answering placement, and the specification's driver-semantics-toy family" }
         )
     }
@@ -176,7 +176,7 @@ $modules = @(
         Source       = "Budget.fst"
         Oracle       = "oracle/Budget.fs"
         Hosts        = @(
-            @{ Project = "Fuaran.Program.Tests"; List = "Phase 1716 - the proved budget as oracle at the toy witness"; MinCases = 6
+            @{ Project = "Fuaran.Program.Tests"; List = "Phase 1716 - the proved budget as oracle at the toy witness"; MinCases = 13
                Subject = "the generic pricing at the toy witness: fans, chains and nodes past the counting cap at every ceiling around their cost, and the cascade cost of every action shape the core accepts - the three flow shapes nested, and at the saturation bound" }
         )
     }
@@ -185,11 +185,11 @@ $modules = @(
         Source       = "Staging.fst"
         Oracle       = "oracle/Staging.fs"
         Hosts        = @(
-            @{ Project = "Fuaran.Program.Tests"; List = "Phase 1717 - the proved staging as oracle at the toy witness"; MinCases = 8
+            @{ Project = "Fuaran.Program.Tests"; List = "Phase 1717 - the proved staging as oracle at the toy witness"; MinCases = 14
                Subject = "the handler loop's and the durable interpreter's staging shapes, every plan-phase halt, the op performer and the op-channel guard, at every failure position of a scripted performer, against Handler.runWith at the toy witness" }
             @{ Project = "Fuaran.Program.Tests"; List = "Phase 1980 - the proved durable replay as oracle at the toy witness"; MinCases = 13
                Subject = "every journal shape the crash fixtures leave, against Durable.runWith at the toy witness, with three go-red bends" }
-            @{ Project = "Fuaran.Program.Tests"; List = "Phase 2165 - the durable tier at the toy witness: the entry read, the prefix, per-kind facets and composed contracts"; MinCases = 22
+            @{ Project = "Fuaran.Program.Tests"; List = "Phase 2165 - the durable tier at the toy witness: the entry read, the prefix, per-kind facets and composed contracts"; MinCases = 85
                Subject = "the plan's entry read journaled, served on resume and refused naming the read, the extracted entry_read beside the reader runReading hands a witness over six journal shapes with a go-red bend, the op prefix at the performer and the contract, per-kind facets, composed contracts" }
             @{ Project = "Fuaran.Program.Tests"; List = "Phase 2212 - the staged read and the report as oracle at the toy witness"; MinCases = 4
                Subject = "the staged read journaled at its ordinal and served on resume beside Durable.run over the staged-read corpus, an undecodable query record refused at the read, and the extracted journal_finding beside the durable recorder over nine journal shapes with a go-red bend" }
@@ -200,7 +200,7 @@ $modules = @(
         Source       = "EffectGate.fst"
         Oracle       = "oracle/EffectGate.fs"
         Hosts        = @(
-            @{ Project = "Fuaran.Program.Tests"; List = "Phase 1759 - the proved effect gate as oracle at the toy witness"; MinCases = 12
+            @{ Project = "Fuaran.Program.Tests"; List = "Phase 1759 - the proved effect gate as oracle at the toy witness"; MinCases = 14
                Subject = "the registry shapes and the 441 generated triples, the go-red lookup-before-gate mutant, the op-contract wrapper and the keyed op-contract handler host with its durable reading, at the toy witness" }
         )
     }
@@ -209,7 +209,7 @@ $modules = @(
         Source       = "Undo.fst"
         Oracle       = "oracle/Undo.fs"
         Hosts        = @(
-            @{ Project = "Fuaran.Program.Tests"; List = "Phase 1977 - the proved undo as oracle at the toy witness"; MinCases = 6
+            @{ Project = "Fuaran.Program.Tests"; List = "Phase 1977 - the proved undo as oracle at the toy witness"; MinCases = 9
                Subject = "the staging corpus and the undo cases undone, at the toy witness and at a composition classing relabels compensable and one-way, with a go-red wrong class" }
         )
     }
