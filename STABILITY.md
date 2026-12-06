@@ -364,7 +364,8 @@ guard over `Fuaran.Program.Server` reports four added-but-breaking record fields
 primary constructors they widen; every other member is additive: `Discharge` (with `hostCall` and `act`),
 `Compensation`, `Compensator`, `CompensationRecorder` (with `live`, `Capability`, `PerformedCapability` and
 `Unregistered`), `CompensationRecord`, `DurableServices.compensating`, `Durable.DeclareCompensationCapability`,
-`Durable.CompensateCapability`, `Durable.opDischarge` and `DurableCode.RunCompensated`. No union case moves, the
+`Durable.CompensateCapability`, `Durable.opDischarge`, `DurableCode.RunCompensated`, `Journal.CompensationCapability`
+and `Journal.compensating`. No union case moves, the
 journal's records and their stored form do not move, and neither does the program wire. `DECISIONS.md` D87 records
 the ruling.
 
@@ -393,7 +394,8 @@ the ruling.
 - **A run that has begun compensating goes on with nothing it planned.** A resume of it serves what its journal
   answered and refuses a step it would perform `durable-run-compensated`, so a retryable step, an undecided one a
   host declared safe to repeat, or a reconciled one is not performed again; only the compensations it still owes
-  are. A run that declares no compensation is unaffected.
+  are. Read off the store, `Journal.retryable` and `Journal.indeterminate` name only its compensations. A run
+  that declares no compensation is unaffected.
 - **An older reader resumes a journal holding a compensation only as a divergence or a stop**: it has no recorder
   for the `Compensates` capability.
 

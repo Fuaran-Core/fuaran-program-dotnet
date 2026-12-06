@@ -415,17 +415,34 @@ module Journal =
         |> List.filter (fun e -> e.Step = step && e.Phase = JournalPhase.Attempted)
         |> List.length
 
+    /// The capability a performed COMPENSATION is journaled under (Phase 2852,
+    /// D87), named here because the readers below read it: a run that holds
+    /// one has begun giving back what it took, and a resume of it performs
+    /// nothing it planned again — only the compensations it still owes.
+    [<Literal>]
+    let CompensationCapability = "Compensate"
+
+    /// Whether the run has begun COMPENSATING (Phase 2852, D87): it holds a
+    /// record of a compensation its exit performed.
+    let compensating (entries: JournalEntry list) : bool =
+        entries |> List.exists (fun e -> e.Capability = CompensationCapability)
+
     /// The ordinals, in ordinal order, whose reading answers `holds` — none for
-    /// a run that has completed, which no resume goes on with.
+    /// a run that has completed, which no resume goes on with, and only its
+    /// compensations for a run that has begun compensating (D87).
     let private resumableWhere (holds: JournaledStep -> bool) (entries: JournalEntry list) : int list =
         if isComplete entries then
             []
         else
+            let compensating = compensating entries
+
             entries
             |> List.map _.Step
             |> List.distinct
             |> List.sort
-            |> List.filter (fun step -> holds (stepOf entries step))
+            |> List.filter (fun step ->
+                (not compensating || capabilityOf entries step = Some CompensationCapability)
+                && holds (stepOf entries step))
 
     /// The ordinals a resume of this run would perform again (Phase 2792,
     /// D69): those whose latest record is a RETRYABLE refusal, in ordinal

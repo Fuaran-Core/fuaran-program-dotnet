@@ -7020,7 +7020,8 @@ every step of its plan it would PERFORM, with `durable-run-compensated` and noth
 undecided step a host declared safe to repeat, and a step reconciled since are all refused rather than performed. No
 standing condition is asked of it, because a fell check would void the compensation's own record (D70's
 `Journal.current`). Only the compensations it still owes are performed. `DurableOutcome.Retryable` names only a
-compensation of such a run.
+compensation of such a run, and so, read off the store, do `Journal.retryable` and `Journal.indeterminate`:
+`Journal.compensating` says a run has begun, and for such a run the two readings name its compensations alone.
 
 **7. What stays outside: a process that dies.** A process that dies performs nothing: a compensation is attempted
 before it is performed, and nothing a dead process attempts lands. A dead holder's claim is the queue's own ageing

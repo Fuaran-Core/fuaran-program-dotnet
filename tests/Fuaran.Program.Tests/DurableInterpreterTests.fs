@@ -2658,6 +2658,11 @@ let private compensation =
               Expect.isFalse (Journal.isComplete (journal.Read "inv")) "so the run stays open"
 
               Expect.equal
+                  (Journal.indeterminate (journal.Read "inv"))
+                  [ 3 ]
+                  "and the store names the compensation as what to reconcile"
+
+              Expect.equal
                   (Journal.reconcile journal "inv" 3 "operator" Reconciliation.NotCommitted)
                   (Ok())
                   "the host learns it did not release and records so"
@@ -2700,6 +2705,12 @@ let private compensation =
                       claimVerifyRelease
 
               Expect.equal first.Retryable [ 3 ] "only the compensation is named for a resume"
+
+              Expect.equal
+                  (Journal.retryable (journal.Read "inv"))
+                  [ 3 ]
+                  "and the store reads the same: the verify's retryable refusal is not a resume's to perform"
+
               Expect.isTrue (world.Holds "claim") "not yet given back"
 
               let second =

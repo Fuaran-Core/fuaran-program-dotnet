@@ -784,7 +784,7 @@ module CompensationRecorder =
     /// `<name>@<the declaration's ordinal>`: an act of the run's exit, outside
     /// the staging, as a plan act is outside it.
     [<Literal>]
-    let PerformedCapability = "Compensate"
+    let PerformedCapability = Journal.CompensationCapability
 
     /// The tier's refusal of a declaration whose compensator the host has not
     /// registered, the name after the colon.
@@ -1525,8 +1525,7 @@ module Durable =
         // answered and attempts nothing the run planned, asks no standing
         // condition, and goes on only with the compensations still owed —
         // which is what `exiting` lets through.
-        let compensating =
-            recorded |> List.exists (fun entry -> entry.Capability = CompensateCapability)
+        let compensating = Journal.compensating recorded
 
         let mutable exiting = false
 
