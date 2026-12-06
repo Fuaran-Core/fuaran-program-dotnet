@@ -7177,3 +7177,86 @@ specification does not move; neither does any `.fst` or `proofs.json`.
 `Fuaran.Program.Server` reports exactly that: one added-but-breaking record field and the constructor it widens. It
 RIDES `0.19.0`, whose class is already breaking and which is untagged; `<Version>` does not move and `STABILITY.md`
 appends to that entry.
+
+## D89 — A retryable refusal decides the attempt it answered and NO LATER ONE: a step attempted again after it, by the resume that retried it, with no result since, is UNDECIDED (`JournaledStep.Indeterminate`, naming that attempt's capability), so a resume refuses it by default, re-invokes it only for a performer declared idempotent or under the override, and the host can reconcile it; a retryable refusal with no later attempt is still performed again; a compensation's retry reads the same way; no record form moves, and a journal written before reads this way too; amends D69 §3 and §7 (2026-12-06)
+
+**2026-12-06. Phase 2924.**
+
+**Context.** D69 made a refusal retryable and read a step through its newest RESULT: a resume performs a step whose
+latest record is a retryable refusal again at its ordinal, appending `Attempted` and then the new result. It did not
+say what the journal holds when the process dies between those two records. Then it holds, at the step's ordinal,
+`Attempted`, `RefusedRetryable`, `Attempted`, and nothing after. `Journal.stepOf` read that newest first, passed
+the unanswered attempt, met the refusal and answered `Retryable`, so the next resume performed the step a third
+time. If the dead retry had reached the world, and the performer is not declared idempotent, that is a duplicate
+effect, and nothing in the journal said it may have happened. An attempt with no result is exactly what D12 named
+undecided; a retry is an attempt.
+
+**The premise, checked first, and held.** At the working head `stepOf` answered `Retryable` for the three-record
+history (its `RefusedRetryable` arm did not consult the attempt it had passed; only a not-committed reconciliation,
+D76, did). Reproduced with the interpreter before any change: a push refused retryably, a resume whose push raises
+inside the performer, and a third resume, which performed the push again — three pushes where the world had seen
+two. The test ("the premise: the next resume does not perform the push a third time") was committed alone and red,
+before the fix.
+
+**1. The reading.** A retryable refusal is a result for the attempt it answered. An `Attempted` recorded after it
+at the same ordinal, with no result after that, makes the step undecided, naming that attempt's capability, as any
+attempt with no result is. Two results are followed by an attempt in a journal the interpreter writes: a retryable
+refusal (D69) and a reconciliation as not committed (D76), and both now read alike; the second already did. After a
+completion, a final refusal or a reconciliation as committed, a resume serves the step and attempts nothing, and an
+answer whose standing condition fell is voided by its check record (D70, `Journal.current`) before it is read, so
+the change reaches exactly the reachable defect. Rejected: *read ANY result followed by a later attempt as
+undecided.* It is the same rule stated over results no interpreter attempts after; it would decide only journals a
+host wrote by hand, which is the port's question and outside this ruling. Rejected: *a record of its own for a
+retry in flight* (a `Retrying` phase). The two records a retry writes already say it: the reading was wrong, not
+the record, and a new arm would move the stored form for every reader. Rejected: *a retry count or ceiling.* D69 §4
+stands: one attempt per resume, no count in Program; `Journal.attemptsOf` counts both attempts.
+
+**2. Every reader of the step, against the reading.** They all read `stepOf`, so they move together.
+`Journal.retryable` and `Journal.indeterminate` list the step by exactly one of them: the second, now.
+`Journal.reconcile` accepts it, and its record carries the RETRY's attempt (the newest `Attempted`), which is the
+one the journal cannot decide; reconciled as committed, a resume serves the answer; as not committed, it performs
+the step once. The run stays resumable: it stops undecided, `DurableOutcome.Indeterminate` names the step, and no
+invocation marker is written (D76). The replay-divergence check is unaffected: a retry is journaled under the
+identity of the attempt before it. A standing answer earlier in the run (D70) is now PINNED by the dead retry, where
+a retryable refusal that performed nothing did not pin it: the retry may have reached the world, and an answer
+something may have acted on is served, unasked. `Controls.midStageWindows` reports the retry, in flight or dead, as
+an open window, which a mid-stage suspend records; before, a retry in flight was invisible to it. `Durable.tally`
+counts `Attempted` records and is unaffected.
+
+**3. The resume, course by course.** For the three-record history: the default refuses with
+`durable-indeterminate-step` and reaches no performer; a performer declared `Idempotent` is re-invoked, with no
+override to record; under `acceptingIndeterminateReplay` it is re-invoked and the override is recorded; reconciled
+as committed it serves the answer; reconciled as not committed it performs once. A step refused retryably with no
+later attempt is performed again, as D69 ruled. A test for each.
+
+**4. Compensations (D87).** An exit performs a compensation through the same wrapper as any step, at an ordinal of
+its own, so a compensation refused retryably whose retry died inside the compensator reads as undecided too: the
+resume's exit does not perform it again unasked, the run stays open with the compensation named in
+`Journal.indeterminate`, and a reconciliation as not committed lets the next exit perform it once and complete the
+run. Tested.
+
+**5. Journals written before this change.** No record form moves: `JournalEntry`, `JournalPhase` and the stored
+form are as they were, and the history above is byte for byte what a process before this change wrote. So a stored
+run left in that state reads as undecided when it is next read, where it read retryable, and its next resume refuses
+the step rather than performing it again. A retry that answered, refused again, or was never attempted reads as it
+did. A completed run never holds this shape: a dead process writes no marker.
+
+**6. The proof leg: the staging model is unchanged, and this is why.** The model reads a step through `j_step`, and
+the one production-to-model adaptor reads it through `stepOf` (D69 §8), so the history reduces to `JIndeterminate`
+with no adaptor change, and `indeterminate_refused_by_default` and `indeterminate_reinvoked_only_by_name` govern its
+resume as stated; a test asserts the reduction, and that a retryable refusal alone still reduces to `JUnrun`. No
+ladder row stated the retry reading (D69 §8 kept `proofs.json` still), so none moves for it; `proofs/README.md` says
+the reduction beside the reconciled one. In the same change the ladder gains the `policy` row D86 §10 left
+unwritten: the model does not name the refreshing read's `ReadRefreshed` capability, worded on D70's terms, with no
+theorem statement moved and no `.fst` touched.
+
+**No program-wire change.** The journal is a host document (D23, D61); no specified document carries a retry or its
+reading.
+
+**Falsifiers.** With the guard on the retryable refusal removed, eight of the ten new tests fail and one errors (the
+reconciliation it relies on is refused `journal-reconcile-not-indeterminate`); the tenth, a retryable refusal with no
+later attempt performed again, passes on both, as it must.
+
+**Class.** No union case, record field, member or signature moves; the surface is unchanged and the change is a
+reading a consumer can observe. It RIDES `0.19.0`, which is untagged and whose class is already breaking;
+`<Version>` does not move and `STABILITY.md` appends to that entry, under what a consumer pays.

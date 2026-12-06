@@ -1811,6 +1811,16 @@
       "reason": "the staging model takes the journal as a decided reading per ordinal (j_step) and leaves its writes to the host's port, as it always has; a reconciliation is a write, and what it decides is the host's word about a system this host does not own. indeterminate_reinvoked_only_by_name is unchanged and still pins the only two routes by which a step the journal READS as undecided is re-invoked; a reconciled step is not read as undecided."
     },
     {
+      "id": "durable-refreshing-read-not-modelled",
+      "level": "policy",
+      "phase": "Phase 2579",
+      "claim": "The staging model does not name the ReadRefreshed capability (DECISIONS.md D86): no theorem states that a read which refreshes what it reads is journaled once under its own capability with its target beside its answer, or that a resume is served the answer and performs no refresh.",
+      "evidence": {
+        "document": "proofs/README.md"
+      },
+      "reason": "the model's entry_read is the wrapper at a read's settings under the identity (ReadEntry, subject); a refreshing read is the same wrapper under (ReadRefreshed, subject), its refresh folded into the live answer the model takes as an argument, so entry_read_served already says what a resume is answered: the record. That the refresh is not PERFORMED is not expressible in a model whose live answer is a value; it is production's, held by RefreshingReadTests with a falsifier. As with a standing condition's asking (D70), what the model does not carry is the host's port. No theorem statement moves and no .fst changes."
+    },
+    {
       "id": "op-load-stages-nothing",
       "level": "proved",
       "phase": "Phase 2979",

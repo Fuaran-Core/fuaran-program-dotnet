@@ -264,7 +264,8 @@ seam; it is the seam both other placements already have, used deliberately.
 > receipts a contract checks:** a retried op stage is performed through the registered performer, its
 > contracts composed in front, so the receipt is the retry's and is checked as a first performance's
 > is; nothing of the refused attempt is reported as performed. A complete run's replay never retries:
-> it serves the refusal, and reaches no performer.
+> it serves the refusal, and reaches no performer. A retry is an attempt like any other, and since
+> [D89](../DECISIONS.md) one that dies inside its performer is undecided rather than retryable (below).
 >
 > **A served answer can STAND ON A CONDITION, since [D70](../DECISIONS.md) (Phase 2793).** A resume
 > otherwise replays the dead run's world, which is wrong for an answer that was good only for the world it
@@ -339,6 +340,20 @@ seam; it is the seam both other placements already have, used deliberately.
 > exactly-once:** a reconciled step is observed once in that run on the host's word; the facet
 > derivation reads no reconciliation, so a performer not declared idempotent is not raised to
 > `ExactlyOnceEffective` by being reconcilable (`Facets.ofEffect`).
+>
+> **A retry that dies inside its performer is UNDECIDED, since [D89](../DECISIONS.md) (Phase 2924).** A
+> retryable refusal decides the attempt it answered and no later one. Until this, the journal of a step
+> refused retryably, attempted again by the resume that retried it, and left there because the process died
+> inside the performer, read as retryable — the refusal was the newest RESULT — so the next resume performed
+> the step a third time; if the dead retry had reached the world, that was a duplicate nothing recorded as
+> possible. It now reads as undecided, naming the retry's capability, and takes the courses above: refused
+> (`durable-indeterminate-step`) by default with no performer reached, re-invoked for a performer declared
+> `Idempotent` or under `acceptingIndeterminateReplay` (recorded as an override), or reconciled, which then
+> decides the retry's attempt. A step refused retryably with no later attempt is performed again on resume
+> exactly as before, and a compensation's retry reads the same way, since an exit performs it through the
+> same wrapper. **What it does to exactly-once:** it restores the claim D69 made, that a retry duplicates
+> no effect: a retry whose answer was lost is never performed again without the host's say. No record form
+> moved, so a journal written before reads this way too.
 
 **What remains open.**
 

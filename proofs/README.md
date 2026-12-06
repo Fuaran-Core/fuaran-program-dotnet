@@ -1361,6 +1361,12 @@ through the production-to-model journal adaptor, give `JIndeterminate`, `JValue`
 `JIndeterminate`. That ties the reading to the model's input; the reconciliation is not modelled (see
 *Not claimed*).
 
+**So is a retry that died inside its performer** (Phase 2924, D89; `DurableInterpreterTests`, "a retry
+that dies inside its performer reads as undecided"): a step refused retryably, attempted again by the
+resume that retried it and left with no result, reads through the same adaptor as `JIndeterminate`, so 15
+and 16 govern its resume; the retryable refusal with no later attempt still reads as `JUnrun`, as D69 left
+it. The reading is production's (`Journal.stepOf`); no theorem statement and no `.fst` moved.
+
 #### Assumed, and stated
 
 - **The performer is a function of the call.** The model's `r_perf` is pure, so a stateful
@@ -1420,6 +1426,14 @@ through the production-to-model journal adaptor, give `JIndeterminate`, `JValue`
   pins the resume over each reading, the refusals, and that the extracted model's journal adaptor reads
   the three reconciled journals as `JValue`, `JUnrun` and `JIndeterminate` — the readings 13, 12 and 15
   are stated over. No `.fst` changed for it.
+- **The refreshing read's own capability** (Phase 2579, D86). The model names one entry-read identity,
+  `ReadEntry`; a read that refreshes what it reads is journaled under its own capability,
+  `ReadRefreshed`, with its target beside its answer, and the model does not name it. It is the same
+  wrapper at the same settings under another identity, its refresh folded into the live answer the model
+  takes as an argument, so `entry_read_served` already says what a resume is answered: the record. That
+  the refresh is not PERFORMED on a resume is not expressible in a model whose live answer is a value;
+  it is production's, and `RefreshingReadTests` holds it with a falsifier. As with a standing
+  condition's asking (D70), what the model does not carry is the host's port. No `.fst` changed for it.
 - **The performer's own effect.** What a host function does when invoked is the host's. The
   theorem bounds what the handler reports and when it stops asking; it cannot bound what an
   invocation did.

@@ -50,7 +50,7 @@ first sweep.
 | `integer-only` | profile, **PROPOSED** | 1 | `toy` |
 <!-- /witness-coverage -->
 
-## 0.19.0 — DRAFT (untagged) — an indeterminate step can be reconciled by the host (Phase 2904), and what rode the draft (Phases 2905, 2906, 2829, 2830, 2831, 2832, 2834, 2579, 2852, 2853)
+## 0.19.0 — DRAFT (untagged) — an indeterminate step can be reconciled by the host (Phase 2904), and what rode the draft (Phases 2905, 2906, 2829, 2830, 2831, 2832, 2834, 2579, 2852, 2853, 2924)
 
 **Class: breaking.** `v0.18.0` is tagged, so the change opens 0.19.0; the slot is a DRAFT, and tagging `v0.19.0` is
 the release gesture, a separate recorded act. The surface guard over `Fuaran.Program.Server` reports one
@@ -446,6 +446,40 @@ ordinary entry, a completion at a negative ordinal no step takes); the hold itse
 live process per run, `RunHeld`, `HoldUnavailable`); the in-memory store's contract, which records a release and
 holds nothing; the durable interpreter, its exit and its compensations; the facets; the program wire and its
 specification; every `.fst`.
+
+### Rides the draft: a retry that dies inside its performer reads as undecided (Phase 2924)
+
+**Class: no type moves — rides `0.19.0`**, whose class is already breaking, so the slot does not advance. No
+union case, record field, member or signature changes; the change is a READING of records the journal already
+holds, and a consumer can observe it. `DECISIONS.md` D89 records the ruling, amending D69.
+
+**What a consumer gains.**
+
+- **A retry whose answer was lost is never performed again unasked.** A step refused retryably, attempted again
+  by the resume that retried it, and left with no result because the process died inside the performer, reads as
+  undecided (`JournaledStep.Indeterminate`, naming the retry's capability), not as retryable. A resume refuses it
+  with `durable-indeterminate-step` and reaches no performer; a performer declared `Idempotent` is re-invoked; under
+  `acceptingIndeterminateReplay` it is re-invoked and the override recorded; and `Journal.reconcile` accepts it,
+  deciding the retry's attempt. A compensation's retry reads the same way.
+
+**What a consumer pays.**
+
+- **A resume that performed such a step again now refuses it.** On 0.18.0, and on this draft before this change,
+  the next resume performed the step once more: a duplicate, if the dead retry had reached the world. Now the run
+  stops undecided, with `DurableOutcome.Indeterminate` naming the step, `Retryable` empty, and no invocation
+  marker, so `Journal.isComplete` is false and `JournalStore.Close` keeps the run. A host that resumed such a run
+  in a loop until it passed now resolves the step first: by reconciling it, by declaring the performer idempotent,
+  or by resuming under the override.
+- **`Journal.retryable` no longer lists that step; `Journal.indeterminate` does.** A step is listed by exactly one
+  of them. `Controls.midStageWindows` now reports a retry in flight, or dead, as an open window, which a mid-stage
+  suspend records.
+- **A journal written before this change reads this way too.** No record form moved, so a stored run left in that
+  state is undecided when it is next read.
+
+**What did not move.** A step refused retryably with no later attempt is performed again on resume, one attempt
+per resume and no count in Program, as D69 ruled; a retry that answered is decided by its answer. `JournalEntry`,
+`JournalPhase`, `JournaledStep` and the stored form; `Journal.attemptsOf` (it counts both attempts); the facets;
+the program wire and its specification; every theorem statement and every `.fst`.
 
 ## 0.18.0 — the query-schema check asks the evaluator package's schema walk (fuaran#2878)
 
