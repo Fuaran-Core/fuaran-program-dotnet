@@ -83,10 +83,6 @@ module AbsVal =
     let any = { bottom with Any = true }
     let pre = { bottom with Pre = true }
 
-    let absent =
-        { bottom with
-            Values = Set.singleton None }
-
     let join (a: AbsVal) (b: AbsVal) =
         { Values = Set.union a.Values b.Values
           Pre = a.Pre || b.Pre

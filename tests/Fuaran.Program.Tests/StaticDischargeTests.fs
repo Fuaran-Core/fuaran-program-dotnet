@@ -449,9 +449,6 @@ let tests =
                   sampleVerdicts.Value
                   |> List.map (fun (sample, c, v) -> sample, c.Name, verdictToken v)
 
-              for row in actual do
-                  printfn "verdict: %A" row
-
               Expect.equal actual expected "the verdict table"
           }
 
