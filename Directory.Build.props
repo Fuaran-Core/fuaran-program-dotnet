@@ -284,7 +284,12 @@
          the world; declared last, so no other case's tag moves. Rides it,
          Phase 2832 (additive, D82): ProgramWire.steps, embedded, classOf,
          refusalOf, encodeWith, decodeWith, encodeText and decodeText declare a
-         closed step vocabulary's codec once on Core's Codec combinators. -->
+         closed step vocabulary's codec once on Core's Codec combinators.
+         Rides it, Phase 2579 (breaking, D86): a read that refreshes is
+         journaled once under ReadRefreshed, its target beside its answer, and
+         served on a resume without refreshing; PlanRecorders gains Refresh
+         (a RefreshingReader), Reads gains Refreshing and a two-reader Over,
+         and Durable.tally counts reads, refreshes and effects apart. -->
     <Version>0.19.0</Version>
     <!-- This repository's restore path is PUBLIC: it publishes to nuget.org, so
          a consumer of the published packages reaches the registry and nothing

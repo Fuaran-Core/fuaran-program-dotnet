@@ -120,6 +120,19 @@ open Fuaran.Program.Bounded
 //  under `durable-plan-act-diverged`, naming the act — never as a read that
 //  diverged, because nothing was read.
 //
+//  ── A read that REFRESHES is journaled as a read (Phase 2579, D86) ─────────
+//  Some reads are served from a source the read first brings up to date: a
+//  `git fetch` that moves a remote-tracking ref before the read of what it
+//  tracks, a cache fill before the read of its content. The refresh moves the
+//  world and nothing a reader of the run observes, so it is not an effect; and
+//  hidden inside a plain read, it is invisible. The plan declares it instead:
+//  through the run's `RefreshingReader` (`PlanRecorders.Refresh`, or typed,
+//  `Reads.Refreshing`) it names what the read refreshes, and the read is
+//  journaled ONCE, at its ordinal, under `ReadRefreshed`, the refresh's target
+//  beside the answer. A resume is served the answer and performs no refresh,
+//  and a refresh that fails is the read's failure. `Durable.tally` counts a
+//  run's reads, refreshes and effects apart, off the journal alone.
+//
 //  ── A refusal may be RETRYABLE (Phase 2792, D69) ────────────────────────────
 //  A refusal is served on every later run, as an answer is — right for one the
 //  step's own inputs decide, wrong for one whose cause lies outside the run and
@@ -268,6 +281,54 @@ module PlanActor =
     [<Literal>]
     let Capability = "PlanAct"
 
+/// What a REFRESHING read moves before it is served (Phase 2579, D86): the
+/// named cache or ref, in the host's own log-safe vocabulary, and the refresh
+/// itself. A `git fetch` that moves a remote-tracking ref before the read of
+/// what it tracks, or a cache fill before the read of its content: the world
+/// moves, and nothing a reader of the run observes does, so it is neither an
+/// effect nor a plain read.
+type Refresh =
+    {
+        /// What the refresh moves — journaled on the read's entry.
+        Target: string
+        /// The refresh, performed immediately before the read and only where
+        /// the read is performed; its failure is the read's.
+        Perform: unit -> Result<unit, string>
+    }
+
+/// How a plan reads the world through a REFRESH (Phase 2579, D86): handed the
+/// read's NAME, what it refreshes and the live read, it answers the value the
+/// plan should see — `EntryReader`'s shape with the refresh declared beside
+/// the read rather than hidden inside it. Outside a durable run the refresh
+/// is performed and then the read (`RefreshingReader.live`);
+/// `Durable.runPlanning` hands the witness one bound to the run, which
+/// journals ONE record at the read's ordinal, under `ReadRefreshed`, carrying
+/// the target beside the answer, and serves that answer on a resume WITHOUT
+/// refreshing: the journaled answer stands, which is what keeps the run
+/// replayable. A refresh that fails is the read's failure, recorded as the
+/// read's refusal.
+type RefreshingReader =
+    string -> Refresh -> (unit -> Result<Fuaran.Core.JVal, string>) -> Result<Fuaran.Core.JVal, string>
+
+module RefreshingReader =
+
+    /// The reader that refreshes and then reads, live — every non-durable
+    /// placement, and a witness built outside a durable run.
+    let live: RefreshingReader =
+        fun _ refresh read -> refresh.Perform() |> Result.bind read
+
+    /// The capability a refreshing read is journaled under: a read, of its own
+    /// kind, so a reader of the journal tells it from a plain `ReadEntry`.
+    [<Literal>]
+    let Capability = "ReadRefreshed"
+
+    /// The tier's refusal of a refreshing typed read made through `Reads`
+    /// built over an entry reader alone: there is no reader to journal the
+    /// refresh, and performing it unjournaled would hide it in the read.
+    [<Literal>]
+    let Unbound =
+        "a refreshing read needs the run's refreshing reader: Reads.Over(reader, refreshing)"
+
 /// How a TYPED read is journaled through the entry reader (Phase 2175, D41):
 /// the raw read's answer — the content read, or the host's reason there was
 /// none — as the read's completed value, so an unavailability is journaled
@@ -303,6 +364,37 @@ module ReadRecord =
         | Fuaran.Core.JObj [ name, Fuaran.Core.JStr reason ] when name = UnavailableMember -> Ok(Error reason)
         | _ -> Error Malformed
 
+/// How a REFRESHING read is journaled (Phase 2579, D86): the refresh's target
+/// beside the read's answer, as the completed value of the read's one entry
+/// under `ReadRefreshed`. The answer is whatever the plain read would have
+/// recorded — a raw read's value, or a typed read's `ReadRecord`.
+module RefreshRecord =
+
+    /// The member the refresh's target is journaled under.
+    [<Literal>]
+    let RefreshedMember = "refreshed"
+
+    /// The member the read's answer is journaled under.
+    [<Literal>]
+    let ValueMember = "value"
+
+    /// The tier's refusal of a served record that is not a refreshing read's.
+    [<Literal>]
+    let Malformed = "the journal's recorded refresh is not a refreshing read"
+
+    /// The record of a refreshing read's answer.
+    let encode (target: string) (answer: Fuaran.Core.JVal) : Fuaran.Core.JVal =
+        Fuaran.Core.JObj [ RefreshedMember, Fuaran.Core.JStr target; ValueMember, answer ]
+
+    /// The target and the answer a record holds, or `Malformed`.
+    let decode (recorded: Fuaran.Core.JVal) : Result<string * Fuaran.Core.JVal, string> =
+        match recorded with
+        | Fuaran.Core.JObj [ refreshed, Fuaran.Core.JStr target; value, answer ] when
+            refreshed = RefreshedMember && value = ValueMember
+            ->
+            Ok(target, answer)
+        | _ -> Error Malformed
+
 /// One (codec, subject)'s memo within a run (fuaran#2461). Every read of the
 /// pair so far answered ONE content: it is held as read, with its decode, and
 /// nothing has been hashed. The first read whose content differs promotes the
@@ -329,6 +421,14 @@ type private ReadSlot =
 ///     or the codec's own refusal. An `Error` is the TIER's, never the
 ///     store's — the entry read diverged on a resume, or the journal served a
 ///     record that is not a typed read — and the plan halts on it.
+///   * `Refreshing(codec, subject, refresh, read)` is `Read` through a REFRESH
+///     (Phase 2579, D86), over the run's `RefreshingReader` — so built with
+///     `Reads.Over(reader, refreshing)`; reads built over the entry reader
+///     alone refuse it (`RefreshingReader.Unbound`). The read is journaled
+///     once, under `ReadRefreshed`, with the refresh's target beside its
+///     `ReadRecord`; a refresh that fails is the read's failure, answered as
+///     `Read.Unavailable` with the refresh's reason, exactly as a read that
+///     could not read is.
 ///   * `Degraded` enumerates the run's unavailable reads, in read order, and
 ///     `Refusal ()` is the refusal a plan returns for them. The plan's step
 ///     that precedes its first performed op — any `Apply` of the plan phase,
@@ -363,7 +463,7 @@ type private ReadSlot =
 /// through does not know it exists. It is deterministic under replay — the
 /// same served answers, in the same order, rebuild the same ledger and memo.
 [<Sealed>]
-type Reads(reader: EntryReader) =
+type Reads private (reader: EntryReader, refreshing: RefreshingReader option) =
     let slots =
         System.Collections.Generic.Dictionary<struct (string * string), ReadSlot>()
 
@@ -419,15 +519,15 @@ type Reads(reader: EntryReader) =
             slots[slot] <- Unhashed(content, box fresh)
             fresh
 
-    /// The run's typed reads over `reader`.
-    static member Over(reader: EntryReader) : Reads = Reads reader
-
-    /// Read `subject` through `read` — the store's content, or the host's
-    /// reason it could not be read — and decode it through `codec`.
-    member _.Read
-        (codec: ReadCodec<'T>, subject: string, read: unit -> Result<string, string>)
+    /// A raw read, journaled through `journal` as its `ReadRecord`, decoded
+    /// through `codec`.
+    let typed
+        (journal: (unit -> Result<Fuaran.Core.JVal, string>) -> Result<Fuaran.Core.JVal, string>)
+        (codec: ReadCodec<'T>)
+        (subject: string)
+        (read: unit -> Result<string, string>)
         : Result<Read<'T>, string> =
-        reader subject (fun () -> Ok(ReadRecord.encode (read ())))
+        journal (fun () -> Ok(ReadRecord.encode (read ())))
         |> Result.bind ReadRecord.decode
         |> Result.map (fun raw ->
             match raw with
@@ -436,6 +536,56 @@ type Reads(reader: EntryReader) =
                 match decodeIn (struct (codec.Name, subject)) codec content with
                 | Ok value -> Read.Available value
                 | Error reason -> Read.Unavailable(unavailable subject (ReadCause.Undecodable(codec.Name, reason))))
+
+    /// The run's typed reads over `reader` alone: `Refreshing` is refused.
+    new(reader: EntryReader) = Reads(reader, None)
+
+    /// The run's typed reads over `reader`.
+    static member Over(reader: EntryReader) : Reads = Reads(reader, None)
+
+    /// The run's typed reads over `reader` and its refreshing reader (Phase
+    /// 2579, D86) — `plan.Read` and `plan.Refresh` under `Durable.runPlanning`,
+    /// or `EntryReader.live` and `RefreshingReader.live` outside a durable run.
+    static member Over(reader: EntryReader, refreshing: RefreshingReader) : Reads = Reads(reader, Some refreshing)
+
+    /// Read `subject` through `read` — the store's content, or the host's
+    /// reason it could not be read — and decode it through `codec`.
+    member _.Read
+        (codec: ReadCodec<'T>, subject: string, read: unit -> Result<string, string>)
+        : Result<Read<'T>, string> =
+        typed (reader subject) codec subject read
+
+    /// `Read` after `refresh` (Phase 2579, D86): journaled once, under
+    /// `ReadRefreshed`, and served on a resume without refreshing. A refresh
+    /// that fails is the read's failure — `Read.Unavailable` with the
+    /// refresh's reason, journaled as the read's answer — and the read is not
+    /// attempted.
+    member _.Refreshing
+        (codec: ReadCodec<'T>, subject: string, refresh: Refresh, read: unit -> Result<string, string>)
+        : Result<Read<'T>, string> =
+        match refreshing with
+        | None -> Error RefreshingReader.Unbound
+        | Some refreshing ->
+            // The refreshing reader performs the refresh, then the read; a
+            // typed read answers a failure as its unavailability rather than
+            // a halt, so the refresh's failure is carried into the read.
+            let failed = ref None
+
+            let carried =
+                { refresh with
+                    Perform =
+                        fun () ->
+                            failed.Value <-
+                                match refresh.Perform() with
+                                | Ok() -> None
+                                | Error reason -> Some reason
+
+                            Ok() }
+
+            typed (fun answer -> refreshing subject carried answer) codec subject (fun () ->
+                match failed.Value with
+                | Some reason -> Error reason
+                | None -> read ())
 
     /// The run's unavailable reads so far, distinct, in the order first read.
     member _.Degraded: ReadUnavailable list = List.ofSeq degraded
@@ -533,24 +683,28 @@ module DerivationRecorder =
     let Capability = "Derive"
 
 /// **What a durable run hands a witness's plan** (Phase 2222, D63): the run's
-/// entry reader (D39), its derivation recorder (D47) and its plan actor —
-/// each journaled at its ordinal under its own capability and served on a
+/// entry reader (D39), its derivation recorder (D47), its plan actor and its
+/// refreshing reader (D86) — each journaled at its ordinal under its own capability and served on a
 /// resume. One record rather than one curried argument per recorder, so a
 /// witness that reads, derives AND acts is built by one `Durable.runPlanning`,
-/// and a fourth plan-phase recorder is a field rather than a fifth `run*`.
+/// and a fourth plan-phase recorder is a field rather than a fifth `run*` —
+/// which is how `Refresh` (Phase 2579, D86), the refreshing reader, joined.
 type PlanRecorders =
     { Read: EntryReader
       Derive: DerivationRecorder
-      Act: PlanActor }
+      Act: PlanActor
+      Refresh: RefreshingReader }
 
 module PlanRecorders =
 
     /// The recorders outside a durable run: the live read, the derivation as
-    /// made, the act performed — nothing journaled, nothing served.
+    /// made, the act performed, the refresh and then the read — nothing
+    /// journaled, nothing served.
     let live: PlanRecorders =
         { Read = EntryReader.live
           Derive = DerivationRecorder.live
-          Act = PlanActor.live }
+          Act = PlanActor.live
+          Refresh = RefreshingReader.live }
 
 /// A pure view of an input value (Phase 2220, D47): its NAME, the CONTENT key
 /// of an input — equal inputs must have equal keys, and two inputs that differ
@@ -740,6 +894,28 @@ type StandingCondition =
         Stands: Fuaran.Core.JVal -> bool
     }
 
+/// What one invocation DID to the world, counted off its journal alone
+/// (Phase 2579, D86): reads, the refreshes among them, and effects, apart —
+/// so a run that read six times and refreshed once reads "6 reads, 1 refresh,
+/// 0 effects", never "7 reads" or "1 effect". Each count is of PERFORMANCES,
+/// the `Attempted` records a step leaves each time it is performed: a step a
+/// resume is served counts nothing again, and one performed again (retried,
+/// re-made, re-invoked) counts each time, because each time it reached the
+/// world. Program's own records — a finding, a derivation, a limit decision,
+/// the invocation marker — are none of the three.
+type RunTally =
+    {
+        /// Plan-phase reads of the world: entry reads, refreshing reads, a
+        /// stored collection's extent, the host clock.
+        Reads: int
+        /// The reads among `Reads` that refreshed what they read first.
+        Refreshes: int
+        /// Steps that act outside the run: host calls, performed op stages,
+        /// staged queries (the host could not declare them a pure read) and
+        /// plan-phase acts.
+        Effects: int
+    }
+
 /// The seams the durable interpreter adds to the direct one. Everything else it
 /// needs — the gate, the performers, the data sources — it takes unchanged.
 type DurableServices =
@@ -780,8 +956,9 @@ type DurableServices =
         Retryable: StepRefusal -> bool
         /// The STANDING CONDITIONS on journaled plan-phase answers (Phase
         /// 2793, D70), keyed by the step's capability — `ReadEntry` or
-        /// `PlanAct` — and its subject, the read's or the act's name. The
-        /// default declares none, and every answer is served as recorded.
+        /// `PlanAct` — and its subject, the read's or the act's name; a
+        /// refreshing read's is its read's (Phase 2579, D86). The default
+        /// declares none, and every answer is served as recorded.
         Standing: Map<string * string, StandingCondition>
     }
 
@@ -874,7 +1051,10 @@ module DurableServices =
 
     /// Declare that the plan's ENTRY READ of this name stands only while
     /// `condition` holds (Phase 2793, D70): a resume asks it of the recorded
-    /// read before serving it, and reads the world again where it fell.
+    /// read before serving it, and reads the world again where it fell. A
+    /// read of this name that REFRESHES (Phase 2579, D86) stands on the same
+    /// condition, asked of its answer; where it fell, the read is made again,
+    /// its refresh first.
     let standingRead (read: string) (condition: StandingCondition) (services: DurableServices) : DurableServices =
         { services with
             Standing = Map.add (EntryReader.Capability, read) condition services.Standing }
@@ -930,6 +1110,11 @@ module Durable =
     /// D39) — `EntryReader.Capability`, restated beside the other two.
     [<Literal>]
     let EntryReadCapability = EntryReader.Capability
+
+    /// The capability a refreshing read is journaled under (Phase 2579, D86)
+    /// — `RefreshingReader.Capability`, restated beside the others.
+    [<Literal>]
+    let RefreshReadCapability = RefreshingReader.Capability
 
     /// The capability a reported finding is journaled under (Phase 2195,
     /// D45) — `FindingRecorder.Capability`, the arm's own name.
@@ -1006,6 +1191,35 @@ module Durable =
     let derivations (journal: EffectJournal) (invocation: string) : Result<Derivation list, string> =
         completedRecords DeriveCapability Derivation.decode journal invocation
 
+    /// **What an invocation did, counted off its journal ALONE** (Phase 2579,
+    /// D86): its reads, the refreshes among them, and its effects, each a
+    /// count of performances (`RunTally`). Read after the run, across a kill
+    /// and a resume alike, as `findings` is.
+    let tally (journal: EffectJournal) (invocation: string) : RunTally =
+        let performed =
+            journal.Read invocation
+            |> List.choose (fun entry ->
+                match entry.Phase with
+                | JournalPhase.Attempted -> Some entry.Capability
+                | _ -> None)
+
+        let count (holds: string -> bool) =
+            performed |> List.filter holds |> List.length
+
+        { Reads =
+            count (fun capability ->
+                capability = EntryReadCapability
+                || capability = RefreshReadCapability
+                || capability = ExtentReader.Capability
+                || capability = ClockCapability)
+          Refreshes = count (fun capability -> capability = RefreshReadCapability)
+          Effects =
+            count (fun capability ->
+                capability.StartsWith("host:", System.StringComparison.Ordinal)
+                || capability = OpStageCapability
+                || capability = QueryStageCapability
+                || capability = PlanActCapability) }
+
     /// The EFFECT KINDS an op names (Phase 2165, D39): the argument names its
     /// reach declares, Program's own `destination` argument aside, distinct
     /// and in declaration order — what `PerformerFacets.opFacetOf` is keyed
@@ -1049,8 +1263,9 @@ module Durable =
     /// and served on replay; a witness that reads nothing ignores it, which is
     /// what `runWith` passes. It is handed this run's DERIVATION RECORDER
     /// too (Phase 2220, D47), for the derived views its plan consults, and
-    /// its PLAN ACTOR (Phase 2222, D63), for the acts its plan performs — the
-    /// three together as the run's `PlanRecorders`.
+    /// its PLAN ACTOR (Phase 2222, D63), for the acts its plan performs, and
+    /// its REFRESHING READER (Phase 2579, D86), for the reads that refresh
+    /// what they read first — together the run's `PlanRecorders`.
     let internal runGuarded
         (witnessOf: PlanRecorders -> ProgramWitness<'Node, 'Op, 'Walk, 'Position>)
         (services: DurableServices)
@@ -1143,9 +1358,22 @@ module Durable =
 
         /// The standing condition declared on a step, by its capability and
         /// subject (Phase 2793, D70) — only a read's or an act's can carry one.
+        /// A refreshing read stands on its read's condition (Phase 2579, D86),
+        /// asked of the answer its record carries beside the refresh.
         let standingOf (capability: string) (subject: string option) : StandingCondition option =
             subject
-            |> Option.bind (fun subject -> Map.tryFind (capability, subject) services.Standing)
+            |> Option.bind (fun subject ->
+                if capability = RefreshReadCapability then
+                    Map.tryFind (EntryReadCapability, subject) services.Standing
+                    |> Option.map (fun condition ->
+                        { condition with
+                            Stands =
+                                fun recorded ->
+                                    match RefreshRecord.decode recorded with
+                                    | Ok(_, answer) -> condition.Stands answer
+                                    | Error _ -> false })
+                else
+                    Map.tryFind (capability, subject) services.Standing)
 
         /// Whether the journaled answer at `step` is PINNED (Phase 2793, D70):
         /// some step recorded after it — and planned on it, since the plan is
@@ -1158,8 +1386,11 @@ module Durable =
         /// repeat a call, it performs the one the new answer plans, and the
         /// earlier performance stands in the world beside it.
         let pinned (step: int) : bool =
+            // A refresh moves a cache or a ref, which no later step of the
+            // run acts on (Phase 2579, D86): it pins nothing, as a read does.
             let changesNothingOutside (capability: string) =
                 capability = EntryReadCapability
+                || capability = RefreshReadCapability
                 || capability = ExtentReader.Capability
                 || capability = FindingCapability
                 || capability = DeriveCapability
@@ -1236,14 +1467,19 @@ module Durable =
                 let recordedSubject () =
                     Journal.subjectOf recorded step |> Option.flatten |> Option.defaultValue ""
 
+                // A refreshing read is an entry read here (Phase 2579, D86):
+                // a resume that adds or drops a refresh reads differently.
+                let readsAtEntry (capability: string) =
+                    capability = EntryReadCapability || capability = RefreshReadCapability
+
                 let diverged =
                     if capability = PlanActCapability then
                         DurableCode.planActDiverged (subject |> Option.defaultValue "")
                     elif previous = Some PlanActCapability then
                         DurableCode.planActDiverged (recordedSubject ())
-                    elif capability = EntryReadCapability then
+                    elif readsAtEntry capability then
                         DurableCode.entryReadDiverged (subject |> Option.defaultValue "")
-                    elif previous = Some EntryReadCapability then
+                    elif previous |> Option.exists readsAtEntry then
                         DurableCode.entryReadDiverged (recordedSubject ())
                     else
                         DurableCode.ReplayDivergence
@@ -1395,6 +1631,37 @@ module Durable =
                     (fun _ -> read ())
                     (Fuaran.Core.JObj [])
 
+        // A REFRESHING read (Phase 2579, D86) through the same wrapper, as an
+        // entry read of its own kind: journaled ONCE at its ordinal under
+        // `ReadRefreshed`, the subject the read's name, the recorded value the
+        // refresh's target beside what the host answered (`RefreshRecord`).
+        // The refresh is performed inside the journaled performance, before
+        // the read, so a replay SERVED the answer performs no refresh: the
+        // journaled answer stands. A refresh that fails is the read's
+        // failure, recorded as the read's refusal. Repeating it is harmless
+        // by its shape — a refresh moves the cache to the present, which is
+        // what a first refresh does — so an indeterminate window closes by
+        // refreshing and reading again. A resume that would refresh another
+        // target for the same read is the divergence, naming the read.
+        let journalRefreshing: RefreshingReader =
+            fun subject refresh read ->
+                wrapAt
+                    RefreshReadCapability
+                    (Some subject)
+                    IdempotencyFacet.Idempotent
+                    (fun () -> None)
+                    (fun _ ->
+                        refresh.Perform()
+                        |> Result.bind read
+                        |> Result.map (RefreshRecord.encode refresh.Target))
+                    (Fuaran.Core.JObj [])
+                |> Result.bind RefreshRecord.decode
+                |> Result.bind (fun (target, answer) ->
+                    if target = refresh.Target then
+                        Ok answer
+                    else
+                        Error(DurableCode.entryReadDiverged subject))
+
         // A reported FINDING (Phase 2195, D45) through the same wrapper:
         // journaled at its ordinal under `Report`, the subject the finding's
         // content address, the recorded value the finding — so the journal
@@ -1459,7 +1726,8 @@ module Durable =
             witnessOf
                 { Read = journalEntry
                   Derive = journalDerivation
-                  Act = journalAct }
+                  Act = journalAct
+                  Refresh = journalRefreshing }
 
         // The WINDOWED limits (Phase 2260, D52) through the same wrapper,
         // twice over. The host CLOCK is read once per invocation, at the
@@ -1786,8 +2054,11 @@ module Durable =
     /// while an entry read after it reads what the act left. A resume whose
     /// plan would perform another act at that ordinal is refused under
     /// `durable-plan-act-diverged`, naming the act, before it is performed.
-    /// Outside a durable run the same witness is built over
-    /// `PlanRecorders.live`, which performs every act every time.
+    /// A read through `Refresh` (Phase 2579, D86) is journaled once under
+    /// `ReadRefreshed`, its refresh's target on the record, and a resume
+    /// served it performs no refresh. Outside a durable run the same witness
+    /// is built over `PlanRecorders.live`, which performs every act and every
+    /// refresh every time.
     let runPlanning
         (witnessOf: PlanRecorders -> ProgramWitness<'Node, 'Op, 'Walk, 'Position>)
         (services: DurableServices)

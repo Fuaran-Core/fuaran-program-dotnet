@@ -6748,3 +6748,111 @@ differential suite, the proof ladder and these records; `<Version>` stays at the
 does not move. The proof models' release asset (D67) carries three of the moved models and two of the moved
 extractions, so its committed sha256 in `proofs/asset.json` moves in the same commit, as the declaration directs;
 the asset rides the untagged `0.19.0` draft, so no released archive is re-cut.
+
+## D86 — A read that REFRESHES what it reads is journaled as a READ of its own kind: the plan declares the refresh beside the read (`Refresh`, its target and the act) and reads through the run's `RefreshingReader` (`PlanRecorders.Refresh`, typed `Reads.Refreshing`); the read is journaled ONCE, at its ordinal, under its own capability `ReadRefreshed`, the target beside the answer; a resume is served the answer and performs no refresh; a refresh that fails is the read's failure; `Durable.tally` counts a run's reads, refreshes and effects apart, off the journal alone; a case of the read kind and not a field, so no journal union or record moves; the journal is not on the program wire, so the specification does not move (2026-12-06)
+
+**2026-12-06. Phase 2579.**
+
+**Context.** A plan sometimes reads from a source it first brings up to date: a `git fetch` that moves a
+remote-tracking ref before the read of what the ref tracks, a cache fill before the read of its content. The
+refresh moves something in the world, and nothing a reader of the run observes: it is not an effect, and a host
+that records it as one has a run whose only "effect" is a moved ref. Hidden inside a plain read, through the
+entry reader (D39), it is invisible: the journal records a read, and a count over the journal reads "N reads, 0
+effects" over a run that moved a ref. The ruling this entry implements is that Program gains a NAMED shape for
+such a read, rather than a host recording the refresh as an effect, so a run can be described as "N reads, 1
+refresh, 0 effects".
+
+The premises were checked at the working head. Program has no read declaration ON a witness: a plan reads
+through the recorders a durable run hands the witness (`PlanRecorders`, D63), at a call site inside the domain's
+`Apply`, by name; so the declaration is made there, and `Witness.fs`, the bounded fold, the query schema and the
+effect registry do not move. The bounded fold never sees a plan-phase read, so its atomicity under a halting
+refusal reading (D60) is untouched: a refresh that fails is a read's failure, which the plan meets as it meets
+any read's. No run summary counting reads apart from effects existed; `DurableOutcome.Invoked` counts every
+ordinal performed, reads among them.
+
+**1. The shape: `Refresh` and `RefreshingReader`.** `Refresh = { Target; Perform }`: the named cache or ref,
+in the host's own log-safe vocabulary, and the refresh, `unit -> Result<unit, string>`. A `RefreshingReader` is
+the entry reader's shape with the refresh declared beside the read: handed the read's name, the refresh and the
+live read, it answers the value the plan sees. `RefreshingReader.live` refreshes and then reads, every time; the
+one `Durable.runPlanning` hands the witness, as `PlanRecorders.Refresh`, is bound to the run. `PlanRecorders`
+gains the field: D63 made it a record for exactly this, a fourth plan-phase recorder being a field rather than
+another `run*`.
+
+**2. A case of the read KIND, not a field on the read record.** The shard asked which. A field was considered in
+both places it could go. On the journal entry (`JournalEntry` or `JournalPhase`), it is a record field or a union
+case every reader of the journal pays for, to describe one kind of step. In the recorded VALUE of a plain entry
+read, it is ambiguous: an entry read's value is the host's answer, any `JVal`, so a wrapper member cannot be told
+from an answer that happens to carry one. A case of the read kind costs neither: the journal already tells its
+steps apart by CAPABILITY (`ReadEntry`, `ReadExtent`, `ReadClock`, `Derive`, `PlanAct`, ...), and every reader of
+it (the divergence check, pinning, `findings`, `derivations`, `describe`) dispatches on that string. So a
+refreshing read is journaled under its own capability, `ReadRefreshed` (`RefreshingReader.Capability`, restated
+as `Durable.RefreshReadCapability`), its subject the read's name, its completed value the refresh record
+`{"refreshed": <target>, "value": <answer>}` (`RefreshRecord`), whose shape the capability makes unambiguous.
+The answer is what the plain read would have recorded: a raw read's value, or a typed read's `ReadRecord` (D41).
+
+**3. Journaled once, served without a refresh.** The read goes through the run's one wrapper, as every
+plan-phase read does: ONE ordinal, `Attempted` and then `Completed` with the record. The refresh is performed
+INSIDE the journaled performance, before the read, so it happens only where the read is performed: a resume
+served the record performs no refresh and no read, and the journaled answer stands, which is what keeps the run
+replayable. A refresh is declared repeatable, as a read is, because repeating it moves the cache to the present,
+which is what a first refresh does; so an indeterminate window over a refreshing read closes by refreshing and
+reading again, and such a read is never left for reconciliation (D76).
+
+**4. A refresh that fails is the READ's failure.** Its reason is the read's: under the raw reader, the read's
+refusal, journaled `Refused` under `ReadRefreshed`, and the read itself is not attempted; under typed reads,
+`Read.Unavailable` naming the read with the refresh's reason, journaled as the read's answer, exactly as a read
+that could not read is (D41). Never an effect's: no effect is recorded, and a handler whose plan halts on it
+commits nothing, as for any read.
+
+**5. A resume that reads differently is the entry read that diverged.** The divergence check treats a
+refreshing read as an entry read: a resume that drops the refresh, or adds one, reaches the same ordinal under
+the other capability and is refused `durable-entry-read-diverged:<read>`, naming the read. A resume that names
+ANOTHER target for the same read is refused the same way when the served record's target differs: the plan
+changed what it refreshes.
+
+**6. A standing condition is the read's.** A condition declared with `standingRead` (D70) names a read by its
+name, and a read that gains a refresh would otherwise lose it silently. So the condition declared on the read's
+name stands for its refreshing form too, asked of the ANSWER the record carries, never of the record; where it
+falls the read is made again at its ordinal, its refresh first, and the check is journaled at the refreshing
+read. For pinning, a refreshing read changes nothing outside, as a read does: the cache it moved is acted on by
+no later step.
+
+**7. Typed reads refresh too.** `Reads.Over(reader, refreshing)` builds a run's typed reads over both readers,
+and `Reads.Refreshing(codec, subject, refresh, read)` is `Read` through the refresh. Reads built over the entry
+reader alone refuse it with the tier's error (`RefreshingReader.Unbound`) rather than perform the refresh
+unjournaled, which would hide it in the read again. `Reads(reader)` and `Reads.Over(reader)` are unchanged.
+
+**8. The tally: `Durable.tally journal invocation`.** A `RunTally { Reads; Refreshes; Effects }` read off the
+journal ALONE, as `findings` and `derivations` are, so it reads the same after a kill and a resume. Each count
+is of PERFORMANCES, the `Attempted` records a step leaves each time it is performed: a step a resume is served
+counts nothing again, and one performed again (retried, re-made, re-invoked) counts each time, because each time
+it reached the world. Reads are the entry reads, the refreshing reads, a stored collection's extent and the host
+clock; refreshes the refreshing reads among them; effects the host calls, the performed op stages, the staged
+queries and the plan-phase acts. A staged query is counted with the effects because its host could not declare
+its evaluator a pure read (D34, D44): Program cannot say it reached nothing. Program's own records — a finding, a
+derivation, a limit decision, the invocation marker — are none of the three.
+
+**9. The wire: the journal record is NOT on the program wire, so the specification does not move.** The journal
+entry's stored form is a host document (Phase 2589, D61), on the operator-control stream's terms: the program
+wire specifies what a handler declares and reports, and a journal is what one host recorded while running it.
+The specification's replay section and its kill-and-resume family observe performances and refusal tokens, never
+an entry record, and no specified document carries a read's record. So `ProgramWire`, the specification's text,
+schemas, resident emitter and manifest do not move; the five-artefact coupling does not apply.
+
+**10. The proof leg: the staging model is unchanged, and this is why.** The model's `entry_read` is the wrapper
+at a read's settings (idempotent, no operator refusal) under the identity `(ReadEntry, subject)`; a refreshing
+read is the same wrapper under the identity `(ReadRefreshed, subject)`, its refresh folded into the live answer
+the model takes as an argument. `entry_read_served` therefore already says what is answered on a resume: the
+record, whatever the live answer would have been. That the refresh is not PERFORMED is not expressible in a model
+whose live answer is a value, which is how it was for every plan-phase read; it is production's, and the tests
+hold it with a falsifier (the same resume through the live reader refreshes again). `proofs.json` does not move.
+
+**What did not move.** `JournalEntry`, `JournalPhase`, `Journal.encode` / `decode`, and every journal that
+holds no refreshing read, which reads, renders and describes byte for byte as before; `EntryReader` and every
+plain read's record; `DurableOutcome` and `DurableServices`; the witness, the bounded fold and its halting reading;
+the gate, the argument policy and the demanded document; the program wire and its specification; every `.fst`.
+
+**Class.** Breaking: `PlanRecorders` gains a field, so a host constructing it in full adds `Refresh` (one built
+from `PlanRecorders.live`, or handed one by the run, is unaffected); `Reads`'s primary constructor is now
+private, its public one-argument constructor kept. Everything else is additive. It RIDES `0.19.0`, whose class is
+already breaking and which is untagged; `<Version>` does not move and `STABILITY.md` appends to that entry.

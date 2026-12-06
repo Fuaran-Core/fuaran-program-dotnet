@@ -50,7 +50,7 @@ first sweep.
 | `integer-only` | profile, **PROPOSED** | 1 | `toy` |
 <!-- /witness-coverage -->
 
-## 0.19.0 — DRAFT (untagged) — an indeterminate step can be reconciled by the host (Phase 2904), and what rode the draft (Phases 2905, 2906, 2829, 2830, 2831, 2832, 2834)
+## 0.19.0 — DRAFT (untagged) — an indeterminate step can be reconciled by the host (Phase 2904), and what rode the draft (Phases 2905, 2906, 2829, 2830, 2831, 2832, 2834, 2579)
 
 **Class: breaking.** `v0.18.0` is tagged, so the change opens 0.19.0; the slot is a DRAFT, and tagging `v0.19.0` is
 the release gesture, a separate recorded act. The surface guard over `Fuaran.Program.Server` reports one
@@ -315,6 +315,46 @@ asked for anything new: the words for an op are supplied to the projection, not 
 
 **What did not move.** The state witness, `OpView`, the argument policy, the demanded document, the program wire and
 every `.fst`. A compute stage is named in an outline and its action not opened.
+
+### Rides the draft: a read that refreshes is journaled as a read and tallied apart (Phase 2579)
+
+**Class: breaking — rides `0.19.0`**, whose class is already breaking, so the slot does not advance. Over
+`Fuaran.Program.Server` the record `PlanRecorders` gains the field `Refresh`, and `Reads`'s primary constructor
+becomes private (its public one-argument constructor stays); every other member is additive: `Refresh`,
+`RefreshingReader` (with `live`, `Capability` and `Unbound`), `RefreshRecord`, `RunTally`,
+`Reads.Over(reader, refreshing)`, `Reads.Refreshing`, `Durable.RefreshReadCapability` and `Durable.tally`. No union
+case moves, the journal's records and their stored form do not move, and neither does the program wire.
+`DECISIONS.md` D86 records the ruling.
+
+**What a consumer gains.**
+
+- **A read that says it refreshes.** Under `Durable.runPlanning`, a plan reads through `plan.Refresh name
+  { Target = "refs/remotes/origin/main"; Perform = fetch } read`: the refresh is performed immediately before the
+  read, and the read is journaled ONCE, at its ordinal, under `ReadRefreshed`, its record
+  `{"refreshed": <target>, "value": <answer>}`. A resume is served the answer and performs no refresh. A refresh
+  that fails is the read's failure, recorded as the read's refusal. `RefreshingReader.live` refreshes and reads
+  every time, outside a durable run.
+- **Typed.** `Reads.Over(plan.Read, plan.Refresh)` and `reads.Refreshing(codec, subject, refresh, read)`: the
+  read's `ReadRecord` rides beside the target, and a refresh that fails answers `Read.Unavailable` with its
+  reason. Reads built over the entry reader alone refuse a refreshing read (`RefreshingReader.Unbound`).
+- **A tally.** `Durable.tally journal invocation` answers `RunTally { Reads; Refreshes; Effects }` off the journal
+  alone, each a count of performances: a run of one refreshing read reads `1, 1, 0`, and its resume adds nothing.
+- A condition declared with `standingRead` on a read's name stands for its refreshing form too, asked of the
+  answer; a resume that drops, adds or retargets the refresh is refused `durable-entry-read-diverged:<read>`.
+
+**What a consumer pays.**
+
+- **`PlanRecorders` gains `Refresh`.** A host that constructs the record in full adds the field; one that takes
+  `PlanRecorders.live`, or the recorders a run hands it, changes nothing.
+- **`Reads`'s two-argument primary constructor is private.** `Reads(reader)` and `Reads.Over reader` read as before.
+- **An older reader resumes a journal holding a refreshing read only as a divergence**: it has no reader for the
+  `ReadRefreshed` capability, so its plan reaches that ordinal under `ReadEntry` and is refused naming the read.
+
+**What did not move.** `EntryReader` and every plain read's record; `JournalEntry`, `JournalPhase` and the stored
+form; `DurableOutcome` and `DurableServices`; the witness, the bounded fold and its halting reading (a refresh that
+fails is a read's failure, which the plan meets as any read's); the program wire and its specification, which
+carry no journal record; and every `.fst`: the staging model's `entry_read` already answers a resume with the
+record whatever the live answer, and D86 says why it needs no refreshing form.
 
 ## 0.18.0 — the query-schema check asks the evaluator package's schema walk (fuaran#2878)
 
