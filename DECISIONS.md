@@ -7431,3 +7431,60 @@ check is D90's. A structural rendering of an expression, which waits on a struct
 **Class.** Additive. The surface guard over `Fuaran.Program.Server` reports fourteen added members and nothing
 else, and `Fuaran.Program.Bounded` is unchanged. The change rides the `0.19.0` draft, whose class is already
 breaking, so the slot does not advance.
+
+## D93 — A replay of a COMPLETED run reaches no performer at an UNDECIDED step: the step answers the default `durable-indeterminate-step` refusal and is listed in `DurableOutcome.Indeterminate`, whatever the performer's declaration and whatever `acceptingIndeterminateReplay` says; nothing is appended and no override is recorded; an UNRUN step on the same replay is left as it is, unruled; no record form, member or theorem statement moves; amends D89 §3 and the re-invocation routes of D12 for a completed run (2026-12-06)
+
+**2026-12-06. Ruled by the repository owner.**
+
+**Context.** D61 and D69 settle that a completed invocation is REPLAYED, not skipped, to recompute its outcome,
+and that the replay reaches no performer; D69 says what a retryable refusal answers there (the refusal, served),
+and D72, D76 and D89 keep the marker off a run that stopped undecided. None of them said what an UNDECIDED step
+answers on that replay. The wrapper's undecided arm did not ask whether the run had completed: a performer declared
+`Idempotent`, or any performer under `acceptingIndeterminateReplay`, was invoked again, and its `Attempted` record
+and result were appended to the sealed journal. Only the default answer, the refusal, matched D61.
+
+**The premise, checked first, and held.** A journal holding a land answered, a push `Attempted` with no result and
+the invocation marker, replayed through `Durable.runWith`. Under the default the push is refused and listed. With
+the push declared `Idempotent`, under the override, and under both, the push performer was reached once each time.
+Three of the four new tests ("a replay of a completed run answers an undecided step with the default refusal") were
+red before the fix; the default case passed on both, as it must.
+
+**1. The ruling.** On a replay of a completed run an undecided step answers what the default answers: the halt
+under the call's capability with `durable-indeterminate-step`, the ordinal in `DurableOutcome.Indeterminate`, no
+performer at it or after it. The performer's declaration and the opt-in are not read there. Nothing is appended:
+the marker is already written and is not written again, and no override is recorded because nothing was
+re-invoked. `DurableOutcome.Indeterminate` is the list meant; `Journal.indeterminate` stays empty for a completed
+run, as it was, because it names what a RESUME would meet and no resume goes on with a completed run, and
+`Journal.reconcile` still refuses a completed run (D76).
+
+**2. What it amends.** D89 §3 named the re-invocation of an undecided step for a performer declared idempotent and
+under the override, and D12 named the opt-in; both now hold for a run that has NOT completed only. A run that has
+not completed resumes an undecided step exactly as before.
+
+**3. How a completed run comes to hold one.** A dead process writes no marker, so the interpreter does not seal a
+run it left undecided. A run whose exit performed every compensation it owed is marked complete whatever its steps
+were (D87), but its replay is compensating and attempts nothing it planned, so it reached no performer before this
+change either. What reached one is a journal a host's port wrote or carried in that shape; the fix closes the
+wrapper for every such journal rather than reasoning about how it arrived.
+
+**4. Left: an UNRUN step on a replay of a completed run.** Reproduced: a sealed journal holding only the land, under
+a handler that lands and then pushes, replays the land and PERFORMS the push, appending its records to the sealed
+journal. That contradicts D61's "reaches no performer", but no decision says what such a step answers instead: it
+has no record to serve and no undecided attempt to refuse, and reading it as divergence or as undecided would be a
+new ruling. This entry does not extend §1 to it by analogy. Nothing there is changed, and it is left for a ruling.
+
+**5. The proof leg.** The staging model has no invocation marker: it reads a step through `j_step` alone, and the
+production-to-model adaptor reduces an undecided step to `JIndeterminate` whether or not the run completed, so
+`indeterminate_reinvoked_only_by_name` is stated over journals that carry no completion. No differential host
+feeds a completed run holding an undecided step, and none moved. The ladder gains a `policy` row,
+`durable-completed-replay-not-modelled`, on D69 §8's terms; no theorem statement moves and no `.fst` is touched.
+
+**No program-wire change.** The journal is a host document (D23, D61); no specified document carries a completed
+run's replay.
+
+**Falsifiers.** With the completion guard removed, three of the four new tests fail (the push performer is
+reached); the fourth, the default, passes on both.
+
+**Class.** No union case, record field, member or signature moves; the change is a behaviour a consumer can
+observe. It RIDES `0.19.0`, which is untagged and whose class is already breaking; `<Version>` does not move and
+`STABILITY.md` appends to that entry.

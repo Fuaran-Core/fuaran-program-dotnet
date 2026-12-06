@@ -1107,7 +1107,8 @@ type DurableServices =
         /// and it cannot avoid both: re-invoking may duplicate, refusing may
         /// lose. It defaults to `false` for the reason every other default in
         /// this placement is closed — the permissive answer is the one a host
-        /// should have to reach for.
+        /// should have to reach for. A replay of a run that has completed
+        /// reaches no performer, so there it changes nothing (D93).
         ReinvokeIndeterminate: bool
         /// The host's clock (Phase 2260, D52): what a windowed limit is judged
         /// against. Read ONCE per invocation, at the first windowed decision,
@@ -1269,7 +1270,8 @@ module DurableServices =
 
     /// **The named opt-in.** Re-invoke a step the journal cannot decide, taking
     /// the duplicate hazard rather than the loss. Naming it is the
-    /// configuration, and it is what the override record attaches to.
+    /// configuration, and it is what the override record attaches to. It
+    /// re-invokes nothing on a replay of a run that has completed (D93).
     let acceptingIndeterminateReplay (services: DurableServices) : DurableServices =
         { services with
             ReinvokeIndeterminate = true }
@@ -1783,21 +1785,24 @@ module Durable =
                 // as a value or as unrun, above. A retry that died inside its
                 // performer does (Phase 2924, D89): it is undecided like any
                 // attempt with no result, never retried again unasked.
+                // On a replay of a run that has COMPLETED (D93) it answers the
+                // default refusal and is listed undecided, whatever the
+                // performer's declaration and the override: a complete
+                // invocation reaches no performer.
+                | JournaledStep.Indeterminate _ when not complete && declared = IdempotencyFacet.Idempotent ->
+                    // Re-invoking costs nothing by the performer's own
+                    // declared shape, so the window closes without a
+                    // policy and without an override to record.
+                    attempt ignore
+                | JournaledStep.Indeterminate _ when not complete && services.ReinvokeIndeterminate ->
+                    attempt (fun () ->
+                        overrides.Add
+                            { Step = step
+                              Capability = capability
+                              Idempotency = declared })
                 | JournaledStep.Indeterminate _ ->
-                    if declared = IdempotencyFacet.Idempotent then
-                        // Re-invoking costs nothing by the performer's own
-                        // declared shape, so the window closes without a
-                        // policy and without an override to record.
-                        attempt ignore
-                    elif services.ReinvokeIndeterminate then
-                        attempt (fun () ->
-                            overrides.Add
-                                { Step = step
-                                  Capability = capability
-                                  Idempotency = declared })
-                    else
-                        indeterminate.Add step
-                        Error(DurableCode.IndeterminateStep, None)
+                    indeterminate.Add step
+                    Error(DurableCode.IndeterminateStep, None)
 
         /// `wrapAtWith` over a performer whose refusal is a reason alone — every
         /// performer the perform phase reaches but the op stage's.

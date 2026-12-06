@@ -319,7 +319,10 @@ The third row is where "exactly once" genuinely ends, and nothing in this packag
 effect commits in a system this host does not own, and the journal is a second system, so a crash can
 land between them. `DurableServices.acceptingIndeterminateReplay` is the named opt-in that re-invokes
 instead — taking the duplicate hazard rather than the loss — and it returns an override **record**,
-on exactly the terms `Replay.admit`'s does.
+on exactly the terms `Replay.admit`'s does. A performer declared idempotent is re-invoked too, with no
+override to record. Neither reaches a performer on a replay of a run that has **completed**: there an
+undecided step answers the default `durable-indeterminate-step` refusal and is listed in
+`DurableOutcome.Indeterminate`, whatever the declaration and the opt-in. `DECISIONS.md` D93.
 
 A replay that reaches an ordinal holding a *different* capability from the recorded run is refused
 (`durable-replay-divergence`) rather than served the wrong answer.

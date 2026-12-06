@@ -3067,6 +3067,74 @@ let private retryDied =
                   "a retryable refusal alone is still unrun to the model"
           } ]
 
+// ─── a completed run holding an undecided step (D93) ────────────────────────
+
+/// A sealed run whose push was attempted and never answered: the land is
+/// recorded, the push has only its `Attempted` record, and the invocation
+/// marker is written.
+let private sealedUndecided () =
+    let journal = freshJournal ()
+
+    for e in
+        [ entry 0 "host:land" None JournalPhase.Attempted
+          entry 0 "host:land" None (JournalPhase.Completed(JStr "landed"))
+          entry 1 "host:push" None JournalPhase.Attempted
+          entry Journal.InvocationStep Journal.InvocationCapability None (JournalPhase.Completed(JStr "uncommitted")) ] do
+        journal.Append e
+
+    Expect.isTrue (Journal.isComplete (journal.Read "inv")) "the run is sealed"
+
+    Expect.equal
+        (Journal.stepOf (journal.Read "inv") 1)
+        (JournaledStep.Indeterminate "host:push")
+        "holding the push undecided"
+
+    journal
+
+let private sealedReplay =
+    let replays (services: EffectJournal -> DurableServices) (what: string) =
+        test $"a replay of a completed run refuses an undecided step and reaches no performer: {what}" {
+            let journal = sealedUndecided ()
+            let before = journal.Read "inv" |> List.map Journal.render
+            let lands = ref 0
+            let pushes = ref 0
+
+            let replayed =
+                runLand (services journal) lands (pushing pushes []) OpPerformance.InMemory landThenPushInto
+
+            Expect.equal (lands.Value, pushes.Value) (0, 0) "no performer is reached"
+            Expect.isEmpty replayed.Invoked "nothing is invoked"
+            Expect.isEmpty replayed.Overrides "no override is recorded"
+            Expect.equal replayed.Replayed [ 0 ] "the land is served"
+            Expect.equal replayed.Indeterminate [ 1 ] "the push is listed as undecided"
+            Expect.isFalse replayed.Outcome.Committed "the replay is refused"
+
+            Expect.isTrue
+                (replayed.Outcome.Diagnostics
+                 |> List.exists (function
+                     | ServerDiagnostic.PerformFailed(_, code) -> code = DurableCode.IndeterminateStep
+                     | _ -> false))
+                "under durable-indeterminate-step"
+
+            Expect.equal (journal.Read "inv" |> List.map Journal.render) before "the journal is not written"
+        }
+
+    testList
+        "a replay of a completed run answers an undecided step with the default refusal (D93)"
+        [ replays retrying "by default"
+          replays
+              (fun journal ->
+                  retrying journal
+                  |> DurableServices.declaringPerformer "push" IdempotencyFacet.Idempotent)
+              "a performer declared idempotent"
+          replays (retrying >> DurableServices.acceptingIndeterminateReplay) "under the replay override"
+          replays
+              (fun journal ->
+                  retrying journal
+                  |> DurableServices.declaringPerformer "push" IdempotencyFacet.Idempotent
+                  |> DurableServices.acceptingIndeterminateReplay)
+              "both" ]
+
 // ─── a release of the hold on an incomplete run (Phase 2853, D88) ───────────
 //
 // The host's case: an invocation is disposed with its run incomplete, and the
@@ -3293,6 +3361,7 @@ let tests =
           retry
           reconciliation
           retryDied
+          sealedReplay
           standingTests
           oracle
           compensation

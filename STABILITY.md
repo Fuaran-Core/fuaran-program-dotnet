@@ -481,6 +481,32 @@ per resume and no count in Program, as D69 ruled; a retry that answered is decid
 `JournalPhase`, `JournaledStep` and the stored form; `Journal.attemptsOf` (it counts both attempts); the facets;
 the program wire and its specification; every theorem statement and every `.fst`.
 
+### Rides the draft: a replay of a completed run reaches no performer for an undecided step (D93)
+
+**Class: no type moves — rides `0.19.0`**, whose class is already breaking, so the slot does not advance. No
+union case, record field, member or signature changes; the change is a behaviour a consumer can observe.
+`DECISIONS.md` D93 records the ruling, amending D89 §3.
+
+**What a consumer gains.**
+
+- **A completed run's replay performs nothing, whatever the host declared.** A run whose journal holds the
+  invocation marker and an undecided step is replayed to recompute its outcome; the step answers the default
+  `durable-indeterminate-step` refusal and is listed in `DurableOutcome.Indeterminate`, and no performer is
+  reached, for a performer declared `Idempotent` and under `acceptingIndeterminateReplay` as by default. Nothing
+  is appended to the journal and no override is recorded.
+
+**What a consumer pays.**
+
+- **Such a replay no longer re-invokes the step.** On 0.18.0, and on this draft before this change, a performer
+  declared `Idempotent`, or any performer under the override, was invoked again on that replay, and the run's
+  sealed journal gained its records. A host that relied on that re-invocation resolves the step outside the run:
+  a completed run cannot be reconciled (D76).
+
+**What did not move.** A run that has not completed resumes an undecided step as D76 and D89 rule. An UNRUN step
+reached by a replay of a completed run is still performed: no decision says what it answers, and D93 leaves it
+open. `Journal.indeterminate` stays empty for a completed run. The journal's records and stored form; the facets;
+the program wire and its specification; every theorem statement and every `.fst`.
+
 ### Rides the draft: a declared invariant is checked at every unit's boundary (Phase 2970)
 
 **Class: additive — rides `0.19.0`**, whose class is already breaking, so the slot does not advance. The surface
