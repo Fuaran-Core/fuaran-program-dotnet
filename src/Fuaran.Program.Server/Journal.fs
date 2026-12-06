@@ -1262,25 +1262,35 @@ module JournalStore =
                 let path = lockOf directory run
                 let wasHeld = lock held (fun () -> held.ContainsKey path)
 
-                try
-                    holding directory run Settling (fun () ->
-                        let answer =
-                            closing (readHeld run) (fun () ->
-                                let journal = fileOf directory run
+                let forget () =
+                    lock held (fun () -> released.Remove path |> ignore)
 
-                                if System.IO.File.Exists journal then
-                                    System.IO.File.Delete journal
+                // A run this process does not hold, under a directory that is
+                // gone, has no record to retire and no hold to give up: it is
+                // closed as a run with no record is, without taking a hold,
+                // which would make the directory again.
+                if not wasHeld && not (System.IO.Directory.Exists directory) then
+                    closing [] forget
+                else
+                    try
+                        holding directory run Settling (fun () ->
+                            let answer =
+                                closing (readHeld run) (fun () ->
+                                    let journal = fileOf directory run
 
-                                lock held (fun () -> released.Remove path |> ignore))
+                                    if System.IO.File.Exists journal then
+                                        System.IO.File.Delete journal
 
-                        // Retired, or nothing to retire: the hold is given up.
-                        // Refused, a hold taken only to answer is given back.
-                        if Result.isOk answer || not wasHeld then
-                            giveUp directory run
+                                    forget ())
 
-                        answer)
-                with :? JournalStoreRefusedException as e ->
-                    Error e.Refusal
+                            // Retired, or nothing to retire: the hold is given up.
+                            // Refused, a hold taken only to answer is given back.
+                            if Result.isOk answer || not wasHeld then
+                                giveUp directory run
+
+                            answer)
+                    with :? JournalStoreRefusedException as e ->
+                        Error e.Refusal
           Release =
             fun run ->
                 ifHolding directory run (fun () ->

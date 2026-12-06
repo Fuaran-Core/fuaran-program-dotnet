@@ -523,5 +523,13 @@ let releases =
                   Expect.isFalse (Directory.Exists directory) "the removal is admitted under the live hold"
                   Expect.equal (store.Release "run") (Ok()) "a later release is answered, not raised"
                   Expect.equal (store.Close "run") (Ok()) "and so is a close: no record is left to retire"
-                  Expect.isEmpty (locks directory) "and the directory holds no lock file")
+                  Expect.isFalse (Directory.Exists directory) "and neither recreates the directory")
+          }
+
+          test "a close of a run whose directory is gone, by a process that never held it, leaves nothing behind" {
+              ToyDurableReplayTests.withDirectory (fun root ->
+                  let directory = Path.Combine(root, "journal")
+                  let store = JournalStore.file directory
+                  Expect.equal (store.Close "run") (Ok()) "a run with no record is closed"
+                  Expect.isFalse (Directory.Exists directory) "and no directory is made for it")
           } ]
