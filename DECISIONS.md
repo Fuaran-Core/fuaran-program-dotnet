@@ -7320,3 +7320,70 @@ modelled.
 
 **Class.** Additive. The surface guard reports added members only, over both packages. The change rides the
 `0.19.0` draft, whose class is already breaking, so the slot does not advance.
+
+## D91 — A declared invariant is NOT discharged statically by a standing leg: a spike walk at the toy witness proves 25 of 33 sample claims and none it proves is breached by the real fold, but no witness here can state those claims, what it proves are memberships over literal writes, and a standing leg would need a structural view of an expression, of an op and of an invariant at the generic tier; the walk and its differential stay in the test project as the measurement; nothing under `src/` moves (2026-12-06)
+
+**2026-12-06. Phase 2971. Amends no entry.** The measurement, the samples, the walk and the differential are
+[`docs/declared-invariants-static-discharge.md`](docs/declared-invariants-static-discharge.md); this entry records
+the ruling.
+
+**Context.** D85 and D90 check a declared invariant at run time, on the initial state and at the boundary of every
+unit. D85 §3 left a structural form of an invariant at the generic tier to this measurement: how many of the
+invariants an author would declare a total walk, of the kind `Demanded.ofTree` is, can show to hold before a program
+runs, and at what cost.
+
+**Premises checked first.**
+
+- The generic tier sees what an expression reads and never what it computes (`ExprWitness` is `Resolve` against a
+  concrete store and `Uses`). Held, and sharpened: a literal write's value IS visible (`ActionView.Assign`), so what
+  a walk lacks is a structural view of an expression and a structural invariant form, and nothing else.
+- The walk runs at a witness whose expressions it can see. Held: the toy's `Const` and `Read`.
+- The toy can state an integer bound. REFUTED: `ToyExpr` has no comparison, a store form holds only on the boolean
+  `true`, so its one non-trivial store form is "the key holds true", which breaches on the samples' empty initial
+  store; its op channel has no guard, so no state form is declarable. No witness in this repository has a
+  comparison. The claims are therefore written in a structural form of the spike's own, and the run-time half runs
+  at a test witness that widens the toy's expression type by those forms, the fold unchanged.
+- The samples hold integer state to bound. Sharpened: one key in fourteen scenarios. Membership, whose integer case
+  is the bound, is measured beside it.
+
+**What was measured.** Fifteen samples (the `driver-semantics-toy` family's fourteen seeds and `archive-report`),
+33 claims fixed and committed before the walk was written. The walk, generic over `ActionView` with the two
+structural views handed in, is inductive per claim, so it needs no fixpoint. It proved 25: the integer bound (1 of
+1), 21 of 24 memberships, 3 of 5 label claims. The 8 left: a relation, two the argument policy refuses at run time,
+one through a handler's commit, two whose handler PLANS what they forbid, and two no structural form states. The
+differential runs every sample through `BoundedActions.runChecked` and `ServerSession.initChecked` /
+`dispatchChecked`, beside the unchecked trajectories: no claim reported proved is breached, and five falsifiers turn
+it red when the walk is made to prove them.
+
+**The decision.** No standing leg, now. Three reasons, in order of weight:
+
+1. **Nothing could declare what it proves.** At every witness in this repository the proved claims are not
+   declarable, so a static verdict would discharge a claim the run-time check cannot read. Making them declarable
+   is the domain's: its expression language must state them.
+2. **It would cost three generic members.** A structural view of an expression (an `ExprWitness` member), of what
+   an op writes (a state witness member) and a structural invariant form. A required member breaks every witness,
+   which is D85 §1's reason for keeping invariants off the witness.
+3. **What it proved is the cheap part.** Every proof is a membership or a bound over slots the tree writes with
+   literals; every toy claim it left involves a handler's plan or commit, the argument policy or a relation, which is
+   where the run-time check already stands and rolls back.
+
+**What would reopen it.** The same walk, measured at a witness whose expression language can state a bound (the UI
+witness is the candidate, through its literal and state-read bindings), showing that the claims its programs'
+authors declare fall in the per-slot fragment and are not already visible as literal writes. Nothing is filed.
+
+**A finding the measurement made, recorded and not changed.** At a server handler's boundary the check reads the
+PLANNED state (D85 §4), so a plan that writes what a claim forbids is a breach there even when its perform then fails
+and nothing commits. A claim that holds only of committed states cannot be declared over such a handler. This is
+D85 working as written; a test pins the one place the two readings differ.
+
+**The other host.** A static verdict is a property of a program, its witness and its placement, decided before
+anything runs, so a standing version would be .NET tooling and would hold of another host exactly as far as that
+host folds as the reference does. The Rust host carries no declared invariants today. Phase 2791's Verus spike
+proves laws of that host's budget code, a claim about a host rather than a program; the two share only the
+assumption that the host's fold is the model's.
+
+**Not claimed.** That a walk with a relational domain, an invariant-inference pass, or a prover would not do better;
+the ruling is about this walk's kind, as the shard scoped it. Anything at the UI witness, which was not measured.
+
+**Class.** None. Test files, a document and this entry; `<Version>` stays at the `0.19.0` draft and `STABILITY.md`
+does not move.
