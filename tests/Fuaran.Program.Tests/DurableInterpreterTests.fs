@@ -3254,6 +3254,31 @@ let private release =
               Expect.equal (store.Release "none") (Ok()) "a run with no record"
               Expect.isEmpty (store.Journal.Read "none") "records nothing"
               Expect.equal (store.Close "run") (Error JournalStore.RunIncomplete) "the released run is a resume's"
+          }
+
+          test "a mid-stage suspend passes every negative ordinal by: the release, and any record held at one" {
+              let store = JournalStore.inMemory ()
+              store.Journal.Append(entry 0 "host:push" None JournalPhase.Attempted)
+              Expect.equal (store.Release "inv") (Ok()) "released"
+
+              let window: MidStageWindow =
+                  { Invocation = "inv"
+                    Step = 0
+                    Capability = "host:push" }
+
+              Expect.equal
+                  (Controls.midStageWindows store.Journal [ "inv" ])
+                  [ window ]
+                  "the push's window, and nothing at the release"
+
+              // A record at a negative ordinal that reads undecided is still no
+              // step's, the release ordinal's included: it opens no window.
+              let journal = freshJournal ()
+              journal.Append(entry 0 "host:push" None JournalPhase.Attempted)
+              journal.Append(entry Journal.ReleaseStep Journal.ReleaseCapability None JournalPhase.Attempted)
+              journal.Append(entry -3 "host:other" None JournalPhase.Attempted)
+
+              Expect.equal (Controls.midStageWindows journal [ "inv" ]) [ window ] "only the step's window"
           } ]
 
 [<Tests>]

@@ -1636,7 +1636,9 @@ module Controls =
         entry
 
     /// The indeterminate windows open across these invocations, right now — what
-    /// a mid-stage suspend records.
+    /// a mid-stage suspend records. A step's ordinal is a zero-based position,
+    /// so every negative one — the invocation marker's, a release's (D88) — is
+    /// passed by.
     let midStageWindows (journal: EffectJournal) (invocations: string seq) : MidStageWindow list =
         invocations
         |> Seq.collect (fun invocation ->
@@ -1645,7 +1647,7 @@ module Controls =
             entries
             |> List.map _.Step
             |> List.distinct
-            |> List.filter (fun step -> step <> Journal.InvocationStep)
+            |> List.filter (fun step -> step >= 0)
             |> List.sort
             |> List.choose (fun step ->
                 match Journal.stepOf entries step with
