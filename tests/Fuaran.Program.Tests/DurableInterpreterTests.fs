@@ -1742,6 +1742,60 @@ let private reconciliation =
               Expect.equal (modelStep attemptedAgain) Staging.JIndeterminate "attempted again: undecided again"
           } ]
 
+// ─── a retry that dies inside its performer (Phase 2924) ─────────────────────
+
+/// The history the phase is about, made by the interpreter: the push is refused
+/// retryably, the resume's retry journals its attempt and reaches the world,
+/// and the process dies inside the push before its answer is recorded.
+let private retryDiedInsidePush (journal: EffectJournal) (lands: int ref) (pushes: int ref) =
+    let first =
+        runLand (retrying journal) lands (pushing pushes [ "remote-moved" ]) OpPerformance.InMemory landThenPushInto
+
+    Expect.equal first.Retryable [ 1 ] "the push was refused retryably"
+
+    let died =
+        crashing (fun () ->
+            runLand
+                (retrying journal)
+                lands
+                (fun _ ->
+                    pushes.Value <- pushes.Value + 1
+                    raise (ProcessDied "inside the retried push"))
+                OpPerformance.InMemory
+                landThenPushInto)
+
+    Expect.isTrue died "the retry died inside the push"
+    Expect.equal (lands.Value, pushes.Value) (1, 2) "the land once, the push twice: the retry reached the world"
+
+/// The push's records, as `describe` renders them.
+let private pushLines (journal: EffectJournal) =
+    Journal.describe (journal.Read "inv")
+    |> List.filter (fun line -> line.StartsWith "1 ")
+
+let private retryDied =
+    testList
+        "a retry that dies inside its performer reads as undecided (Phase 2924)"
+        [ test "the premise: the next resume does not perform the push a third time" {
+              let journal = freshJournal ()
+              let lands = ref 0
+              let pushes = ref 0
+              retryDiedInsidePush journal lands pushes
+
+              Expect.equal
+                  (pushLines journal)
+                  [ "1 host:push attempted"
+                    "1 host:push refused-retryable"
+                    "1 host:push attempted" ]
+                  "the three-record history"
+
+              let resumed =
+                  runLand (retrying journal) lands (pushing pushes []) OpPerformance.InMemory landThenPushInto
+
+              Expect.equal pushes.Value 2 "the push is not performed a third time"
+              Expect.isFalse resumed.Outcome.Committed "the resume is refused"
+              Expect.equal resumed.Indeterminate [ 1 ] "naming the push"
+          } ]
+
 // ─── a served answer checked against the present world (Phase 2793, D70) ─────
 
 /// The world the worked case runs in: the target branch's head, the tree the
@@ -2953,6 +3007,7 @@ let tests =
           contracts
           retry
           reconciliation
+          retryDied
           standingTests
           oracle
           compensation
