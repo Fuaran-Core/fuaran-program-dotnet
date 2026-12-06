@@ -1426,15 +1426,7 @@ let stagingTests =
               // A corpus whose every run committed — or whose every run halted
               // while planning — would report the same green while exercising
               // none of the perform phase.
-              let all =
-                  loopCases
-                  @ durableCases
-                  @ planHaltCases
-                  @ opCases
-                  @ guardCases
-                  @ loadCases
-                  @ stagedReadCases
-                  @ reportCases
+              let all = allStagingCases ()
 
               let verdicts =
                   [ for c in all do
