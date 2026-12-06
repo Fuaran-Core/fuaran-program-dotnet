@@ -304,6 +304,32 @@ on exactly the terms `Replay.admit`'s does.
 A replay that reaches an ordinal holding a *different* capability from the recorded run is refused
 (`durable-replay-divergence`) rather than served the wrong answer.
 
+A read that **refreshes** what it reads first — a fetch that moves a ref before the read of what the
+ref tracks — is a read of its own kind, not an effect. The plan declares the refresh beside the read
+and reads through the run's `RefreshingReader` (`PlanRecorders.Refresh`); the read is journaled once,
+at its ordinal, under its own capability `ReadRefreshed`, with the target beside the answer. A resume is
+served the answer and performs no refresh, and a refresh that fails is the read's failure.
+`Durable.tally` counts what a run did — its reads, the refreshes among them and its effects, each a
+count of performances — off the journal alone, so it reads the same after a kill and a resume.
+`DECISIONS.md` D86.
+
+A run can **give back what it took**. Once a plan act that took something has answered, the plan
+declares a compensation (`PlanRecorders.Compensate`) — a compensator the host registered by name
+(`DurableServices.compensating`), the argument it is handed and the step that discharges it. Every exit
+that did not reach the discharge — a refused step, an undecided one, an exception out of a performer, a
+refused resume — performs each compensation it owes, last declared first, once, journaled past every
+step the run recorded. A run whose compensations have all run is complete; one that has begun
+compensating attempts nothing it planned again. A process that dies performs nothing. `DECISIONS.md`
+D87.
+
+A journal **store** (`JournalStore`) keeps a run's journal by run id, and its file store holds a run
+for one live process at a time (D61, D72). A live process that will not go on with an **incomplete** run here and now
+**releases** it (`JournalStore.Release`): the release is recorded in the run's journal
+(`Journal.ReleaseStep`), the hold is given up, and the run stays resumable by the next process that
+reads it. A release performs, declares and discharges nothing, so the run's compensations stand as they
+stood; and until the releasing process reads the run again, an append from it is refused
+(`journal-store-run-released`). `DECISIONS.md` D88.
+
 ## The facet a placement may claim
 
 `Facets` derives what a registration guarantees — a delivery facet, an idempotency facet and a
