@@ -1774,7 +1774,9 @@ module Durable =
                 | JournaledStep.Unrun -> attempt ignore
                 // A step the host RECONCILED (Phase 2904, D76) never reaches
                 // this arm for the attempt it reconciled: the journal reads it
-                // as a value or as unrun, above.
+                // as a value or as unrun, above. A retry that died inside its
+                // performer does (Phase 2924, D89): it is undecided like any
+                // attempt with no result, never retried again unasked.
                 | JournaledStep.Indeterminate _ ->
                     if declared = IdempotencyFacet.Idempotent then
                         // Re-invoking costs nothing by the performer's own

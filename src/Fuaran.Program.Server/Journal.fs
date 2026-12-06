@@ -370,6 +370,13 @@ module Journal =
     /// reconciled: committed reads as the step's value; not committed reads as
     /// a step never run — unless the step was attempted again after it, when
     /// that new attempt is indeterminate in its own right.
+    ///
+    /// So is a RETRYABLE refusal (Phase 2924, D89): it decides the attempt it
+    /// answered and no later one. A step attempted again after it — by the
+    /// resume that retried it — with no result since, is undecided, naming
+    /// that attempt's capability: the retry may have reached the world before
+    /// its process died. These are the two results after which a resume
+    /// attempts a step again; after any other a resume serves the step.
     let stepOf (entries: JournalEntry list) (step: int) : JournaledStep =
         // Newest first; `attempt` is the capability of the oldest attempt
         // seen since the newest result, so an undecided step names it.
@@ -385,7 +392,9 @@ module Journal =
                 match e.Phase with
                 | JournalPhase.Completed value -> JournaledStep.Value value
                 | JournalPhase.Refused(reason, partial) -> JournaledStep.Refusal(reason, partial)
-                | JournalPhase.RefusedRetryable(reason, partial) -> JournaledStep.Retryable(reason, partial)
+                | JournalPhase.RefusedRetryable(reason, partial) when attempt.IsNone ->
+                    JournaledStep.Retryable(reason, partial)
+                | JournalPhase.RefusedRetryable _ -> undecided ()
                 | JournalPhase.Reconciled(_, Reconciliation.Committed answer) -> JournaledStep.Value answer
                 | JournalPhase.Reconciled(_, Reconciliation.NotCommitted) -> undecided ()
                 | JournalPhase.Attempted -> read (Some e.Capability) older
