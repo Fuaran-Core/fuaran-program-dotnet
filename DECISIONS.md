@@ -6749,6 +6749,97 @@ does not move. The proof models' release asset (D67) carries three of the moved 
 extractions, so its committed sha256 in `proofs/asset.json` moves in the same commit, as the declaration directs;
 the asset rides the untagged `0.19.0` draft, so no released archive is re-cut.
 
+## D85 — A program can DECLARE INVARIANTS: one list per program, handed over with the program and never on the handler document or the witness; one form per axis, as the two guards are split (a store form over `'Expr`, a state form over a guard op), each read exactly as that axis's `Require` reads its condition; checked on the initial state and at the boundary of every unit of atomicity, never inside the fold or between steps; a breach on the initial state refuses the program, and after a unit rolls it back to the last checked state, performs nothing and is recorded on the host's outcome only; meaningful at the UI witness; no wire, member or theorem statement moves; the PLACEMENT of the vocabulary is left open for the maintainers (2026-12-06)
+
+**2026-12-06. Phase 2969. Amends no entry.** The design, the inputs it was read against and what it changes
+for Phases 2970 to 2973 are [`docs/declared-invariants.md`](docs/declared-invariants.md); this entry records what
+binds. Nothing under `src/` or `proofs/` moves with it.
+
+**Context.** Program proves properties of its one interpreter and gives an author two halting guards (D19 §1, D20
+§3) and an argument policy (D59). Each is consulted at a step or at an effect. None states a property of the
+program's own state that holds between handlers, and nothing in this repository did.
+
+**Premises checked against the tree first.**
+
+- The two guards are split by axis: `ActionView.Require` resolves through `ExprWitness.Resolve` against the
+  binding store, and `OpView.Require` applies an op through `Stream.Apply` against the state, its answer
+  discarded. Held.
+- `ExprWitness` has two members, `Resolve` and `Uses`: the generic tier sees what an expression reads and never
+  what it computes. Held.
+- The program wire specification closes the handler envelope (§4.1), the stage kinds (§4.2) and the outcome's
+  diagnostic arms (§6.5). So a handler member, a check stage and a breach arm are each a specification act.
+- The UI witness views no action as a guard: REFUTED for the shipped witness. Since Phase 2107 the UI tier's
+  adapter views its `Require` and `Choose` actions as the core's; `ui_never_halts` is a statement about the model's
+  fourteen-arm `ui_view`. It does not change decision 7, whose reason does not rest on it.
+
+**The decisions.**
+
+1. **The declaration is the PROGRAM's.** One list, declared once for the whole program, handed to Program by the
+   host with the program's initial state and handlers. Not a member of the handler document: an invariant
+   declared on one handler binds only that handler, and the envelope is closed. Not a witness member: a witness is
+   written once per domain, an invariant once per program, and a required member breaks every witness. The
+   condition's bytes are the domain's vocabulary, spelled in the domain's own artefact and lowered by its adapter,
+   so **no member of the program wire specification moves** and no specification act is taken. The demanded
+   document does not state the declarations in this programme. A declaration is refused whole, before anything
+   runs, for an empty, over-long (256) or repeated name, for a state-form op that does not view as a guard
+   (`invariant-not-a-guard`), and for a state-form op that reads a placeholder.
+2. **One form per axis.** A store-form invariant reads the dispatch axis's binding store; a state-form invariant
+   reads the state axis's state. A composition filling both may declare both; at a state-only composition the
+   expression type is `Nothing`, so a store form cannot be written there. This follows the two guards and D20's
+   reading of K4: a domain keeps its state in one place or the other.
+3. **The condition is an ordinary condition of its axis, read as that axis's guard reads one.** Store form: an
+   `'Expr` resolved through `ExprWitness.Resolve`; it holds when it resolves to the boolean `true`, and any other
+   value, an unresolved condition and an errored one are breaches, each named as such. State form: an op the
+   witness views as `OpView.Require`, applied through `Stream.Apply`, answer discarded; `Ok` holds, and a refusal
+   is a breach read in the canonical form (D73), so the breach says whether the condition was false or could not
+   be evaluated. A state-form op must be a GUARD, because an edit applied for its answer holds whenever it
+   applies. No restricted form at the generic tier and no new member: a structural view of an expression waits
+   on Phase 2971's measurement. A witness filling only the state axis pays nothing new; one with no guard op can
+   declare no invariant.
+4. **Checked at the boundary of every unit, and nowhere else.** On the initial state when the host opens the
+   session or the loop; at the end of every client event's run (the store form); at the server handler's phase
+   boundary, after the plan and before the perform phase (both forms), and at the durable interpreter's; at the
+   end of an undo run (the state form). Never between two steps or two stages, and never in the fold: an invariant
+   may be false inside a unit, which is what separates it from a guard. Every invariant is checked, in declaration
+   order, and every breach is reported.
+5. **What a breach is.** On the initial state the program is REFUSED, naming every breached invariant; nothing
+   has run. After a unit the unit ROLLS BACK to the LAST CHECKED STATE: a server handler to its entry state as a
+   plan-phase halt does, so nothing is performed and §6.4's residual cannot arise from a breach; a client run to
+   its entry store with no effects, whatever refusal reading the witness declared (D60's settle is not changed: a
+   breach is not a step's refusal); at the server session, where an event's fold may answer calls that commit
+   themselves (D7, D8), to the store as the last committed handler left it, or the entry store when none did. The
+   fold never checks and never rolls back (D19 §1 stands). Beside the rolled-back outcome the host's outcome
+   carries a BREACH RECORD naming the unit and each breached invariant with its reading.
+6. **The outcome document does not move.** The breach record is host-side, as `Flow` (D25), `Receipts` (D43) and
+   `Findings` (D45) are; the document reads `committed: false` with the plan's diagnostics, which §6.3 permits.
+   A breach arm would be a sixth diagnostic arm, and an invariant's name is author-chosen and travels with the
+   program, so echoing it to a caller is the leak §6.5 refuses an endpoint for.
+7. **An invariant is meaningful at the UI witness.** The UI tier's store is a binding store and its bindings are
+   its expressions, which is the store form exactly. An invariant is checked outside the fold, so whether the fold
+   can halt there does not bear on it. Phase 2972 stands.
+8. **The PLACEMENT is not ruled here.** Whether the invariant vocabulary stays in Program, as a property of a
+   program's state, or belongs with the separate effect-policy library that a ruling moves the argument clauses
+   and egress rules into, is put to the maintainers, with both options, a recommendation (Program) and the
+   reasons in the design document's section 8. Decisions 1 to 7 hold under either answer; under the other, the
+   vocabulary and its evaluator move and Program keeps the boundary hook, the rollback and the breach record.
+
+**Why no entry is amended.** D8 is extended, not changed: its phase boundary gains a second condition, and a
+breach there is a plan-phase halt on D8's own terms. D19 §1, D20 §3 and D60 are read and not changed: the fold
+still never rolls back, the guards are untouched, and D60's reading still governs every refusal of a step. No
+member is added to any axis (D20's foreclosure stands).
+
+**What this forecloses.** An invariant as a view shape, a stage kind, a handler member or a witness member; a check
+between the steps of a unit or inside the fold; an invariant that holds because an edit applied; a breach that
+leaves a partly performed plan; an invariant's name in a document a caller receives.
+
+**Not claimed.** That an invariant holds of the world a performer acts on: it is checked on the planned state.
+Concurrency between two sessions over one state, which the specification leaves open. Invariants over composition
+surfaces.
+
+**Class.** None — no surface moves. The change is this entry and a design note; `<Version>` stays at the `0.19.0`
+draft and `STABILITY.md` does not move. What Phase 2970 builds on it is additive (new entry points; no existing
+record gains a field) and is classed by the surface guard when it lands.
+
 ## D86 — A read that REFRESHES what it reads is journaled as a READ of its own kind: the plan declares the refresh beside the read (`Refresh`, its target and the act) and reads through the run's `RefreshingReader` (`PlanRecorders.Refresh`, typed `Reads.Refreshing`); the read is journaled ONCE, at its ordinal, under its own capability `ReadRefreshed`, the target beside the answer; a resume is served the answer and performs no refresh; a refresh that fails is the read's failure; `Durable.tally` counts a run's reads, refreshes and effects apart, off the journal alone; a case of the read kind and not a field, so no journal union or record moves; the journal is not on the program wire, so the specification does not move (2026-12-06)
 
 **2026-12-06. Phase 2579.**
