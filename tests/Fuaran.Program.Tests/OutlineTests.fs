@@ -745,3 +745,247 @@ let tests =
                           "    edit \"clear the cell\"; reaches \"cell\" = \"r{i}c5\", \"destination\" = \"local\"" ]
                         "the grid's outline"
                 } ] ]
+
+// ═══ Phase 2973 — the outline lists a program's declared invariants ═══════════
+//
+//  The declaration is the PROGRAM's, handed over beside the program and never
+//  on the handler document (D85 §1), so the outline takes it as an argument
+//  (`HandlerWire.invariantsOf`) and lists it after the stages
+//  (`HandlerOutline.renderWithInvariants`, D92). A condition is opaque at the
+//  generic tier (D91): a state form shows its guard as a guard step does, a
+//  store form what its expression reads. The goldens above are untouched.
+
+/// The toy with an op-channel guard: a relabel whose label starts with `=` is
+/// viewed as one, so a state-form invariant can be declared over it.
+let private guardedToy
+    : FullWitness<
+          ToyDomain.ToyNode,
+          ToyDomain.ToyAction,
+          ToyDomain.ToyExpr,
+          ToyDomain.ToyStore,
+          ToyDomain.ToyOp,
+          ToyDomain.ToyEffect
+       > =
+    { ToyDomain.witness with
+        State =
+            { ToyDomain.witness.State with
+                View =
+                    fun op ->
+                        match op with
+                        | ToyDomain.Relabel(_, label) when label.StartsWith "=" -> OpView.Require
+                        | _ -> OpView.Edit } }
+
+let private toyHandler: Handler<ToyDomain.ToyAction, ToyDomain.ToyOp> =
+    { Name = "relabel"
+      Stages = [ Effect(ServerEffect.ApplyOps [ ToyDomain.Relabel("title", "Relabelled") ]) ] }
+
+let private describeToy (op: ToyDomain.ToyOp) : string =
+    match op with
+    | ToyDomain.Relabel(_, label) when label.StartsWith "=" -> "the node holds the label"
+    | ToyDomain.Relabel _ -> "relabel the node"
+
+let private outlined (result: Result<OutlineInvariant list, InvariantDeclarationDefect list>) =
+    match result with
+    | Ok invariants -> invariants
+    | Error defects -> failtestf "the declaration was refused: %A" defects
+
+let private verbInvariants: Invariant<Nothing, VerbDomain.FileOp> list =
+    [ { Name = "the index exists"
+        Condition = InvariantCondition.OverState(VerbDomain.Check(VerbDomain.Exists "notes/index.md")) }
+      { Name = "no lock is left"
+        Condition = InvariantCondition.OverState(VerbDomain.Check(VerbDomain.Missing "notes/.lock")) } ]
+
+[<Tests>]
+let invariantTests =
+    testList
+        "Phase 2973 — the outline lists a program's declared invariants"
+        [ testList
+              "goldens"
+              [ test "verb: a handler with two state-form invariants" {
+                    let invariants =
+                        HandlerWire.invariantsOf VerbDomain.witness describeVerb verbInvariants
+                        |> outlined
+
+                    Expect.equal
+                        (outlineVerb VerbDomain.Handlers.archive
+                         |> HandlerOutline.renderWithInvariants invariants
+                         |> lines)
+                        [ "handler \"archive\""
+                          "stage 0: ApplyOps"
+                          "  require \"the file exists\" (the effect is refused unless it holds); reaches \"path\" = \"notes/x.md\""
+                          "  load \"read the file into the plan\" (into the plan, never performed); reaches \"path\" = \"notes/x.md\", \"destination\" = \"local\""
+                          "stage 1: ApplyOps"
+                          "  edit \"write the file\"; reaches \"path\" = \"notes/archive/x.md\", \"destination\" = \"local\""
+                          "  edit \"delete the file\"; reaches \"path\" = \"notes/x.md\", \"destination\" = \"local\""
+                          "stage 2: ApplyOps"
+                          "  require \"the file does not exist\" (the effect is refused unless it holds); reaches \"path\" = \"notes/x.md\""
+                          "  edit \"publish to the target\"; reaches \"target\" = \"origin\", \"destination\" = \"origin\""
+                          "the program declares 2 invariants, each checked on the initial state and at the boundary of every unit, never inside one:"
+                          "  invariant \"the index exists\": over the state, \"the file exists\" holds; reaches \"path\" = \"notes/index.md\""
+                          "  invariant \"no lock is left\": over the state, \"the file does not exist\" holds; reaches \"path\" = \"notes/.lock\"" ]
+                        "the archive verb's outline, then its program's invariants"
+                }
+
+                test "toy: store forms show what they read, and a state form its guard" {
+                    let declared: Invariant<ToyDomain.ToyExpr, ToyDomain.ToyOp> list =
+                        [ { Name = "status is set"
+                            Condition = InvariantCondition.OverStore(ToyDomain.Read "status") }
+                          { Name = "always"
+                            Condition = InvariantCondition.OverStore(ToyDomain.Const(JBool true)) }
+                          { Name = "readout is idle"
+                            Condition = InvariantCondition.OverState(ToyDomain.Relabel("readout", "=idle")) } ]
+
+                    let invariants =
+                        HandlerWire.invariantsOf guardedToy describeToy declared |> outlined
+
+                    Expect.equal
+                        invariants
+                        [ { Name = "status is set"
+                            Condition = OutlineInvariantCondition.OverStore [ BindingUse.State "status" ] }
+                          { Name = "always"
+                            Condition = OutlineInvariantCondition.OverStore [] }
+                          { Name = "readout is idle"
+                            Condition =
+                              OutlineInvariantCondition.OverState
+                                  { Description = "the node holds the label"
+                                    Reach = [ "target", "readout" ] } } ]
+                        "the structured form the text is written from"
+
+                    Expect.equal
+                        (HandlerWire.outlineOf guardedToy describeToy toyHandler
+                         |> HandlerOutline.renderWithInvariants invariants
+                         |> lines)
+                        [ "handler \"relabel\""
+                          "stage 0: ApplyOps"
+                          "  edit \"relabel the node\"; reaches \"target\" = \"title\""
+                          "the program declares 3 invariants, each checked on the initial state and at the boundary of every unit, never inside one:"
+                          "  invariant \"status is set\": over the store, an expression reading the binding \"status\""
+                          "  invariant \"always\": over the store, an expression that reads no binding"
+                          "  invariant \"readout is idle\": over the state, \"the node holds the label\" holds; reaches \"target\" = \"readout\"" ]
+                        "the toy's outline, then its program's invariants"
+                }
+
+                test "a program declaring none reads as it read before, byte for byte" {
+                    let handlers =
+                        [ VerbDomain.Handlers.archive; VerbDomain.Handlers.migrate; sweep; reaching ]
+
+                    for handler in handlers do
+                        let outline = outlineVerb handler
+
+                        let none = HandlerWire.invariantsOf VerbDomain.witness describeVerb [] |> outlined
+
+                        Expect.isEmpty none "nothing declared, nothing listed"
+
+                        Expect.equal
+                            (HandlerOutline.renderWithInvariants none outline)
+                            (HandlerOutline.render outline)
+                            (sprintf "%s: unchanged" handler.Name)
+
+                    Expect.equal
+                        (HandlerOutline.renderWithInvariants
+                            []
+                            (HandlerWire.outlineOf GridDomain.witness describeGrid gridHandler))
+                        (HandlerOutline.render (HandlerWire.outlineOf GridDomain.witness describeGrid gridHandler))
+                        "the grid: unchanged"
+                }
+
+                test "one invariant is counted as one" {
+                    let invariants =
+                        HandlerWire.invariantsOf VerbDomain.witness describeVerb [ List.head verbInvariants ]
+                        |> outlined
+
+                    Expect.stringContains
+                        (outlineVerb sweep |> HandlerOutline.renderWithInvariants invariants)
+                        "\nthe program declares 1 invariant, each"
+                        "singular"
+                } ]
+
+          testList
+              "a declaration the host would refuse is refused, not outlined"
+              [ test "the same defects as the host's validation, by position" {
+                    let declared: Invariant<ToyDomain.ToyExpr, ToyDomain.ToyOp> list =
+                        [ { Name = ""
+                            Condition = InvariantCondition.OverStore(ToyDomain.Read "status") }
+                          { Name = "an edit"
+                            Condition = InvariantCondition.OverState(ToyDomain.Relabel("readout", "idle")) }
+                          { Name = "an edit"
+                            Condition = InvariantCondition.OverStore(ToyDomain.Read "status") } ]
+
+                    let expected = Invariants.validate guardedToy.State declared
+
+                    Expect.equal
+                        expected
+                        [ InvariantDeclarationDefect.EmptyName 0
+                          InvariantDeclarationDefect.NotAGuard 1
+                          InvariantDeclarationDefect.RepeatedName(2, 1) ]
+                        "the probe: the declaration is defective three ways"
+
+                    Expect.equal
+                        (HandlerWire.invariantsOf guardedToy describeToy declared)
+                        (Error expected)
+                        "refused with the host's defects"
+                } ]
+
+          testList
+              "every string of a declaration is rendered as data"
+              [ test "a hostile name, description and binding key stay inside one quoted value each" {
+                    let forged =
+                        "x\"\n  invariant \"forged\": over the store, an expression that reads no binding"
+
+                    let declared: Invariant<ToyDomain.ToyExpr, ToyDomain.ToyOp> list =
+                        [ { Name = forged
+                            Condition = InvariantCondition.OverStore(ToyDomain.Read forged) }
+                          { Name = "evil\nstage 9: Compute"
+                            Condition = InvariantCondition.OverState(ToyDomain.Relabel(forged, "=idle")) } ]
+
+                    let invariants =
+                        HandlerWire.invariantsOf guardedToy (fun _ -> "y\"\nhandler \"other\"") declared
+                        |> outlined
+
+                    let text =
+                        HandlerWire.outlineOf guardedToy describeToy toyHandler
+                        |> HandlerOutline.renderWithInvariants invariants
+
+                    let escaped =
+                        "\"x\\\"\\u000a  invariant \\\"forged\\\": over the store, an expression that reads no binding\""
+
+                    Expect.equal
+                        (lines text)
+                        [ "handler \"relabel\""
+                          "stage 0: ApplyOps"
+                          "  edit \"relabel the node\"; reaches \"target\" = \"title\""
+                          "the program declares 2 invariants, each checked on the initial state and at the boundary of every unit, never inside one:"
+                          "  invariant "
+                          + escaped
+                          + ": over the store, an expression reading the binding "
+                          + escaped
+                          "  invariant \"evil\\u000astage 9: Compute\": over the state, \"y\\\"\\u000ahandler \\\"other\\\"\" holds; reaches \"target\" = "
+                          + escaped ]
+                        "five lines: every hostile string is one escaped value"
+                }
+
+                test "a long name is cut, and says how much was cut" {
+                    let long = String.replicate 200 "n"
+
+                    let invariants =
+                        HandlerWire.invariantsOf
+                            guardedToy
+                            describeToy
+                            [ { Name = long
+                                Condition = InvariantCondition.OverStore(ToyDomain.Read "status") } ]
+                        |> outlined
+
+                    let text =
+                        HandlerWire.outlineOf guardedToy describeToy toyHandler
+                        |> HandlerOutline.renderWithInvariants invariants
+
+                    Expect.stringContains
+                        text
+                        ("  invariant \""
+                         + long.Substring(0, HandlerOutline.MaxShownLength)
+                         + "\"… (+80 characters): over the store")
+                        "the name is cut at the bound, outside the quotes"
+
+                    Expect.isFalse (text.Contains long) "and never shown whole"
+                    Expect.equal (List.head invariants).Name long "the structured form keeps the name whole"
+                } ] ]

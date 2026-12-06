@@ -7387,3 +7387,47 @@ the ruling is about this walk's kind, as the shard scoped it. Anything at the UI
 
 **Class.** None. Test files, a document and this entry; `<Version>` stays at the `0.19.0` draft and `STABILITY.md`
 does not move.
+
+## D92 — The handler OUTLINE lists a program's declared invariants after its stages: the declaration is read as an ARGUMENT beside the handler, never off the document (`HandlerWire.invariantsOf`), validated as a host validates it and refused with the same defects; a state form shows its guard as a guard step does, a store form only what its expression reads, never what it computes; every string is quoted as data; with none declared the text is the outline's, byte for byte (`HandlerOutline.renderWithInvariants`); extends D83 and D85 (2026-12-06)
+
+**2026-12-06. Phase 2973. Amends no entry.**
+
+**Context.** D83 gives a received handler document an outline a reviewer reads without the source. D85 and D90 let
+a program declare invariants and check them at every unit's boundary. A reviewer of a received program should see
+what the program promises, not only what each handler does.
+
+**Premises checked first.** The outline (`HandlerOutline`, `HandlerWire.outlineOf` / `outline`) and the declaration
+(`Invariant`, `Invariants.validate`) both exist as shipped. The declaration is not on the handler document and not
+on the witness (D85 §1): it is one list per program, handed over by the host beside the program. So the outline
+cannot find it in what it reads, and takes it as an argument.
+
+**The decisions.**
+
+1. **New entry points; nothing existing moves.** `HandlerWire.invariantsOf witness describe declared` answers the
+   declaration as the outline lists it (`OutlineInvariant`: the name and an `OutlineInvariantCondition`), and
+   `HandlerOutline.renderWithInvariants invariants outline` writes the outline's text followed by the list.
+   `outlineOf`, `outline`, `render` and the `HandlerOutline` record are untouched, so the outline of a handler
+   stays a property of the handler alone, and the invariants a property of the program.
+2. **A declaration the host would refuse is refused, not outlined.** `invariantsOf` runs `Invariants.validate` and
+   answers its defects, by position, as `outline` answers a document the host would refuse with the host's
+   `WireRefusal`.
+3. **What is shown of a condition is what the contract already answers.** A condition is opaque at the generic
+   tier (D91). Of a state form: its guard op as a guard step is shown, the domain's words for it through the same
+   `describe` the outline takes, and the op's own reach through the argument policy's one reading (the reading is
+   now one private helper the outline and this share). Of a store form: the bindings and queries the expression
+   reads, through `ExprWitness.Uses`, and never a value; an expression that reads nothing is said so. No member is
+   asked of any witness and no description of an expression is invented.
+4. **The text.** After the stages, one header line counting the invariants and saying when each is checked, then
+   one line per invariant in declaration order. The name, every description and every key are rendered through
+   `HandlerOutline.quoted`, so a declaration cannot add a line or a step to the outline, and a long string is cut
+   at the outline's bound and says so. With none declared `renderWithInvariants` is `render`.
+
+**D85 §6 is not crossed.** The outline is the host's reviewer's text, not a document a caller receives; the names
+it shows are the program author's own, shown as data, as the handler's own author-chosen name already is.
+
+**Not claimed.** That a listed invariant holds: the outline says what is declared and when it is checked, and the
+check is D90's. A structural rendering of an expression, which waits on a structural view at the generic tier.
+
+**Class.** Additive. The surface guard over `Fuaran.Program.Server` reports fourteen added members and nothing
+else, and `Fuaran.Program.Bounded` is unchanged. The change rides the `0.19.0` draft, whose class is already
+breaking, so the slot does not advance.

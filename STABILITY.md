@@ -50,7 +50,7 @@ first sweep.
 | `integer-only` | profile, **PROPOSED** | 1 | `toy` |
 <!-- /witness-coverage -->
 
-## 0.19.0 — DRAFT (untagged) — an indeterminate step can be reconciled by the host (Phase 2904), and what rode the draft (Phases 2905, 2906, 2829, 2830, 2831, 2832, 2834, 2579, 2852, 2853, 2924, 2970)
+## 0.19.0 — DRAFT (untagged) — an indeterminate step can be reconciled by the host (Phase 2904), and what rode the draft (Phases 2905, 2906, 2829, 2830, 2831, 2832, 2834, 2579, 2852, 2853, 2924, 2970, 2973)
 
 **Class: breaking.** `v0.18.0` is tagged, so the change opens 0.19.0; the slot is a DRAFT, and tagging `v0.19.0` is
 the release gesture, a separate recorded act. The surface guard over `Fuaran.Program.Server` reports one
@@ -505,6 +505,27 @@ point is the run it wraps.
 **What did not move.** `run`, `runWith`, `runPlanned`, `Undo.run`, the durable entry points, every outcome record,
 `ServerStepOutput`, the demanded document, the program wire, and every statement already in
 `proofs/BoundedFold.fst` and `proofs/Staging.fst`; the new theorems are appended.
+
+### Rides the draft: the outline lists a program's declared invariants (Phase 2973)
+
+**Class: additive — rides `0.19.0`**, whose class is already breaking, so the slot does not advance. The surface
+guard over `Fuaran.Program.Server` reports fourteen added members and nothing else; `Fuaran.Program.Bounded` does
+not move. `DECISIONS.md` D92 records the ruling.
+
+**What a consumer gains.**
+
+- **`HandlerWire.invariantsOf witness describe declared`**, a program's declared invariants as the outline lists
+  them: `OutlineInvariant` (the name and an `OutlineInvariantCondition`), a state form as its guard step
+  (`OverState`, the domain's words and the op's own reach), a store form as what its expression reads
+  (`OverStore`, the `BindingUse`s). A declaration the host would refuse is refused with
+  `Invariants.validate`'s defects.
+- **`HandlerOutline.renderWithInvariants invariants outline`**, the outline's text followed by the invariants, every
+  string quoted as `HandlerOutline.quoted` quotes one; with none it is `HandlerOutline.render`, byte for byte.
+
+**What a consumer pays.** Nothing: no existing member changes.
+
+**What did not move.** `HandlerOutline`, `outlineOf`, `outline`, `render`, `reach`, the invariant vocabulary, the
+witnesses, the program wire and every `.fst`.
 
 ## 0.18.0 — the query-schema check asks the evaluator package's schema walk (fuaran#2878)
 

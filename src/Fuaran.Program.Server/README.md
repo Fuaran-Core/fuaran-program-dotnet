@@ -481,6 +481,22 @@ string the document or the domain supplied is quoted, escaped and cut at 120 cha
 (`HandlerOutline.quoted`): a document cannot add a line or a step to its own outline. A compute stage is named
 and its action is not opened. `DECISIONS.md` D83.
 
+A program's declared invariants (D85) are the program's, handed over beside it and never on the handler
+document, so the outline takes them as an argument: `HandlerWire.invariantsOf witness describe declared`
+refuses a declaration the host would refuse, with `Invariants.validate`'s defects, and
+`HandlerOutline.renderWithInvariants invariants outline` lists the rest after the stages:
+
+```
+the program declares 2 invariants, each checked on the initial state and at the boundary of every unit, never inside one:
+  invariant "status is set": over the store, an expression reading the binding "status"
+  invariant "readout is idle": over the state, "the node holds the label" holds; reaches "target" = "readout"
+```
+
+A condition is opaque at the generic tier, so the outline shows only what the contract answers of one: a state
+form's guard as a guard step shows it, a store form's reads (`ExprWitness.Uses`) and never what it computes. Every
+string is quoted as the outline quotes one, and with nothing declared the text is `HandlerOutline.render`'s,
+byte for byte. `DECISIONS.md` D92.
+
 ## Refusing an unsatisfiable handler before the tree runs
 
 The schema coupling between a query and the node that reads its result used to be a runtime failure,

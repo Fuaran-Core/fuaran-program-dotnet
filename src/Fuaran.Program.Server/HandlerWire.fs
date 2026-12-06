@@ -180,6 +180,30 @@ type HandlerOutline =
         Stages: OutlineStage list
     }
 
+/// What the outline shows of a declared invariant's condition (Phase 2973,
+/// DECISIONS.md D92). The condition is opaque at the generic tier (D91), so
+/// the outline shows only what the contract already answers of it.
+[<RequireQualifiedAccess>]
+type OutlineInvariantCondition =
+    /// A store form: what the expression READS, through `ExprWitness.Uses` —
+    /// never what it computes, and no value.
+    | OverStore of reads: BindingUse list
+    /// A state form: its guard op as a guard step shows one — the domain's
+    /// words for it and the op's own reach.
+    | OverState of guard: OutlineCondition
+
+/// One invariant the program declares (D85), as the outline lists it beside a
+/// handler. The declaration is the PROGRAM's, handed over beside the program
+/// and never on the handler document, so the outline takes it as an argument
+/// (`HandlerWire.invariantsOf`). The name is author-chosen and shown as data.
+type OutlineInvariant =
+    {
+        /// The declared name.
+        Name: string
+        /// What the outline shows of its condition.
+        Condition: OutlineInvariantCondition
+    }
+
 module HandlerOutline =
 
     /// The most characters of one document string the TEXT shows (D83). The
@@ -338,6 +362,43 @@ module HandlerOutline =
             |> List.indexed
             |> List.collect (fun (i, stage) -> stageLines i stage))
         |> String.concat "\n"
+
+    let private invariantLine (invariant: OutlineInvariant) : string =
+        "  invariant "
+        + quoted invariant.Name
+        + match invariant.Condition with
+          | OutlineInvariantCondition.OverState guard ->
+              ": over the state, "
+              + quoted guard.Description
+              + " holds"
+              + reachClause guard.Reach
+          | OutlineInvariantCondition.OverStore [] -> ": over the store, an expression that reads no binding"
+          | OutlineInvariantCondition.OverStore reads ->
+              ": over the store, an expression reading "
+              + (reads
+                 |> List.distinct
+                 |> List.map (fun read ->
+                     match read with
+                     | BindingUse.State key -> "the binding " + quoted key
+                     | BindingUse.Query name -> "the query " + quoted name)
+                 |> String.concat ", ")
+
+    /// The outline as TEXT with the program's declared invariants listed after
+    /// its stages (Phase 2973, D92): one line per invariant, in declaration
+    /// order, every string `quoted`. With none declared it is `render`, byte
+    /// for byte.
+    let renderWithInvariants (invariants: OutlineInvariant list) (outline: HandlerOutline) : string =
+        match invariants with
+        | [] -> render outline
+        | declared ->
+            render outline
+            + "\n"
+            + ("the program declares "
+               + string declared.Length
+               + (if declared.Length = 1 then " invariant" else " invariants")
+               + ", each checked on the initial state and at the boundary of every unit, never inside one:"
+               :: (declared |> List.map invariantLine)
+               |> String.concat "\n")
 
     /// Every reach the outline shows, paired with its stage's capability, as
     /// the argument policy reads it: each op's own, a literal `Each` over its
@@ -742,6 +803,13 @@ module HandlerWire =
 
     // ─── the outline (Phase 2834, D83) ───────────────────────────────────────
 
+    // An op's OWN reach, read through the policy's one reading of an op
+    // (`ServerArgumentPolicy.reachOfOp`) over a view that opens nothing, so
+    // the ops beneath a flow op are outlined beneath it rather than folded
+    // into its line, and no second reading of a reach is written.
+    let private ownReach (state: StateWitness<'Node, 'Op>) (op: 'Op) : (string * string) list =
+        ServerArgumentPolicy.reachOfOp { state with View = OpView.edits } op
+
     /// A handler's OUTLINE: each stage, each op walked through the state
     /// witness's `View` — a branch with its condition, both arms and its exit
     /// assertion, a repeat with its count, an `Each` with its collection and
@@ -766,13 +834,7 @@ module HandlerWire =
         (handler: Handler<'Action, 'Op>)
         : HandlerOutline =
         let state = witness.State
-
-        // An op's OWN reach, read through the policy's one reading of an op
-        // (`ServerArgumentPolicy.reachOfOp`) over a view that opens nothing,
-        // so the ops beneath a flow op are outlined beneath it rather than
-        // folded into its line, and no second reading of a reach is written.
-        let alone = { state with View = OpView.edits }
-        let own (op: 'Op) = ServerArgumentPolicy.reachOfOp alone op
+        let own = ownReach state
 
         let condition (op: 'Op) : OutlineCondition =
             { Description = describe op
@@ -853,6 +915,44 @@ module HandlerWire =
         (json: string)
         : Result<HandlerOutline, WireRefusal> =
         decodeHandler witness json |> Result.map (outlineOf witness describe)
+
+    /// The program's declared invariants as the outline lists them (Phase
+    /// 2973, D92), for `HandlerOutline.renderWithInvariants`. The declaration
+    /// is the PROGRAM's, handed over beside the program and never on the
+    /// handler document (D85 §1), so it is read here as an argument. It is
+    /// validated exactly as a host validates it (`Invariants.validate`): a
+    /// declaration the host would refuse is refused with the same defects,
+    /// and never outlined.
+    ///
+    /// A condition is opaque at the generic tier (D91), so the outline shows
+    /// only what the contract already answers of one: of a state form, the
+    /// domain's words for its guard op (`describe`, as for a guard step) and
+    /// the op's own reach; of a store form, what the expression reads
+    /// (`ExprWitness.Uses`), never what it computes. A store form is read
+    /// through the composition's dispatch axis; at a composition that fills
+    /// none the expression type has no values, so none exists to read.
+    let invariantsOf
+        (witness: ProgramWitness<'Node, 'Op, 'Walk, #IDispatchPosition<'Action, 'Expr, 'Store, 'Effect>>)
+        (describe: 'Op -> string)
+        (declared: Invariant<'Expr, 'Op> list)
+        : Result<OutlineInvariant list, InvariantDeclarationDefect list> =
+        match Invariants.validate witness.State declared with
+        | [] ->
+            declared
+            |> List.map (fun invariant ->
+                { Name = invariant.Name
+                  Condition =
+                    match invariant.Condition with
+                    | InvariantCondition.OverStore condition ->
+                        OutlineInvariantCondition.OverStore(
+                            (DispatchPosition.fold witness.Dispatch).Expr.Uses condition
+                        )
+                    | InvariantCondition.OverState guard ->
+                        OutlineInvariantCondition.OverState
+                            { Description = describe guard
+                              Reach = ownReach witness.State guard } })
+            |> Ok
+        | defects -> Error defects
 
     // ─── the outcome report ──────────────────────────────────────────────────
 
