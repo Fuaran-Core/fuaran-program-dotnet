@@ -106,6 +106,8 @@
     <Compile Include="ClosureShareTests.fs" />
     <!-- Phase 2383: the proof models' release asset, held to its committed sha256. -->
     <Compile Include="ProofsAssetTests.fs" />
+    <!-- Phase 2971 (D91): the static discharge spike; the sample list is fixed before the walk. -->
+    <Compile Include="StaticDischargeSamples.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>
   <ItemGroup>
