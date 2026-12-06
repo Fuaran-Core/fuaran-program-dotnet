@@ -307,6 +307,19 @@ module Journal =
     [<Literal>]
     let InvocationCapability = "Invocation"
 
+    /// The ordinal a RELEASE is recorded at (Phase 2853, D88): a live process
+    /// gave up its hold on the run while it was incomplete (`JournalStore`'s
+    /// `Release`). Negative and apart from `InvocationStep`, so it is never a
+    /// step's and never the invocation marker: every reader of a step, of the
+    /// marker and of a compensation passes it by, and a resume reads the run
+    /// as it would have read it unreleased.
+    [<Literal>]
+    let ReleaseStep = -2
+
+    /// The capability a release is filed under.
+    [<Literal>]
+    let ReleaseCapability = "Release"
+
 
     /// The records of a journal that are still the run's (Phase 2793, D70): the
     /// journal less every record a FELL check supersedes — one appended before
@@ -699,10 +712,10 @@ module Journal =
 //  A run's records are written by one live process at a time, and the file
 //  store enforces it rather than assuming it. The first read or append of a run
 //  in a process takes an EXCLUSIVE HOLD on the run: a lock file beside its
-//  journal (the same name, `.lock`), opened for the process's lifetime with no
-//  sharing. Every file store in the process over that directory shares the
-//  hold, and serialises its reads and appends of the run on it. A read takes
-//  the hold as an append does, because a read is how a resume begins: a
+//  journal (the same name, `.lock`), opened with no sharing and kept until the
+//  hold is given up. Every file store in the process over that directory shares
+//  the hold, and serialises its reads and appends of the run on it. A read
+//  takes the hold as an append does, because a read is how a resume begins: a
 //  process that read a run another process then wrote to would append on a
 //  record it never saw.
 //
@@ -711,16 +724,62 @@ module Journal =
 //  raise `JournalStoreRefusedException` naming the run and the refusal
 //  (`JournalStore.RunHeld`), and `Close` answers `Error JournalStore.RunHeld`.
 //  A host that only reads sees exactly that while another process holds the
-//  run, and holds the run itself once it has read it, until it closes it or
-//  ends. The hold is given up by a `Close` that retires the run (or finds
-//  nothing to retire), or by the process's end, a kill included: the operating
-//  system releases the lock with the process, so a hold left by a dead process
-//  blocks nobody and the next process takes it and resumes. There is no other
-//  release. A run that stops resumably stays held by the live process that ran
-//  it, which may resume it; another process resumes it once that one ends.
-//  The lock file is never removed, because removing it while another process
-//  has opened it but not yet locked it would let two processes hold two files
-//  under one name; it is empty, one per run id the directory has held.
+//  run, and holds the run itself once it has read it, until it gives it up or
+//  ends. A run that stops resumably stays held by the live process that ran
+//  it, which may resume it.
+//
+//  ── Giving a hold up (Phase 2853, D88) ──────────────────────────────────────
+//  The hold is given up in three ways. A `Close` that retires the run (or finds
+//  nothing to retire). A `Release`, the process saying it will not go on with
+//  an INCOMPLETE run here and now: it records the release in the run's journal
+//  (`Journal.ReleaseStep`, under `Journal.ReleaseCapability`) and gives the
+//  hold up, and the run stays incomplete and resumable by the next process
+//  that reads it, this one included. And the process's end, a kill included:
+//  the operating system releases the lock with the process, so a dead holder
+//  blocks nobody. A release of a completed run, or of one with no record,
+//  records nothing; a release of a run this process does not hold touches
+//  nothing and answers `Ok`. A close this process's hold was not taken for (a
+//  released run, say) takes the hold only to answer: refused because the run
+//  is incomplete, it gives the hold back.
+//
+//  A released run is the next READ's. Until this process reads it again, an
+//  append to it in this process is refused (`JournalStore.RunReleased`), so a
+//  live process cannot write on a record it read before it let the run go
+//  while another process may have resumed it since; a read takes the hold
+//  afresh and re-enters the run. The record a resume reads holds the release
+//  and is read past it: the release is no step, no result and no
+//  compensation, so a released run resumes exactly as an unreleased one, and
+//  a compensation it declared stays owed, or performed, as it stood.
+//
+//  ── The lock files leave with the hold ──────────────────────────────────────
+//  A lock file exists while a live process holds its run, and the store
+//  removes it when it gives the hold up, so a host that has closed or released
+//  every run it holds finds only journals under the directory. On Windows it
+//  is opened DELETE-ON-CLOSE: the system removes the file the handle opened
+//  when the handle closes, a kill included, and never another file of the same
+//  name. On Linux the store removes the file its descriptor names at that
+//  moment (read from `/proc/self/fd`), and a hold it takes checks the same
+//  table that the file it locked is still named: one a giving-up holder
+//  removed between this process's open and its lock is opened again, so two
+//  processes never hold two files under one name (the reason D72 kept the
+//  files). A process killed on Linux leaves its lock file, which the next
+//  holder of that run takes and removes. Elsewhere (macOS) the store cannot
+//  see whether a file it locked is still named, so there it never removes one,
+//  as D72 did. Program offers no listing of a run's files; `fileOf` names the
+//  journal, and the lock file's name is the store's own.
+//
+//  ── A host disposing its directory under a live hold ────────────────────────
+//  The store's guarantee is the release: a host that closes or releases every
+//  run it holds can then move or remove the directory on every platform, and
+//  nothing of the store's is open in it. Disposing UNDER a live hold is the
+//  host's act and its outcome is the platform's: on Windows a move of the
+//  directory is refused by the system (an `IOException` out of the host's own
+//  move, the hold and the run untouched), while removing it is admitted, the
+//  lock file being deletable; on Linux both are admitted, and the hold stays on
+//  the lock file wherever the move put it. Either way a later `Release` or
+//  `Close` of the run is answered, not raised: it gives the hold up and removes
+//  the lock file wherever it now is, and records nothing where no journal is
+//  left at the directory's path.
 //
 //  The mechanism is the runtime's exclusive open. On Windows it is the share
 //  mode: an open asking for no sharing is refused by the system to every other
@@ -734,9 +793,10 @@ module Journal =
 //
 //  A file system that cannot give an exclusive hold — one whose locks the
 //  runtime cannot take, or a runtime with file locking switched off
-//  (`DOTNET_SYSTEM_IO_DISABLEFILELOCKING`) — makes the store REFUSE TO OPEN
-//  the run (`JournalStore.HoldUnavailable`), rather than write on a hold that
-//  is not there. The hold proves itself: once taken, a second exclusive open of
+//  (`DOTNET_SYSTEM_IO_DISABLEFILELOCKING`), or on Linux a process that cannot
+//  read its own descriptor table — makes the store REFUSE TO OPEN the run
+//  (`JournalStore.HoldUnavailable`), rather than write on a hold that is not
+//  there. The hold proves itself: once taken, a second exclusive open of
 //  the same lock file from this process must be refused exactly as another
 //  process's would be, and where it is admitted the store gives the hold back
 //  and refuses.
@@ -747,22 +807,25 @@ module Journal =
 // ============================================================================
 
 /// A file store's refusal of a run (Phase 2797, D72): `Refusal` is
-/// `JournalStore.RunHeld` — another live process holds the run — or
+/// `JournalStore.RunHeld` — another live process holds the run —,
 /// `JournalStore.HoldUnavailable` — the file system or the runtime cannot give
-/// an exclusive hold — and `Run` the run it refused. Raised by a read or an
-/// append before anything is read or written; an `IOException`, since it is an
-/// answer about storage.
+/// an exclusive hold — or `JournalStore.RunReleased` — this process released
+/// the run and appends before reading it again (Phase 2853, D88) —, and `Run`
+/// the run it refused. Raised by a read or an append before anything is read
+/// or written; an `IOException`, since it is an answer about storage.
 type JournalStoreRefusedException(refusal: string, run: string, detail: string) =
     inherit System.IO.IOException(refusal + ": run '" + run + "' " + detail)
 
-    /// The refusal's class: `JournalStore.RunHeld` or `JournalStore.HoldUnavailable`.
+    /// The refusal's class: `JournalStore.RunHeld`,
+    /// `JournalStore.HoldUnavailable` or `JournalStore.RunReleased`.
     member _.Refusal = refusal
 
     /// The run the store refused.
     member _.Run = run
 
 /// A journal's storage, by run: the journal the durable interpreter appends to
-/// and reads, and the act that retires a completed run's record.
+/// and reads, the act that retires a completed run's record, and the act that
+/// lets an incomplete one go.
 type JournalStore =
     {
         /// The journal a run under this store writes and a resume reads, keyed
@@ -773,6 +836,13 @@ type JournalStore =
         /// `JournalStore.RunIncomplete`, while the run's journal holds no
         /// completion; answered `Ok` for a run with no record.
         Close: string -> Result<unit, string>
+        /// Give up this process's hold on a run it will not go on with here
+        /// and now (Phase 2853, D88). An incomplete run records the release
+        /// (`Journal.ReleaseStep`) and stays resumable by the next process that
+        /// reads it, this one included; a completed run, or one with no record,
+        /// records nothing. Answered `Ok`, and `Ok` with nothing touched for a
+        /// run this process does not hold.
+        Release: string -> Result<unit, string>
     }
 
 module JournalStore =
@@ -792,6 +862,14 @@ module JournalStore =
     [<Literal>]
     let HoldUnavailable = "journal-store-hold-unavailable"
 
+    /// The refusal a file store gives an append to a run this process
+    /// RELEASED and has not read since (Phase 2853, D88), raised as a
+    /// `JournalStoreRefusedException`: the record the append would extend was
+    /// read before the release, and another process may have resumed the run
+    /// since. A read re-enters the run.
+    [<Literal>]
+    let RunReleased = "journal-store-run-released"
+
     /// The decision every store's close takes, over the run's entries: `Ok`
     /// when there is nothing to retire or the run completed, the refusal
     /// otherwise. `retire` is the store's own removal.
@@ -802,18 +880,36 @@ module JournalStore =
         else
             Error RunIncomplete
 
+    /// The decision every store's release takes, over the run's entries
+    /// (Phase 2853, D88): an incomplete run with a record records its release
+    /// through `append`; a completed run, or one with none, records nothing.
+    let private releasing (run: string) (entries: JournalEntry list) (append: JournalEntry -> unit) : unit =
+        if not (List.isEmpty entries || Journal.isComplete entries) then
+            append
+                { Invocation = run
+                  Step = Journal.ReleaseStep
+                  Capability = Journal.ReleaseCapability
+                  Subject = None
+                  Phase = JournalPhase.Completed(Fuaran.Core.JStr "released") }
+
     /// The in-memory store: `Journal.inMemory`'s storage with a close. It does
     /// not survive a restart and does not claim to — it is the store a
     /// single-process fixture or a host with no durable storage binds. One
     /// process writes its runs by construction (Phase 2797, D72): no other
-    /// process can reach them, so it never refuses a run as held.
+    /// process can reach them, so it never refuses a run as held, and a
+    /// release has no hold to give up — it records the release as the file
+    /// store does, and nothing else.
     let inMemory () : JournalStore =
         let entries = ResizeArray<JournalEntry>()
         let journal = Journal.over entries
 
         { Journal = journal
           Close =
-            fun run -> closing (journal.Read run) (fun () -> entries.RemoveAll(fun e -> e.Invocation = run) |> ignore) }
+            fun run -> closing (journal.Read run) (fun () -> entries.RemoveAll(fun e -> e.Invocation = run) |> ignore)
+          Release =
+            fun run ->
+                releasing run (journal.Read run) journal.Append
+                Ok() }
 
     /// A run's files under `directory`, by the SHA-256 of its id and an extension.
     let private named (extension: string) (directory: string) (run: string) : string =
@@ -830,16 +926,32 @@ module JournalStore =
     let private lockOf (directory: string) (run: string) : string =
         System.IO.Path.GetFullPath(named ".lock" directory run)
 
+    /// Paths compared as the file system compares them: ordinally on Linux,
+    /// ignoring case elsewhere.
+    let private paths: System.StringComparer =
+        if System.OperatingSystem.IsLinux() then
+            System.StringComparer.Ordinal
+        else
+            System.StringComparer.OrdinalIgnoreCase
+
     /// The runs THIS PROCESS holds (Phase 2797, D72), by the full path of the
     /// lock file: the open handle that is the hold, shared by every file store
-    /// in the process. Locked for its own reads and writes.
+    /// in the process. Locked for its own reads and writes, and `released`'s.
     let private held =
-        System.Collections.Generic.Dictionary<string, System.IO.FileStream>(
-            if System.OperatingSystem.IsLinux() then
-                System.StringComparer.Ordinal
-            else
-                System.StringComparer.OrdinalIgnoreCase
-        )
+        System.Collections.Generic.Dictionary<string, System.IO.FileStream>(paths)
+
+    /// The runs this process RELEASED and has not read since (Phase 2853,
+    /// D88), by the same key: an append to one is refused until a read
+    /// re-enters it.
+    let private released = System.Collections.Generic.HashSet<string>(paths)
+
+    /// How the store reaches a run (Phase 2853, D88): a read re-enters a
+    /// released run, an append is refused on one, and the store's own close
+    /// and release do neither.
+    type private Reach =
+        | Reading
+        | Appending
+        | Settling
 
     /// Whether an open was refused because another open holds the file: the
     /// share-mode refusal on Windows, `flock`'s `EWOULDBLOCK` elsewhere, which
@@ -856,181 +968,321 @@ module JournalStore =
             e.HResult = 35
 
     /// The exclusive open that is a hold. On Windows the file may still be
-    /// deleted under it, so a host can remove a store's directory; it cannot be
-    /// opened. Elsewhere the runtime takes `flock(LOCK_EX)` for a `None` share.
+    /// deleted under it, so a host can remove a store's directory, and the
+    /// system removes the file the handle opened when the handle closes (Phase
+    /// 2853, D88). Elsewhere the runtime takes `flock(LOCK_EX)` for a `None`
+    /// share.
     let private exclusive (path: string) : System.IO.FileStream =
-        new System.IO.FileStream(
-            path,
-            System.IO.FileMode.OpenOrCreate,
-            System.IO.FileAccess.ReadWrite,
-            (if System.OperatingSystem.IsWindows() then
-                 System.IO.FileShare.Delete
-             else
-                 System.IO.FileShare.None)
-        )
+        if System.OperatingSystem.IsWindows() then
+            new System.IO.FileStream(
+                path,
+                System.IO.FileMode.OpenOrCreate,
+                System.IO.FileAccess.ReadWrite,
+                System.IO.FileShare.Delete,
+                1,
+                System.IO.FileOptions.DeleteOnClose
+            )
+        else
+            new System.IO.FileStream(
+                path,
+                System.IO.FileMode.OpenOrCreate,
+                System.IO.FileAccess.ReadWrite,
+                System.IO.FileShare.None
+            )
 
-    /// The process's hold on `run` under `directory`, taken here if the
-    /// process does not yet hold it; refused, raising, if another live process
-    /// does or no exclusive hold can be had. The handle is the gate a file
-    /// store serialises the run's reads and appends on.
-    let private hold (directory: string) (run: string) : System.IO.FileStream =
-        let path = lockOf directory run
+    /// Where the file a hold's descriptor opened is named now, on Linux, read
+    /// from the process's own descriptor table (Phase 2853, D88): `Ok(Some
+    /// path)`, `Ok None` once it has been removed, `Error` naming the entry
+    /// where the table cannot be read.
+    let private namedNow (stream: System.IO.FileStream) : Result<string option, string> =
+        let entry = "/proc/self/fd/" + string (stream.SafeFileHandle.DangerousGetHandle())
 
-        lock held (fun () ->
-            match held.TryGetValue path with
-            | true, stream -> stream
-            | _ ->
-                System.IO.Directory.CreateDirectory directory |> ignore
+        match
+            (try
+                System.IO.FileInfo(entry).LinkTarget
+             with _ ->
+                 null)
+        with
+        | null -> Error entry
+        | target when target.EndsWith(" (deleted)", System.StringComparison.Ordinal) -> Ok None
+        | target -> Ok(Some target)
 
-                let stream =
-                    try
-                        exclusive path
-                    with :? System.IO.IOException as e when refusedAsHeld e ->
-                        raise (JournalStoreRefusedException(RunHeld, run, "is held by another live process"))
+    /// Remove the lock file a hold opened, wherever it is named now (Phase
+    /// 2853, D88). On Windows the handle's close removes it; on Linux the store
+    /// removes the file its descriptor names; elsewhere it stays (see the
+    /// header). A removal that fails leaves the file for the next holder of
+    /// the run to take: the hold is given up either way.
+    let private removeLock (stream: System.IO.FileStream) : unit =
+        if System.OperatingSystem.IsLinux() then
+            match namedNow stream with
+            | Ok(Some target) ->
+                try
+                    System.IO.File.Delete target
+                with
+                | :? System.IO.IOException
+                | :? System.UnauthorizedAccessException -> ()
+            | _ -> ()
 
-                // The hold proves itself: a second exclusive open from this
-                // process must be refused as another process's would be.
-                let proven =
-                    try
-                        try
-                            (exclusive path).Dispose()
-                            false
-                        with :? System.IO.IOException as e when refusedAsHeld e ->
-                            true
-                    with _ ->
-                        stream.Dispose()
-                        reraise ()
+    /// How many times a hold re-opens a lock file the last holder was removing
+    /// as this process opened it (Phase 2853, D88).
+    [<Literal>]
+    let private Reopens = 50
 
-                if not proven then
+    /// The exclusive open of `run`'s lock file, refused as held where another
+    /// open holds it. A lock file the last holder was removing as this process
+    /// opened it is opened again, a bounded number of times: on Windows the
+    /// open of a file being deleted on close is refused as access denied; on
+    /// Linux the open can find, and lock, a file already removed, which the
+    /// descriptor table shows.
+    let private opened (run: string) (path: string) : System.IO.FileStream =
+        let heldElsewhere () =
+            JournalStoreRefusedException(RunHeld, run, "is held by another live process")
+
+        let rec attempt (left: int) =
+            let stream =
+                try
+                    Some(exclusive path)
+                with
+                | :? System.IO.IOException as e when refusedAsHeld e -> raise (heldElsewhere ())
+                | :? System.UnauthorizedAccessException when System.OperatingSystem.IsWindows() && left > 0 -> None
+
+            match stream with
+            | None ->
+                System.Threading.Thread.Sleep 1
+                attempt (left - 1)
+            | Some stream when System.OperatingSystem.IsLinux() ->
+                match namedNow stream with
+                | Ok(Some _) -> stream
+                | Ok None ->
+                    stream.Dispose()
+
+                    if left > 0 then
+                        attempt (left - 1)
+                    else
+                        raise (heldElsewhere ())
+                | Error entry ->
                     stream.Dispose()
 
                     raise (
                         JournalStoreRefusedException(
                             HoldUnavailable,
                             run,
-                            "cannot be held exclusively: the file system or the runtime gives no exclusive lock at "
-                            + path
+                            "cannot be held: the process cannot read its descriptor table at " + entry
                         )
                     )
+            | Some stream -> stream
 
-                held.[path] <- stream
-                stream)
+        attempt Reopens
+
+    /// The process's hold on `run` under `directory`, taken here if the
+    /// process does not yet hold it; refused, raising, if another live process
+    /// does, if no exclusive hold can be had, or if `reach` is an append to a
+    /// run this process released and has not read since. The handle is the
+    /// gate a file store serialises the run's reads and appends on.
+    let private hold (directory: string) (run: string) (reach: Reach) : System.IO.FileStream =
+        let path = lockOf directory run
+
+        lock held (fun () ->
+            if reach = Appending && released.Contains path then
+                raise (
+                    JournalStoreRefusedException(
+                        RunReleased,
+                        run,
+                        "was released by this process, which reads it again before it appends to it"
+                    )
+                )
+
+            let stream =
+                match held.TryGetValue path with
+                | true, stream -> stream
+                | _ ->
+                    System.IO.Directory.CreateDirectory directory |> ignore
+
+                    let stream = opened run path
+
+                    // The hold proves itself: a second exclusive open from this
+                    // process must be refused as another process's would be.
+                    let proven =
+                        try
+                            try
+                                (exclusive path).Dispose()
+                                false
+                            with :? System.IO.IOException as e when refusedAsHeld e ->
+                                true
+                        with _ ->
+                            stream.Dispose()
+                            reraise ()
+
+                    if not proven then
+                        stream.Dispose()
+
+                        raise (
+                            JournalStoreRefusedException(
+                                HoldUnavailable,
+                                run,
+                                "cannot be held exclusively: the file system or the runtime gives no exclusive lock at "
+                                + path
+                            )
+                        )
+
+                    held.[path] <- stream
+                    stream
+
+            if reach = Reading then
+                released.Remove path |> ignore
+
+            stream)
+
+    /// Whether `gate` is still the process's hold on the run at `path`: a
+    /// hold given up while a caller waited on it is not written under.
+    let private live (path: string) (gate: System.IO.FileStream) : bool =
+        lock held (fun () ->
+            match held.TryGetValue path with
+            | true, stream -> obj.ReferenceEquals(stream, gate)
+            | _ -> false)
 
     /// `f` under the process's hold on `run`, serialised with every other read,
-    /// append and close of the run in this process. A hold a close gave up
+    /// append, close and release of the run in this process. A hold given up
     /// while `f` waited is taken afresh rather than written under.
-    let private holding (directory: string) (run: string) (f: unit -> 'T) : 'T =
+    let private holding (directory: string) (run: string) (reach: Reach) (f: unit -> 'T) : 'T =
         let path = lockOf directory run
 
         let rec attempt () =
-            let gate = hold directory run
+            let gate = hold directory run reach
 
-            let current =
-                lock gate (fun () ->
-                    let live =
-                        lock held (fun () ->
-                            match held.TryGetValue path with
-                            | true, stream -> obj.ReferenceEquals(stream, gate)
-                            | _ -> false)
-
-                    if live then Some(f ()) else None)
-
-            match current with
+            match lock gate (fun () -> if live path gate then Some(f ()) else None) with
             | Some value -> value
             | None -> attempt ()
 
         attempt ()
 
-    /// Give up the process's hold on `run`. The lock file stays (see the header).
-    let private release (directory: string) (run: string) : unit =
+    /// `f` under the process's hold on `run` where the process holds it, and
+    /// `None`, with nothing taken, where it does not (Phase 2853, D88).
+    let private ifHolding (directory: string) (run: string) (f: unit -> 'T) : 'T option =
+        let path = lockOf directory run
+
+        match
+            lock held (fun () ->
+                match held.TryGetValue path with
+                | true, stream -> Some stream
+                | _ -> None)
+        with
+        | None -> None
+        | Some gate -> lock gate (fun () -> if live path gate then Some(f ()) else None)
+
+    /// Give up the process's hold on `run`, removing its lock file (see the
+    /// header).
+    let private giveUp (directory: string) (run: string) : unit =
         let path = lockOf directory run
 
         lock held (fun () ->
             match held.TryGetValue path with
             | true, stream ->
                 held.Remove path |> ignore
+                removeLock stream
                 stream.Dispose()
             | _ -> ())
 
     /// The file store: one append-only file per run under `directory`, created
     /// on the first append, and one live process holding a run at a time
-    /// (Phase 2797, D72; see the header). It survives a restart, and claims to.
+    /// (Phase 2797, D72), until it closes, releases or ends (Phase 2853, D88;
+    /// see the header). It survives a restart, and claims to.
     let file (directory: string) : JournalStore =
         let newline = byte '\n'
 
-        let append (entry: JournalEntry) =
-            holding directory entry.Invocation (fun () ->
-                use stream =
-                    new System.IO.FileStream(
-                        fileOf directory entry.Invocation,
-                        System.IO.FileMode.OpenOrCreate,
-                        System.IO.FileAccess.ReadWrite,
-                        System.IO.FileShare.Read,
-                        4096,
-                        System.IO.FileOptions.WriteThrough
-                    )
+        // The run's journal, appended to and read under a hold the caller took.
+        let appendHeld (entry: JournalEntry) =
+            use stream =
+                new System.IO.FileStream(
+                    fileOf directory entry.Invocation,
+                    System.IO.FileMode.OpenOrCreate,
+                    System.IO.FileAccess.ReadWrite,
+                    System.IO.FileShare.Read,
+                    4096,
+                    System.IO.FileOptions.WriteThrough
+                )
 
-                // A final line with no newline is an append a kill interrupted:
-                // never acknowledged, so it is cut off before this one lands.
-                if stream.Length > 0L then
-                    stream.Seek(-1L, System.IO.SeekOrigin.End) |> ignore
+            // A final line with no newline is an append a kill interrupted:
+            // never acknowledged, so it is cut off before this one lands.
+            if stream.Length > 0L then
+                stream.Seek(-1L, System.IO.SeekOrigin.End) |> ignore
 
-                    if stream.ReadByte() <> int newline then
-                        stream.Seek(0L, System.IO.SeekOrigin.Begin) |> ignore
-                        let bytes = Array.zeroCreate<byte> (int stream.Length)
-                        stream.ReadExactly(bytes, 0, bytes.Length)
-                        stream.SetLength(int64 (System.Array.LastIndexOf(bytes, newline) + 1))
+                if stream.ReadByte() <> int newline then
+                    stream.Seek(0L, System.IO.SeekOrigin.Begin) |> ignore
+                    let bytes = Array.zeroCreate<byte> (int stream.Length)
+                    stream.ReadExactly(bytes, 0, bytes.Length)
+                    stream.SetLength(int64 (System.Array.LastIndexOf(bytes, newline) + 1))
 
-                stream.Seek(0L, System.IO.SeekOrigin.End) |> ignore
-                let line = System.Text.Encoding.UTF8.GetBytes(Journal.render entry + "\n")
-                stream.Write(line, 0, line.Length)
-                stream.Flush true)
+            stream.Seek(0L, System.IO.SeekOrigin.End) |> ignore
+            let line = System.Text.Encoding.UTF8.GetBytes(Journal.render entry + "\n")
+            stream.Write(line, 0, line.Length)
+            stream.Flush true
 
-        let read (run: string) : JournalEntry list =
-            holding directory run (fun () ->
-                let path = fileOf directory run
+        let readHeld (run: string) : JournalEntry list =
+            let path = fileOf directory run
 
-                if not (System.IO.File.Exists path) then
-                    []
-                else
-                    let lines = System.IO.File.ReadAllText(path, System.Text.Encoding.UTF8).Split '\n'
+            if not (System.IO.File.Exists path) then
+                []
+            else
+                let lines = System.IO.File.ReadAllText(path, System.Text.Encoding.UTF8).Split '\n'
 
-                    // The last element is what follows the final newline: empty
-                    // for a whole file, an interrupted append's tail otherwise.
-                    lines
-                    |> Array.take (lines.Length - 1)
-                    |> Array.mapi (fun i line ->
-                        Fuaran.Core.Json.parse line
-                        |> Result.bind (fun value ->
-                            Journal.decode value |> Result.mapError (fun r -> r.Class + ": " + r.Detail))
-                        |> Result.defaultWith (fun e ->
-                            raise (
-                                System.IO.InvalidDataException(
-                                    sprintf "the journal store at %s is damaged at line %d: %s" path (i + 1) e
-                                )
-                            )))
-                    |> Array.filter (fun entry -> entry.Invocation = run)
-                    |> List.ofArray)
+                // The last element is what follows the final newline: empty
+                // for a whole file, an interrupted append's tail otherwise.
+                lines
+                |> Array.take (lines.Length - 1)
+                |> Array.mapi (fun i line ->
+                    Fuaran.Core.Json.parse line
+                    |> Result.bind (fun value ->
+                        Journal.decode value |> Result.mapError (fun r -> r.Class + ": " + r.Detail))
+                    |> Result.defaultWith (fun e ->
+                        raise (
+                            System.IO.InvalidDataException(
+                                sprintf "the journal store at %s is damaged at line %d: %s" path (i + 1) e
+                            )
+                        )))
+                |> Array.filter (fun entry -> entry.Invocation = run)
+                |> List.ofArray
 
         { Journal =
             Journal.declaringDurable
-                { Append = append
-                  Read = read
+                { Append = fun entry -> holding directory entry.Invocation Appending (fun () -> appendHeld entry)
+                  Read = fun run -> holding directory run Reading (fun () -> readHeld run)
                   SurvivesRestart = false }
           Close =
             fun run ->
+                let path = lockOf directory run
+                let wasHeld = lock held (fun () -> held.ContainsKey path)
+
                 try
-                    holding directory run (fun () ->
-                        closing (read run) (fun () ->
-                            let path = fileOf directory run
+                    holding directory run Settling (fun () ->
+                        let answer =
+                            closing (readHeld run) (fun () ->
+                                let journal = fileOf directory run
 
-                            if System.IO.File.Exists path then
-                                System.IO.File.Delete path
+                                if System.IO.File.Exists journal then
+                                    System.IO.File.Delete journal
 
-                            // Retired, or nothing to retire: the hold is given up.
-                            release directory run))
+                                lock held (fun () -> released.Remove path |> ignore))
+
+                        // Retired, or nothing to retire: the hold is given up.
+                        // Refused, a hold taken only to answer is given back.
+                        if Result.isOk answer || not wasHeld then
+                            giveUp directory run
+
+                        answer)
                 with :? JournalStoreRefusedException as e ->
-                    Error e.Refusal }
+                    Error e.Refusal
+          Release =
+            fun run ->
+                ifHolding directory run (fun () ->
+                    try
+                        releasing run (readHeld run) appendHeld
+                    finally
+                        giveUp directory run
+                        lock held (fun () -> released.Add(lockOf directory run) |> ignore))
+                |> ignore
+
+                Ok() }
 
 // ============================================================================
 //  OPERATOR CONTROLS — suspend, throttle, revoke and resume, as RECORDED OPS.

@@ -2382,11 +2382,11 @@ type private Mortal(inner: EffectJournal) =
                     else
                         raise (ProcessDied "the process is dead") }
 
-/// The gate run killed inside its verify: the claim taken, its compensation
-/// declared, the verify attempted with no answer and nothing given back.
-let private killedInsideVerify () =
+/// The gate run killed inside its verify, over `journal`: the claim taken,
+/// its compensation declared, the verify attempted with no answer and nothing
+/// given back.
+let private killedInsideVerifyOver (journal: EffectJournal) =
     let world = World()
-    let journal = freshJournal ()
     let mortal = Mortal journal
     let released = ResizeArray<string>()
 
@@ -2402,6 +2402,9 @@ let private killedInsideVerify () =
     Expect.isEmpty released "a dead process gives nothing back"
     Expect.isTrue (world.Holds "claim") "the claim is left to its holder's ageing"
     world, journal
+
+let private killedInsideVerify () =
+    killedInsideVerifyOver (freshJournal ())
 
 let private compensation =
     testList
@@ -2750,6 +2753,195 @@ let private compensation =
                   "the refusal names the compensator"
           } ]
 
+// ─── a release of the hold on an incomplete run (Phase 2853, D88) ───────────
+//
+// The host's case: an invocation is disposed with its run incomplete, and the
+// process will not go on with it here. A release is a store act: it records
+// itself and gives the hold up, and it performs, declares and discharges
+// nothing, so whatever the run declared stands as it stood.
+
+/// The line a release adds to a run's description.
+[<Literal>]
+let private ReleaseLine = "-2 Release completed"
+
+/// The refusal an append raises, if it raises one.
+let private appendRefusal (journal: EffectJournal) (entry: JournalEntry) : string option =
+    try
+        journal.Append entry
+        None
+    with :? JournalStoreRefusedException as e ->
+        Some e.Refusal
+
+/// The journals left under `directory`.
+let private journals (directory: string) : string list =
+    if System.IO.Directory.Exists directory then
+        System.IO.Directory.GetFiles(directory, "*.journal") |> List.ofArray
+    else
+        []
+
+let private release =
+    testList
+        "a release of the hold on an incomplete run (Phase 2853)"
+        [ test "a released run resumes as an unreleased one, and a compensation it owes is performed on the resume" {
+              withDirectory (fun directory ->
+                  let store = JournalStore.file directory
+                  let world, _ = killedInsideVerifyOver store.Journal
+                  let before = Journal.describe (store.Journal.Read "inv")
+
+                  Expect.equal (store.Release "inv") (Ok()) "the process gives the run up"
+
+                  Expect.equal
+                      (appendRefusal
+                          store.Journal
+                          { Invocation = "inv"
+                            Step = 2
+                            Capability = "host:verify"
+                            Subject = None
+                            Phase = JournalPhase.Completed(JStr "green") })
+                      (Some JournalStore.RunReleased)
+                      "an append on what the process read before the release is refused"
+
+                  Expect.equal
+                      (Journal.describe ((JournalStore.file directory).Journal.Read "inv"))
+                      (before @ [ ReleaseLine ])
+                      "the release is recorded and nothing else moves: the declared compensation is owed, untouched"
+
+                  let released = ResizeArray<string>()
+
+                  let outcome =
+                      runPlanning
+                          (claimingWitness world (ref 0))
+                          (compensatingOver (JournalStore.file directory).Journal world released)
+                          (gateRegistry world (fun _ -> Ok(JStr "green")))
+                          claimVerifyRelease
+
+                  Expect.equal outcome.Indeterminate [ 2 ] "the verify is undecided, as it was before the release"
+                  Expect.equal (List.ofSeq released) [ "ticket-1" ] "the owed compensation is performed, once"
+                  Expect.equal outcome.Compensated [ 3 ] "past every step, the release passed by"
+                  Expect.isTrue (Journal.isComplete (store.Journal.Read "inv")) "the run is complete"
+                  Expect.equal (store.Close "inv") (Ok()) "so the host retires it"
+                  Expect.isEmpty (journals directory) "and its journal is gone")
+          }
+          test "a compensation refused retryably stays owed across a release, and the resume performs it again" {
+              withDirectory (fun directory ->
+                  let world = World()
+                  let attempts = ref 0
+
+                  let services (journal: EffectJournal) =
+                      DurableServices.create
+                      |> DurableServices.withJournal journal
+                      |> DurableServices.classingRetryable (fun _ -> true)
+                      |> DurableServices.compensating "release-claim" IdempotencyFacet.NonIdempotent (fun _ ->
+                          attempts.Value <- attempts.Value + 1
+
+                          if attempts.Value = 1 then
+                              Error "queue-unreachable"
+                          else
+                              world.Remove "claim"
+                              Ok(JStr "released"))
+
+                  let store = JournalStore.file directory
+
+                  let first =
+                      runPlanning
+                          (claimingWitness world (ref 0))
+                          (services store.Journal)
+                          (refusingVerify world (ref 0))
+                          claimVerifyRelease
+
+                  Expect.equal first.Retryable [ 3 ] "the compensation is owed again"
+                  Expect.equal (store.Release "inv") (Ok()) "the process gives the run up"
+
+                  Expect.equal
+                      (Journal.retryable ((JournalStore.file directory).Journal.Read "inv"))
+                      [ 3 ]
+                      "the store names the same compensation after the release"
+
+                  let second =
+                      runPlanning
+                          (claimingWitness world (ref 0))
+                          (services (JournalStore.file directory).Journal)
+                          (refusingVerify world (ref 0))
+                          claimVerifyRelease
+
+                  Expect.equal attempts.Value 2 "the resume performs it again, once"
+                  Expect.equal second.Compensated [ 3 ] "and it has run"
+                  Expect.isFalse (world.Holds "claim") "the claim is given back"
+                  Expect.isTrue (Journal.isComplete (store.Journal.Read "inv")) "the run is complete")
+          }
+          test "a run whose compensations ran is complete: a release records nothing, and the host retires it" {
+              withDirectory (fun directory ->
+                  let world = World()
+                  let store = JournalStore.file directory
+                  let released = ResizeArray<string>()
+
+                  runPlanning
+                      (claimingWitness world (ref 0))
+                      (compensatingOver store.Journal world released)
+                      (refusingVerify world (ref 0))
+                      claimVerifyRelease
+                  |> ignore
+
+                  let before = store.Journal.Read "inv"
+                  Expect.isTrue (Journal.isComplete before) "the exit compensated, so the run is complete"
+                  Expect.equal (store.Release "inv") (Ok()) "a release of it is answered"
+                  Expect.equal ((JournalStore.file directory).Journal.Read "inv") before "and records nothing"
+                  Expect.equal (List.ofSeq released) [ "ticket-1" ] "nothing is given back twice"
+                  Expect.equal (store.Close "inv") (Ok()) "the host retires it"
+                  Expect.isEmpty (journals directory) "its journal is gone")
+          }
+          test "a close of a released incomplete run is refused, and the run stays released until a read" {
+              withDirectory (fun directory ->
+                  let store = JournalStore.file directory
+
+                  let step =
+                      { Invocation = "run"
+                        Step = 0
+                        Capability = "host:a"
+                        Subject = None
+                        Phase = JournalPhase.Attempted }
+
+                  store.Journal.Append step
+                  Expect.equal (store.Release "run") (Ok()) "released"
+                  Expect.equal (store.Close "run") (Error JournalStore.RunIncomplete) "the run is a resume's"
+
+                  Expect.equal
+                      (appendRefusal store.Journal { step with Step = 1 })
+                      (Some JournalStore.RunReleased)
+                      "the close answered, and read nothing back into the process"
+
+                  Expect.equal
+                      (Journal.describe (store.Journal.Read "run"))
+                      [ "0 host:a attempted"; ReleaseLine ]
+                      "a read re-enters the run"
+
+                  store.Journal.Append { step with Step = 1 }
+                  Expect.equal (List.length (store.Journal.Read "run")) 3 "and an append follows it"
+                  Expect.equal (store.Release "elsewhere") (Ok()) "a run this process never held is answered"
+                  Expect.equal (journals directory) [ JournalStore.fileOf directory "run" ] "and touched nothing")
+          }
+          test "the in-memory store records a release as the file store does, and holds nothing to give up" {
+              let store = JournalStore.inMemory ()
+
+              store.Journal.Append
+                  { Invocation = "run"
+                    Step = 0
+                    Capability = "host:a"
+                    Subject = None
+                    Phase = JournalPhase.Attempted }
+
+              Expect.equal (store.Release "run") (Ok()) "released"
+
+              Expect.equal
+                  (Journal.describe (store.Journal.Read "run"))
+                  [ "0 host:a attempted"; ReleaseLine ]
+                  "recorded"
+
+              Expect.equal (store.Release "none") (Ok()) "a run with no record"
+              Expect.isEmpty (store.Journal.Read "none") "records nothing"
+              Expect.equal (store.Close "run") (Error JournalStore.RunIncomplete) "the released run is a resume's"
+          } ]
+
 [<Tests>]
 let tests =
     testList
@@ -2763,4 +2955,5 @@ let tests =
           reconciliation
           standingTests
           oracle
-          compensation ]
+          compensation
+          release ]

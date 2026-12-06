@@ -1162,12 +1162,15 @@ module DurableServices =
     /// Run against a journal STORE (Phase 2589): the store's journal, keyed by
     /// the invocation id, so a run under `JournalStore.file` resumes after a
     /// process kill from what the dead run recorded. Closing the completed
-    /// run is the host's act, once it holds the outcome (`JournalStore`).
-    /// Under the file store the run's first read, the interpreter's first
-    /// act, takes the process's hold on the run (Phase 2797, D72): a run
-    /// another live process holds raises `JournalStoreRefusedException`
-    /// (`JournalStore.RunHeld`) out of the run before anything is read,
-    /// performed or recorded.
+    /// run is the host's act, once it holds the outcome, and so is releasing
+    /// an incomplete one it will not go on with here (`JournalStore`, Phase
+    /// 2853, D88). Under the file store the run's first read, the
+    /// interpreter's first act, takes the process's hold on the run (Phase
+    /// 2797, D72): a run another live process holds raises
+    /// `JournalStoreRefusedException` (`JournalStore.RunHeld`) out of the run
+    /// before anything is read, performed or recorded. A released run's
+    /// resume reads it first, so it re-enters the run, and reads past the
+    /// release.
     let withStore (store: JournalStore) (services: DurableServices) : DurableServices =
         withJournal store.Journal services
 

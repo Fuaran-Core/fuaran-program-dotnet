@@ -19,6 +19,18 @@
 ///     where the switch exists; on Windows a share mode is the system's and the
 ///     switch changes nothing, so there the run is held.
 ///
+/// And since Phase 2853 (D88), what giving a hold up leaves behind:
+///
+///   * a live process that releases an incomplete run lets the next process
+///     resume it while it still lives;
+///   * a retired run, and a released one, leave no lock file in the directory a
+///     host reads; a killed holder's lock file is the platform's, and the next
+///     holder leaves none;
+///   * a host disposing the store's directory meets a defined outcome on each
+///     platform: after releasing, a move succeeds everywhere; under a live
+///     hold, a move is refused on Windows and admitted on Linux, a removal is
+///     admitted on both, and a later release is answered, never raised.
+///
 /// Every child is ended on every path, failures included.
 module Fuaran.Program.Tests.JournalStoreProcessTests
 
@@ -64,8 +76,10 @@ let private report (text: string) =
     File.Move(partial, path, true)
 
 /// The child's act. `hold`: read the run (taking the hold), append one
-/// `Attempted` record, report `held`, and stay alive until ended. `try`: read
-/// and append once, and report `ok` or the refusal's class.
+/// `Attempted` record, report `held`, and stay alive until ended. `release`:
+/// the same, then release the run, report `released` (or the refusal), and
+/// stay alive. `try`: read and append once, and report `ok` or the refusal's
+/// class.
 let private childAct (mode: string) =
     let store = JournalStore.file (Environment.GetEnvironmentVariable DirectoryVariable)
 
@@ -85,6 +99,16 @@ let private childAct (mode: string) =
     | "hold" ->
         act ()
         report "held"
+        Threading.Thread.Sleep orphanBound
+    | "release" ->
+        act ()
+
+        report (
+            match store.Release run with
+            | Ok() -> "released"
+            | Error refusal -> refusal
+        )
+
         Threading.Thread.Sleep orphanBound
     | _ ->
         try
@@ -198,6 +222,42 @@ let private recordedLines (directory: string) (run: string) : string list =
     else
         []
 
+/// The lock files under `directory`: what a host reading the store's tree
+/// would meet.
+let private locks (directory: string) : string list =
+    if Directory.Exists directory then
+        Directory.GetFiles(directory, "*.lock")
+        |> Array.map Path.GetFileName
+        |> List.ofArray
+    else
+        []
+
+/// Whether this platform's store takes a lock file away with its hold (D88):
+/// Windows and Linux. Elsewhere (macOS, not measured) it stays, as under D72.
+let private removesLocks = OperatingSystem.IsWindows() || OperatingSystem.IsLinux()
+
+let private expectNoLocks (directory: string) (message: string) =
+    if removesLocks then
+        Expect.isEmpty (locks directory) message
+
+/// One record of `run`, at `step`, in `phase`.
+let private record (run: string) (step: int) (capability: string) (phase: JournalPhase) : JournalEntry =
+    { Invocation = run
+      Step = step
+      Capability = capability
+      Subject = None
+      Phase = phase }
+
+/// Complete `run`: the invocation marker the durable interpreter writes.
+let private complete (store: JournalStore) (run: string) =
+    store.Journal.Append(
+        record
+            run
+            Journal.InvocationStep
+            Journal.InvocationCapability
+            (JournalPhase.Completed(Fuaran.Core.JStr "committed"))
+    )
+
 let private refusal (f: unit -> 'T) : JournalStoreRefusedException option =
     try
         f () |> ignore
@@ -298,4 +358,170 @@ let tests =
 
                       if not (OperatingSystem.IsWindows()) then
                           Expect.equal (recordedLines directory "run") [] "and a refused run is never written"))
+          } ]
+
+[<Tests>]
+let releases =
+    testList
+        "a live process gives up its hold, and the store leaves no lock files (Phase 2853)"
+        [ test "a live process that releases an incomplete run lets the next process resume it while it lives" {
+              ToyDurableReplayTests.withDirectory (fun directory ->
+                  withChildren (fun track ->
+                      let child = track (start "release" directory "run" [])
+
+                      Expect.equal
+                          (awaitReport child)
+                          (Some "released")
+                          "the child recorded a step and released the run"
+
+                      expectNoLocks directory "the release took the child's lock file with it"
+
+                      let store = JournalStore.file directory
+
+                      Expect.equal
+                          (store.Journal.Read "run" |> List.map (fun e -> e.Capability, e.Step))
+                          [ ChildCapability, 0; Journal.ReleaseCapability, Journal.ReleaseStep ]
+                          "the next process takes the run and reads the step and the release"
+
+                      store.Journal.Append(
+                          record "run" 0 ChildCapability (JournalPhase.Completed(Fuaran.Core.JStr "done"))
+                      )
+
+                      complete store "run"
+                      Expect.equal (store.Close "run") (Ok()) "and completes and retires it"
+                      Expect.isFalse child.Process.HasExited "while the process that released it still lives"
+                      Expect.isEmpty (Directory.GetFiles(directory, "*.journal")) "the journal is retired"
+                      expectNoLocks directory "and no lock file is left"))
+          }
+
+          test
+              "a close refused on a released run gives back the hold it took to answer, so another process takes the run" {
+              ToyDurableReplayTests.withDirectory (fun directory ->
+                  withChildren (fun track ->
+                      let store = JournalStore.file directory
+                      store.Journal.Append(record "run" 0 "host:parent" JournalPhase.Attempted)
+                      Expect.equal (store.Release "run") (Ok()) "released"
+                      Expect.equal (store.Close "run") (Error JournalStore.RunIncomplete) "the close is refused"
+                      expectNoLocks directory "and left no lock file behind"
+
+                      let child = track (start "try" directory "run" [])
+                      Expect.equal (awaitReport child) (Some "ok") "another live process takes and writes the run"
+
+                      Expect.equal
+                          (List.length (recordedLines directory "run"))
+                          3
+                          "the step, the release and the child's"))
+          }
+
+          test "a retired run, and a released one, leave no lock file in the directory a host reads" {
+              ToyDurableReplayTests.withDirectory (fun directory ->
+                  let store = JournalStore.file directory
+                  store.Journal.Append(record "done" 0 "host:a" JournalPhase.Attempted)
+                  store.Journal.Append(record "kept" 0 "host:a" JournalPhase.Attempted)
+                  Expect.equal (store.Journal.Read "read-only") [] "a run read and never written"
+
+                  if removesLocks then
+                      Expect.equal (List.length (locks directory)) 3 "a lock file per run held"
+
+                  complete store "done"
+                  Expect.equal (store.Close "done") (Ok()) "the completed run is retired"
+                  Expect.equal (store.Release "kept") (Ok()) "the incomplete one released"
+                  Expect.equal (store.Close "read-only") (Ok()) "and the one with no record closed"
+
+                  Expect.equal
+                      (Directory.GetFiles directory |> Array.map Path.GetFileName |> List.ofArray)
+                      [ Path.GetFileName(JournalStore.fileOf directory "kept") ]
+                      "what is left is the released run's journal, and only that"
+
+                  expectNoLocks directory "no lock file")
+          }
+
+          test "a killed holder's lock file is the platform's, and the next holder of the run leaves none" {
+              ToyDurableReplayTests.withDirectory (fun directory ->
+                  withChildren (fun track ->
+                      let child = holding track directory "run"
+                      ending child
+
+                      if OperatingSystem.IsWindows() then
+                          Expect.isEmpty (locks directory) "Windows removes it with the handle the kill closed"
+                      elif OperatingSystem.IsLinux() then
+                          Expect.equal (List.length (locks directory)) 1 "Linux leaves it for the next holder"
+
+                      let store = JournalStore.file directory
+                      Expect.equal (List.length (store.Journal.Read "run")) 1 "the next process resumes the run"
+                      complete store "run"
+                      Expect.equal (store.Close "run") (Ok()) "and retires it"
+                      expectNoLocks directory "leaving no lock file"))
+          }
+
+          test "a host that releases every run it holds can move the directory, and the run resumes where it went" {
+              ToyDurableReplayTests.withDirectory (fun root ->
+                  let directory = Path.Combine(root, "journal")
+                  let tombstone = Path.Combine(root, "tombstone")
+                  let store = JournalStore.file directory
+                  store.Journal.Append(record "run" 0 "host:a" JournalPhase.Attempted)
+                  Expect.equal (store.Release "run") (Ok()) "released"
+
+                  Directory.Move(directory, tombstone)
+
+                  expectNoLocks tombstone "nothing of the store's went with it but the journal"
+
+                  Expect.equal
+                      ((JournalStore.file tombstone).Journal.Read "run" |> List.map (fun e -> e.Step))
+                      [ 0; Journal.ReleaseStep ]
+                      "the run, its release recorded, resumes from where the move put it")
+          }
+
+          test
+              "a host that moves the directory under a live hold meets the platform's answer, and a later release is answered" {
+              ToyDurableReplayTests.withDirectory (fun root ->
+                  let directory = Path.Combine(root, "journal")
+                  let tombstone = Path.Combine(root, "tombstone")
+                  let store = JournalStore.file directory
+                  store.Journal.Append(record "run" 0 "host:a" JournalPhase.Attempted)
+
+                  let move () =
+                      try
+                          Directory.Move(directory, tombstone)
+                          None
+                      with :? IOException as e ->
+                          Some e
+
+                  if OperatingSystem.IsWindows() then
+                      Expect.isSome (move ()) "Windows refuses the move: the lock file is open in the directory"
+
+                      Expect.equal
+                          (store.Journal.Read "run" |> List.length)
+                          1
+                          "the host's own move raised, and the hold and the run are untouched"
+
+                      Expect.equal (store.Release "run") (Ok()) "the release is the store's answer"
+                      Expect.isNone (move ()) "after which the move succeeds"
+                  else
+                      Expect.isNone (move ()) "Linux admits the move: the hold goes with the lock file"
+                      Expect.equal (store.Release "run") (Ok()) "a later release is answered, not raised"
+                      Expect.isFalse (Directory.Exists directory) "and recreates nothing where the directory was"
+
+                  expectNoLocks tombstone "the lock file is removed where the move put it"
+
+                  Expect.equal
+                      ((JournalStore.file tombstone).Journal.Read "run" |> List.map (fun e -> e.Step))
+                      (if OperatingSystem.IsWindows() then
+                           [ 0; Journal.ReleaseStep ]
+                       else
+                           [ 0 ])
+                      "the run resumes from the moved journal; the release recorded only where it found the journal")
+          }
+
+          test "a host that removes the directory under a live hold is admitted, and a later release is answered" {
+              ToyDurableReplayTests.withDirectory (fun root ->
+                  let directory = Path.Combine(root, "journal")
+                  let store = JournalStore.file directory
+                  store.Journal.Append(record "run" 0 "host:a" JournalPhase.Attempted)
+
+                  Directory.Delete(directory, true)
+                  Expect.isFalse (Directory.Exists directory) "the removal is admitted under the live hold"
+                  Expect.equal (store.Release "run") (Ok()) "a later release is answered, not raised"
+                  Expect.equal (store.Close "run") (Ok()) "and so is a close: no record is left to retire"
+                  Expect.isEmpty (locks directory) "and the directory holds no lock file")
           } ]
