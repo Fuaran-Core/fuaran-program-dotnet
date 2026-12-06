@@ -2304,16 +2304,104 @@ let private claimVerifyRelease: Handler<ToyAction, ToyOp> =
           Effect(ServerEffect.HostCall("verify", JStr "tree", None))
           Effect(ServerEffect.HostCall("release", JStr "ticket-1", None)) ] }
 
-let private refusingVerify (world: World) (verifies: int ref) =
+/// The gate's registry: `verify` as the case needs it, and the planned
+/// `release`, which gives the claim back.
+let private gateRegistry (world: World) (verify: JVal -> Result<JVal, string>) =
     registryOf
-        [ "verify",
-          fun _ ->
-              verifies.Value <- verifies.Value + 1
-              Error "verify-red"
+        [ "verify", verify
           "release",
           fun _ ->
               world.Remove "claim"
               Ok(JStr "released") ]
+
+let private refusingVerify (world: World) (verifies: int ref) =
+    gateRegistry world (fun _ ->
+        verifies.Value <- verifies.Value + 1
+        Error "verify-red")
+
+/// The plan of a host that has adopted Phase 2852: once an act that takes
+/// something answers, it declares what gives it back — the act's own ticket
+/// as the argument, the planned `release` as the discharge.
+let private declaring (plan: PlanRecorders) (gives: Map<string, string>) =
+    { plan with
+        Act =
+            fun name act ->
+                plan.Act name act
+                |> Result.bind (fun answer ->
+                    match Map.tryFind name gives with
+                    | None -> Ok answer
+                    | Some compensator ->
+                        plan.Compensate
+                            { Name = compensator
+                              Argument = answer
+                              Until = Discharge.hostCall "release" }
+                        |> Result.map (fun () -> answer)) }
+
+let private claimingWitness (world: World) (claims: int ref) (plan: PlanRecorders) =
+    actingWitness world (declaring plan (Map.ofList [ "claim", "release-claim" ])) (claiming world claims)
+
+/// What the toy host registers to give a claim back, logging the argument it
+/// was handed.
+let private releasing (world: World) (released: ResizeArray<string>) (answer: Result<JVal, string>) =
+    fun (argument: JVal) ->
+        released.Add(
+            match argument with
+            | JStr ticket -> ticket
+            | _ -> "?"
+        )
+
+        if answer |> Result.isOk then
+            world.Remove "claim"
+
+        answer
+
+let private compensatingOver (journal: EffectJournal) (world: World) (released: ResizeArray<string>) =
+    DurableServices.create
+    |> DurableServices.withJournal journal
+    |> DurableServices.compensating
+        "release-claim"
+        IdempotencyFacet.NonIdempotent
+        (releasing world released (Ok(JStr "released")))
+
+/// A process that DIES inside a performer: once `Kill` has run, nothing it
+/// appends lands — the death the contract leaves outside, modelled as the
+/// journal it can no longer write.
+type private Mortal(inner: EffectJournal) =
+    let mutable alive = true
+
+    member _.Kill() : JVal =
+        alive <- false
+        raise (ProcessDied "inside the performer")
+
+    member _.Journal: EffectJournal =
+        { inner with
+            Append =
+                fun entry ->
+                    if alive then
+                        inner.Append entry
+                    else
+                        raise (ProcessDied "the process is dead") }
+
+/// The gate run killed inside its verify: the claim taken, its compensation
+/// declared, the verify attempted with no answer and nothing given back.
+let private killedInsideVerify () =
+    let world = World()
+    let journal = freshJournal ()
+    let mortal = Mortal journal
+    let released = ResizeArray<string>()
+
+    let died =
+        crashing (fun () ->
+            runPlanning
+                (claimingWitness world (ref 0))
+                (compensatingOver mortal.Journal world released)
+                (gateRegistry world (fun _ -> Ok(mortal.Kill())))
+                claimVerifyRelease)
+
+    Expect.isTrue died "the fixture's process died inside the verify"
+    Expect.isEmpty released "a dead process gives nothing back"
+    Expect.isTrue (world.Holds "claim") "the claim is left to its holder's ageing"
+    world, journal
 
 let private compensation =
     testList
@@ -2343,6 +2431,312 @@ let private compensation =
                     "1 host:verify refused"
                     "-1 Invocation completed" ]
                   "the journal records the take and the refusal, and nothing about giving the claim back"
+          }
+          test
+              "a refused step: the exit performs the declared compensation once, journaled, and the outcome is the halt's" {
+              let world = World()
+              let journal = freshJournal ()
+              let released = ResizeArray<string>()
+
+              let outcome =
+                  runPlanning
+                      (claimingWitness world (ref 0))
+                      (compensatingOver journal world released)
+                      (refusingVerify world (ref 0))
+                      claimVerifyRelease
+
+              Expect.isFalse outcome.Outcome.Committed "the outcome is the refusal's, unchanged"
+              Expect.equal (List.ofSeq released) [ "ticket-1" ] "given back once, handed the act's ticket"
+              Expect.isFalse (world.Holds "claim") "the claim is released"
+              Expect.equal outcome.Compensated [ 3 ] "the compensation ran at the ordinal past every step"
+              Expect.isEmpty outcome.Retryable "nothing for a resume to perform"
+
+              Expect.equal
+                  (Journal.describe (journal.Read "inv"))
+                  [ "0 PlanAct claim attempted"
+                    "0 PlanAct claim completed"
+                    "1 Compensates release-claim attempted"
+                    "1 Compensates release-claim completed"
+                    "2 host:verify attempted"
+                    "2 host:verify refused"
+                    "3 Compensate release-claim@1 attempted"
+                    "3 Compensate release-claim@1 completed"
+                    "-1 Invocation completed" ]
+                  "the declaration beside the act, the compensation after the halt, then the marker"
+
+              Expect.equal
+                  (Durable.tally journal "inv")
+                  { Reads = 0
+                    Refreshes = 0
+                    Effects = 3 }
+                  "the take, the verify and the compensation are effects; the declaration is none"
+          }
+          test "a run that reaches its discharge performs no compensation" {
+              let world = World()
+              let journal = freshJournal ()
+              let released = ResizeArray<string>()
+
+              let outcome =
+                  runPlanning
+                      (claimingWitness world (ref 0))
+                      (compensatingOver journal world released)
+                      (gateRegistry world (fun _ -> Ok(JStr "green")))
+                      claimVerifyRelease
+
+              Expect.isTrue outcome.Outcome.Committed "the run committed"
+              Expect.isEmpty released "the planned release gave the claim back; nothing else did"
+              Expect.isEmpty outcome.Compensated "nothing owed"
+              Expect.isFalse (world.Holds "claim") "released by the run's own step"
+          }
+          test "an exception out of a performer: the exit compensates, completes the run, and the exception goes on" {
+              let world = World()
+              let journal = freshJournal ()
+              let released = ResizeArray<string>()
+              let verifies = ref 0
+
+              let crashingVerify =
+                  gateRegistry world (fun _ ->
+                      verifies.Value <- verifies.Value + 1
+                      failwith "verify crashed")
+
+              Expect.throws
+                  (fun () ->
+                      runPlanning
+                          (claimingWitness world (ref 0))
+                          (compensatingOver journal world released)
+                          crashingVerify
+                          claimVerifyRelease
+                      |> ignore)
+                  "the exception is the run's, unchanged"
+
+              Expect.equal (List.ofSeq released) [ "ticket-1" ] "given back on the way out"
+              Expect.isTrue (Journal.isComplete (journal.Read "inv")) "every compensation ran: the run is complete"
+
+              // A resume of the compensated run performs nothing it planned —
+              // even a verify its host declares safe to repeat.
+              let resumed =
+                  runPlanning
+                      (claimingWitness world (ref 0))
+                      (compensatingOver journal world released
+                       |> DurableServices.declaringPerformer "verify" IdempotencyFacet.Idempotent)
+                      crashingVerify
+                      claimVerifyRelease
+
+              Expect.equal verifies.Value 1 "the verify is not performed again"
+              Expect.equal (List.ofSeq released) [ "ticket-1" ] "the compensation is served, not repeated"
+              Expect.equal resumed.Compensated [ 3 ] "and says it ran"
+              Expect.isFalse resumed.Outcome.Committed "the resume does not commit"
+          }
+          test "an indeterminate step on a resume: the refused resume compensates and the run is complete" {
+              let world, journal = killedInsideVerify ()
+              let released = ResizeArray<string>()
+
+              let outcome =
+                  runPlanning
+                      (claimingWitness world (ref 0))
+                      (compensatingOver journal world released)
+                      (gateRegistry world (fun _ -> Ok(JStr "green")))
+                      claimVerifyRelease
+
+              Expect.equal outcome.Indeterminate [ 2 ] "the verify is undecided and refused by the default policy"
+              Expect.equal (List.ofSeq released) [ "ticket-1" ] "the claim the dead run took is given back"
+              Expect.equal outcome.Compensated [ 3 ] "the compensation ran"
+              Expect.isTrue (Journal.isComplete (journal.Read "inv")) "and the run is complete"
+
+              Expect.equal
+                  (Journal.reconcile journal "inv" 2 "operator" Reconciliation.NotCommitted)
+                  (Error Reconciliation.RunComplete)
+                  "a run that gave back what it took is not reconciled and resumed"
+          }
+          test "a resume refused BEFORE its plan reaches the declaration still compensates, from the journal" {
+              let world, journal = killedInsideVerify ()
+              let released = ResizeArray<string>()
+
+              // The resumed plan performs another act where the dead run
+              // claimed: refused as a diverged act at ordinal 0.
+              let fetchFirst =
+                  { claimVerifyRelease with
+                      Stages =
+                          Effect(ServerEffect.ApplyOps [ Relabel("title", actingMarker + "fetch") ])
+                          :: List.tail claimVerifyRelease.Stages }
+
+              let outcome =
+                  runPlanning
+                      (fun plan -> actingWitness world plan (Map.ofList [ "fetch", (fun () -> Ok(JStr "fetched")) ]))
+                      (compensatingOver journal world released)
+                      (gateRegistry world (fun _ -> Ok(JStr "green")))
+                      fetchFirst
+
+              Expect.isFalse outcome.Outcome.Committed "the resume is refused"
+              Expect.equal (List.ofSeq released) [ "ticket-1" ] "what the dead run declared is given back"
+              Expect.isFalse (world.Holds "claim") "the claim is released"
+          }
+          test "last declared first, and a compensation's own refusal is recorded without changing the outcome" {
+              let world = World()
+              let journal = freshJournal ()
+              let order = ResizeArray<string>()
+
+              let acts =
+                  Map.ofList
+                      [ "claim", (fun () -> Ok(JStr "ticket-1"))
+                        "hold", (fun () -> Ok(JStr "hold-1")) ]
+
+              let twoTakes =
+                  { claimVerifyRelease with
+                      Stages =
+                          Effect(
+                              ServerEffect.ApplyOps
+                                  [ Relabel("title", actingMarker + "claim")
+                                    Relabel("footer", actingMarker + "hold") ]
+                          )
+                          :: List.tail claimVerifyRelease.Stages }
+
+              let services =
+                  DurableServices.create
+                  |> DurableServices.withJournal journal
+                  |> DurableServices.compensating "release-claim" IdempotencyFacet.NonIdempotent (fun _ ->
+                      order.Add "release-claim"
+                      Error "queue-gone")
+                  |> DurableServices.compensating "drop-hold" IdempotencyFacet.NonIdempotent (fun _ ->
+                      order.Add "drop-hold"
+                      Ok(JStr "dropped"))
+
+              let outcome =
+                  runPlanning
+                      (fun plan ->
+                          actingWitness
+                              world
+                              (declaring plan (Map.ofList [ "claim", "release-claim"; "hold", "drop-hold" ]))
+                              acts)
+                      services
+                      (refusingVerify world (ref 0))
+                      twoTakes
+
+              Expect.equal (List.ofSeq order) [ "drop-hold"; "release-claim" ] "last declared first"
+              Expect.equal outcome.Compensated [ 5; 6 ] "both ran, the refused one included"
+              Expect.isFalse outcome.Outcome.Committed "the outcome is the verify's refusal"
+
+              Expect.contains
+                  (Journal.describe (journal.Read "inv"))
+                  "6 Compensate release-claim@1 refused"
+                  "the compensation's refusal is recorded"
+
+              Expect.isTrue (Journal.isComplete (journal.Read "inv")) "a refused compensation has run"
+          }
+          test "a compensation left undecided refuses the resume, naming it, until the host reconciles it" {
+              let world = World()
+              let journal = freshJournal ()
+              let mortal = Mortal journal
+
+              let dying =
+                  DurableServices.create
+                  |> DurableServices.withJournal mortal.Journal
+                  |> DurableServices.compensating "release-claim" IdempotencyFacet.NonIdempotent (fun _ ->
+                      Ok(mortal.Kill()))
+
+              Expect.isTrue
+                  (crashing (fun () ->
+                      runPlanning
+                          (claimingWitness world (ref 0))
+                          dying
+                          (refusingVerify world (ref 0))
+                          claimVerifyRelease))
+                  "the process died inside the compensation"
+
+              let released = ResizeArray<string>()
+
+              let refused =
+                  runPlanning
+                      (claimingWitness world (ref 0))
+                      (compensatingOver journal world released)
+                      (refusingVerify world (ref 0))
+                      claimVerifyRelease
+
+              Expect.equal refused.Indeterminate [ 3 ] "the compensation's ordinal is undecided and refused"
+              Expect.isEmpty released "it is not performed again under the default policy"
+              Expect.isEmpty refused.Compensated "and it has not run"
+              Expect.isFalse (Journal.isComplete (journal.Read "inv")) "so the run stays open"
+
+              Expect.equal
+                  (Journal.reconcile journal "inv" 3 "operator" Reconciliation.NotCommitted)
+                  (Ok())
+                  "the host learns it did not release and records so"
+
+              let resumed =
+                  runPlanning
+                      (claimingWitness world (ref 0))
+                      (compensatingOver journal world released)
+                      (refusingVerify world (ref 0))
+                      claimVerifyRelease
+
+              Expect.equal (List.ofSeq released) [ "ticket-1" ] "the resume performs it once"
+              Expect.equal resumed.Compensated [ 3 ] "at its own ordinal"
+              Expect.isTrue (Journal.isComplete (journal.Read "inv")) "and the run is complete"
+          }
+          test "a compensation that refuses retryably is performed again on a resume, and nothing the run planned is" {
+              let world = World()
+              let journal = freshJournal ()
+              let attempts = ref 0
+              let verifies = ref 0
+
+              let services =
+                  DurableServices.create
+                  |> DurableServices.withJournal journal
+                  |> DurableServices.classingRetryable (fun _ -> true)
+                  |> DurableServices.compensating "release-claim" IdempotencyFacet.NonIdempotent (fun _ ->
+                      attempts.Value <- attempts.Value + 1
+
+                      if attempts.Value = 1 then
+                          Error "queue-unreachable"
+                      else
+                          world.Remove "claim"
+                          Ok(JStr "released"))
+
+              let first =
+                  runPlanning
+                      (claimingWitness world (ref 0))
+                      services
+                      (refusingVerify world verifies)
+                      claimVerifyRelease
+
+              Expect.equal first.Retryable [ 3 ] "only the compensation is named for a resume"
+              Expect.isTrue (world.Holds "claim") "not yet given back"
+
+              let second =
+                  runPlanning
+                      (claimingWitness world (ref 0))
+                      services
+                      (refusingVerify world verifies)
+                      claimVerifyRelease
+
+              Expect.equal verifies.Value 1 "the verify, refused retryably too, is not performed again"
+              Expect.equal attempts.Value 2 "the compensation is"
+              Expect.equal second.Compensated [ 3 ] "and has run"
+              Expect.isFalse (world.Holds "claim") "the claim is released"
+              Expect.isTrue (Journal.isComplete (journal.Read "inv")) "the run is complete"
+          }
+          test "a plan cannot declare a compensation its host has not registered" {
+              let world = World()
+              let journal = freshJournal ()
+
+              let outcome =
+                  runPlanning
+                      (claimingWitness world (ref 0))
+                      (DurableServices.create |> DurableServices.withJournal journal)
+                      (refusingVerify world (ref 0))
+                      claimVerifyRelease
+
+              Expect.isFalse outcome.Outcome.Committed "the plan is refused"
+
+              Expect.isFalse
+                  (Journal.describe (journal.Read "inv")
+                   |> List.exists (fun line -> line.Contains "Compensat"))
+                  "nothing is declared and nothing performed"
+
+              Expect.isTrue
+                  (outcome.Outcome.Diagnostics
+                   |> List.exists (fun d -> (sprintf "%A" d).Contains "durable-compensation-unregistered:release-claim"))
+                  "the refusal names the compensator"
           } ]
 
 [<Tests>]

@@ -6947,3 +6947,115 @@ the gate, the argument policy and the demanded document; the program wire and it
 from `PlanRecorders.live`, or handed one by the run, is unaffected); `Reads`'s primary constructor is now
 private, its public one-argument constructor kept. Everything else is additive. It RIDES `0.19.0`, whose class is
 already breaking and which is untagged; `<Version>` does not move and `STABILITY.md` appends to that entry.
+
+## D87 — A durable run can GIVE BACK what it took, on every exit: once a plan act that took something has answered, the plan DECLARES a compensation (`PlanRecorders.Compensate`: a compensator the host registered by name, `DurableServices.compensating`, the argument it is handed and the step that discharges it), journaled at its ordinal under `Compensates`; every exit of the run that did not reach the discharge — a refused step, an undecided one, an exception out of a performer, a resume refused — performs each compensation it owes, last declared first, once, journaled under `Compensate` past every step the run recorded; a compensation's refusal is recorded and the outcome is the halt's; the declarations are read off the journal; a run whose compensations have all run is complete, and one that has begun compensating attempts nothing it planned again; a process that dies performs nothing; a compensation is never attached to an effect kind by the registry; no union case, journal record or wire moves (2026-12-06)
+
+**2026-12-06. Phase 2852.**
+
+**Context.** A host's transaction may take something it must give back: a claim on a queue, taken under a bounded
+wait, under which a long verification runs and which a planned release gives back on the run's own path. Moved
+onto the durable interpreter, the release is decided in two places: the planned release on the success path, and
+the host's own `try … finally` on every other path. The second is not an interpreter beside Program, but it is a
+second owner of a rule the journal cannot see, and a resume cannot tell whether it ran. The ruling this entry
+implements is that a gap in Program's contract is closed in Program, not built beside it by each host.
+
+**The premise, checked first, and held.** Nothing a halted durable run performs existed. `Durable.runGuarded` ends
+a run by writing, or withholding, the invocation marker, and performs nothing on any exit. Program's only
+compensation was op UNDO: `UndoClass.Compensate` is a state witness's declaration of what undoes an op in effect,
+read by `Undo.run`, which undoes a COMMITTED plan when its host asks and refuses an uncommitted one
+(`undo-uncommitted-plan`). A test reproduces the case before any design: a run that takes a claim under a plan act
+and halts on a later refusal leaves the claim taken, and its journal records the take and the refusal and nothing
+about giving the claim back.
+
+**1. What is compensated: a plan act.** A bounded wait is a plan-phase act (D63 names "a wait between two peeks" as
+its motivating act), journaled under `PlanAct` and served on a resume, so the act that takes a claim is a plan act
+and has answered before the plan goes on. The plan therefore declares the compensation where it holds the act's
+answer, through the recorders the run hands it (`PlanRecorders.Compensate`, a `CompensationRecorder`), as a fifth
+recorder joins the record D63 made for this. A perform-phase effect's success is known only after the plan, so no
+plan can declare for it; what undoes a committed plan's ops is op undo, which stays as it is.
+
+**2. What a compensation is: an act of the run's exit, the host's, named.** The host registers a `Compensator` by
+name — the act that gives back, handed an argument, and what repeating it does
+(`DurableServices.compensating name facet perform`). The plan declares a `Compensation { Name; Argument; Until }`:
+the compensator's name, what it gives back (the taking act's ticket, in the host's encoding), and the `Discharge`,
+the step that gives the thing back on the run's own path, addressed as the journal files it (`Discharge.hostCall`,
+`Discharge.act`, `Durable.opDischarge`). A compensation is performed outside the staging, after the handler's fold
+has returned, where no staging and no rollback exist, so it is an act, as a plan act is, and never an effect staged
+through the gate. A host whose release is a registered host function calls it from the compensator, so the code
+that releases is one function.
+
+**3. The declaration is journaled; a refused one takes on nothing.** It goes through the run's one wrapper, at its
+ordinal, under `Compensates`, the subject the compensator's name, the recorded value the argument beside the
+discharge's address (`CompensationRecord`). It is Program's own record, like a finding: it reaches nothing, pins
+nothing for a standing condition (D70), and is counted by `Durable.tally` as none of reads, refreshes and effects. A
+declaration naming a compensator the host has not registered is refused `durable-compensation-unregistered:<name>`
+before anything is recorded, so a plan never takes on what its run cannot give back. A resume that declares it
+with another argument or discharge is refused as the replay divergence. Outside a durable run
+(`CompensationRecorder.live`) a declaration is accepted and nothing is performed: no interpreter owns that run's
+exits.
+
+**4. Performed on every exit.** The exit runs after the handler's fold on every path — the outcome returned, and an
+exception out of it — and performs every declaration the run did not discharge. A declaration is discharged where a
+step at its `Until` address, recorded after it, completed with an answer; a step that was refused or left undecided
+gave nothing back. Each owed compensation is performed through the one wrapper, last declared first, once, at an
+ordinal of its own past every step the journal holds, under `Compensate`, the subject `<name>@<the declaration's
+ordinal>`, so two declarations of one compensator stay apart. The declarations are read off the JOURNAL, not off
+the plan the exit followed: a resume refused before its plan reaches a declaration — another act where the dead run
+took the claim — still gives back what the dead run declared. A compensation's refusal is recorded as any step's
+is, and the run's outcome is the halt's: `DurableOutcome.Outcome` is untouched, and an exception goes on once the
+compensations have run. `Durable.tally` counts a performed compensation among a run's effects.
+
+**5. On resume.** A compensation that answered — completed or refused — is served and named in
+`DurableOutcome.Compensated`. One attempted with no answer is undecided and closes by the standing rule (D12, D76):
+re-performed where its compensator is declared `Idempotent` or the host accepts indeterminate replay, refused
+otherwise and named in `Indeterminate`, until the host reconciles it. One refused retryably (D69) is performed
+again. A run whose owed compensations have all run is COMPLETE, whatever its steps were: the exit writes the
+invocation marker, so a run that stopped on a retryable or undecided step is not left resumable, and a
+reconciliation of it is refused as a completed run's. The reason is the order of the world: the compensation gave
+back what the run's later steps were planned under, so going on would perform them without it.
+
+**6. A run that has begun compensating attempts nothing it planned.** Between the first compensation and the
+marker — a compensation undecided, or refused retryably — a resume serves what the journal answered and refuses
+every step of its plan it would PERFORM, with `durable-run-compensated` and nothing recorded: a retryable refusal, an
+undecided step a host declared safe to repeat, and a step reconciled since are all refused rather than performed. No
+standing condition is asked of it, because a fell check would void the compensation's own record (D70's
+`Journal.current`). Only the compensations it still owes are performed. `DurableOutcome.Retryable` names only a
+compensation of such a run.
+
+**7. What stays outside: a process that dies.** A process that dies performs nothing: a compensation is attempted
+before it is performed, and nothing a dead process attempts lands. A dead holder's claim is the queue's own ageing
+to release, and the hold a dead process left on its run file is the file store's (D72). The tests model a death as
+a journal that accepts nothing after it, and hold that such a run gives nothing back, and that its resume does. An
+exception a live process survives is an exit, which is the line between the two.
+
+**8. The registry supplies HOW, never WHETHER — the question the shard asked.** Whether an undeclared compensation
+may be attached to an effect kind by the host's registry rather than per plan: no. The registry names how a thing is
+given back; only a plan's declaration, journaled after the act that took it has answered, binds a run to giving it
+back. Three reasons. The DISCHARGE is the plan's knowledge: which later step gives the thing back, and whether the
+plan staged one, is known to the plan and to no registration, and a registry-attached compensation would either
+fire on a run whose own path already gave the thing back or need a discharge rule of its own. The OBLIGATION must be
+in the journal before the exit that performs it, so a resume and a reader see it; an attachment is an obligation no
+record carries until the exit. And an effect's success is known only in the perform phase (1. above). A compensator
+the plan names is refused unregistered at the declaration; one a later host no longer registers is left unperformed
+at the exit, nothing recorded, the run left open, and its name in `DurableOutcome.Uncompensated`.
+
+**9. The host case.** A host moving a transaction with a claim onto the durable interpreter registers the claim's
+release as a compensator, declares it from the plan once the bounded wait has taken the claim, and discharges it
+with the planned release: the release is decided in one place, the plan, and a resume reads whether it ran. A host
+adopting this retires the `finally` that released the claim on every other path in the release that adopts it.
+
+**10. The wire and the proofs.** The journal is a host document (D61), not on the program wire, so the specification
+does not move. The staging model (`proofs/Staging.fst`) is the staged list's discipline; a compensation is not a
+staged call and runs after the list has stopped, so no theorem's statement moves and `proofs.json` does not move.
+That the exit performs what is owed is production's, held by a test per exit path and a falsifier: with the exit
+disabled, seven of the ten fail.
+
+**What did not move.** `JournalEntry`, `JournalPhase`, `JournaledStep` and `Journal.encode` / `decode`: a
+declaration and a compensation are new CAPABILITIES over the existing phases, as D86's refreshing read is, so every
+journal that holds none reads, renders and describes byte for byte as before; op undo; the witness, the bounded fold
+and the staging; the facets; the program wire and its specification; every `.fst`.
+
+**Class.** Breaking: `PlanRecorders` gains `Compensate`, `DurableServices` gains `Compensators`, and
+`DurableOutcome` gains `Compensated` and `Uncompensated`, so a host constructing one in full adds the field.
+Everything else is additive. It RIDES `0.19.0`, whose class is already breaking and which is untagged; `<Version>`
+does not move and `STABILITY.md` appends to that entry.

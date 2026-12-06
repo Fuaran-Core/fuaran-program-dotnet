@@ -282,14 +282,26 @@
          op that moves the plan and is never staged, so a registered performer
          is never handed it and Performed and Receipts name only what reached
          the world; declared last, so no other case's tag moves. Rides it,
-         Phase 2832 (additive, D82): ProgramWire.steps, embedded, classOf,
-         refusalOf, encodeWith, decodeWith, encodeText and decodeText declare a
-         closed step vocabulary's codec once on Core's Codec combinators.
-         Rides it, Phase 2579 (breaking, D86): a read that refreshes is
-         journaled once under ReadRefreshed, its target beside its answer, and
-         served on a resume without refreshing; PlanRecorders gains Refresh
-         (a RefreshingReader), Reads gains Refreshing and a two-reader Over,
-         and Durable.tally counts reads, refreshes and effects apart. -->
+         Phase 2831 (additive, D81): StateWitness.simple and
+         ProgramWitness.stateOnly build a state-only witness from its short
+         form. Rides it, Phase 2830 (breaking, D80): ServerConstraintClause
+         gains AllowPrefix, a path bounded by its prefix, and Demanded.Version
+         moves from 15 to 16. Rides it, Phase 2832 (additive, D82):
+         ProgramWire.steps, embedded, classOf, refusalOf, encodeWith,
+         decodeWith, encodeText and decodeText declare a closed step
+         vocabulary's codec once on Core's Codec combinators. Rides it, Phase
+         2834 (additive, D83): HandlerWire.outline and HandlerOutline read a
+         handler document as an outline. Rides it, Phase 2579 (breaking, D86):
+         a read that refreshes is journaled once under ReadRefreshed, its
+         target beside its answer, and served on a resume without refreshing;
+         PlanRecorders gains Refresh (a RefreshingReader), Reads gains
+         Refreshing and a two-reader Over, and Durable.tally counts reads,
+         refreshes and effects apart. Rides it, Phase 2852 (breaking, D87): a
+         plan declares a compensation once an act has taken something, and
+         every exit of the run that did not reach its discharge performs it,
+         last declared first, journaled under Compensate; PlanRecorders gains
+         Compensate, DurableServices gains Compensators and DurableOutcome
+         gains Compensated and Uncompensated. -->
     <Version>0.19.0</Version>
     <!-- This repository's restore path is PUBLIC: it publishes to nuget.org, so
          a consumer of the published packages reaches the registry and nothing

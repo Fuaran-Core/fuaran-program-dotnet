@@ -160,6 +160,24 @@ open Fuaran.Program.Bounded
 //  the dead one would have. A run that declares no condition replays exactly
 //  as before.
 //
+//  ── A run gives back what it took, on every exit (Phase 2852, D87) ────────
+//  A plan act may TAKE something the run must give back — a claim on a queue,
+//  a hold, a reservation — and the step that gives it back is planned on the
+//  run's own path. Once the act has answered, the plan declares a
+//  COMPENSATION (`PlanRecorders.Compensate`): a compensator the host
+//  registered by name (`DurableServices.compensating`), the argument it is
+//  handed, and the step that discharges it. The declaration is journaled at
+//  its ordinal under `Compensates`. Every exit of the run — a refusal, an
+//  undecided step, an exception out of a performer, a resume refused —
+//  performs each declaration it did not discharge, last declared first, once,
+//  journaled under `Compensate` past every step the run recorded; a
+//  compensation's refusal is recorded and the run's outcome is the halt's.
+//  The declarations are read off the journal, so an exit performs what the
+//  run declared whatever its own plan reached. A run all of whose
+//  compensations have run is complete; one that has begun compensating
+//  attempts nothing it planned again. A process that dies performs nothing:
+//  what it held is the holder's own ageing to release.
+//
 //  The consequence a reader should carry away is the one the facets state: this
 //  interpreter's exactly-once claim is about what IT performs — and, since
 //  Phase 2165, about what its plan READ — with the one exception a host asks
@@ -224,6 +242,14 @@ module DurableCode =
 
     /// The refusal text for a plan-phase act that diverged, naming the act.
     let planActDiverged (subject: string) : string = PlanActDiverged + ":" + subject
+
+    /// A resume reached a step its run had planned, in a run that has begun
+    /// GIVING BACK what it took (Phase 2852, D87): its exit performed a
+    /// compensation, so the run goes on with nothing it planned. Refused
+    /// before the step is attempted, with nothing recorded; what the journal
+    /// answered is still served.
+    [<Literal>]
+    let RunCompensated = "durable-run-compensated"
 
 /// How a plan READS THE WORLD at entry (Phase 2165, D39): handed the read's
 /// NAME — the subject the journal records, a host's own vocabulary, log-safe
@@ -682,29 +708,156 @@ module DerivationRecorder =
     [<Literal>]
     let Capability = "Derive"
 
+/// The step that GIVES BACK what a compensated act took (Phase 2852, D87),
+/// addressed as the journal files it: its capability and its subject — a host
+/// call's `host:<fn>` and none, a plan act's `PlanAct` and its name, a
+/// performed op stage's `ApplyOps` and its content address
+/// (`Durable.opSubject`). A compensation is DISCHARGED where a step at this
+/// address, recorded after the declaration, completed with an answer; a step
+/// that was refused, or left undecided, gave nothing back.
+type Discharge =
+    { Capability: string
+      Subject: string option }
+
+module Discharge =
+
+    /// The host call to `fn`.
+    let hostCall (fn: string) : Discharge =
+        { Capability = "host:" + fn
+          Subject = None }
+
+    /// The plan-phase act of this name.
+    let act (name: string) : Discharge =
+        { Capability = PlanActor.Capability
+          Subject = Some name }
+
+/// A COMPENSATION a plan declares (Phase 2852, D87) once an act that TOOK
+/// something has answered — a claim on a queue, a hold, a reservation. The
+/// run's exit performs it unless the run reached `Until` first.
+type Compensation =
+    {
+        /// The compensator, by the name the host registered it under
+        /// (`DurableServices.compensating`) — journaled as the declaration's
+        /// subject, a host's own log-safe vocabulary.
+        Name: string
+        /// What the compensator is handed: what it gives back, in the host's
+        /// own encoding — the taking act's ticket. Journaled with the
+        /// declaration, so the run's exit can perform it from the journal
+        /// alone, whatever the plan reached on that run.
+        Argument: Fuaran.Core.JVal
+        /// The later step that gives the thing back on the run's own path.
+        Until: Discharge
+    }
+
+/// What the host registers to PERFORM a compensation (Phase 2852, D87): the
+/// act that gives back, handed the declaration's argument, and what
+/// repeating it does — read only where a process died inside it, so the
+/// journal shows it attempted with no answer.
+type Compensator =
+    { Idempotency: IdempotencyFacet
+      Perform: Fuaran.Core.JVal -> Result<Fuaran.Core.JVal, string> }
+
+/// How a plan DECLARES a compensation (Phase 2852, D87): after the act that
+/// took something has answered, handed what gives it back and the step that
+/// discharges it. Outside a durable run there is no exit the interpreter
+/// performs (`CompensationRecorder.live`); `Durable.runPlanning` hands the
+/// witness one bound to the run, which journals the declaration at its
+/// ordinal under `Compensates` and refuses a compensator the host has not
+/// registered — so a plan never takes on what its run cannot give back.
+type CompensationRecorder = Compensation -> Result<unit, string>
+
+module CompensationRecorder =
+
+    /// The recorder outside a durable run: the declaration is accepted and
+    /// nothing is journaled or performed — no interpreter owns that run's
+    /// exits, so a host that runs a plan live gives back on its own path.
+    let live: CompensationRecorder = fun _ -> Ok()
+
+    /// The capability a DECLARATION is journaled under, the compensator's
+    /// name its subject: Program's own record, like a finding — it reaches
+    /// nothing.
+    [<Literal>]
+    let Capability = "Compensates"
+
+    /// The capability a PERFORMED compensation is journaled under, at an
+    /// ordinal after every step the run recorded, the subject
+    /// `<name>@<the declaration's ordinal>`: an act of the run's exit, outside
+    /// the staging, as a plan act is outside it.
+    [<Literal>]
+    let PerformedCapability = "Compensate"
+
+    /// The tier's refusal of a declaration whose compensator the host has not
+    /// registered, the name after the colon.
+    [<Literal>]
+    let Unregistered = "durable-compensation-unregistered"
+
+/// How a declaration is journaled (Phase 2852, D87): the argument and the
+/// discharge's address, as the declaration's completed value.
+module CompensationRecord =
+
+    /// The tier's refusal of a served record that is not a declaration's.
+    [<Literal>]
+    let Malformed = "the journal's recorded compensation is not a declaration"
+
+    /// The record of a declaration.
+    let encode (compensation: Compensation) : Fuaran.Core.JVal =
+        Fuaran.Core.JObj
+            [ "argument", compensation.Argument
+              "until",
+              Fuaran.Core.JObj(
+                  [ "capability", Fuaran.Core.JStr compensation.Until.Capability ]
+                  @ (compensation.Until.Subject
+                     |> Option.map (fun subject -> "subject", Fuaran.Core.JStr subject)
+                     |> Option.toList)
+              ) ]
+
+    /// The argument and the discharge a record holds, or `Malformed`.
+    let decode (recorded: Fuaran.Core.JVal) : Result<Fuaran.Core.JVal * Discharge, string> =
+        match recorded with
+        | Fuaran.Core.JObj [ "argument", argument; "until", Fuaran.Core.JObj until ] ->
+            match until with
+            | [ "capability", Fuaran.Core.JStr capability ] ->
+                Ok(
+                    argument,
+                    { Capability = capability
+                      Subject = None }
+                )
+            | [ "capability", Fuaran.Core.JStr capability; "subject", Fuaran.Core.JStr subject ] ->
+                Ok(
+                    argument,
+                    { Capability = capability
+                      Subject = Some subject }
+                )
+            | _ -> Error Malformed
+        | _ -> Error Malformed
+
 /// **What a durable run hands a witness's plan** (Phase 2222, D63): the run's
-/// entry reader (D39), its derivation recorder (D47), its plan actor and its
-/// refreshing reader (D86) — each journaled at its ordinal under its own capability and served on a
-/// resume. One record rather than one curried argument per recorder, so a
-/// witness that reads, derives AND acts is built by one `Durable.runPlanning`,
-/// and a fourth plan-phase recorder is a field rather than a fifth `run*` —
-/// which is how `Refresh` (Phase 2579, D86), the refreshing reader, joined.
+/// entry reader (D39), its derivation recorder (D47), its plan actor, its
+/// refreshing reader (D86) and its compensation recorder (D87) — each
+/// journaled at its ordinal under its own capability and served on a resume.
+/// One record rather than one curried argument per recorder, so a witness that
+/// reads, derives AND acts is built by one `Durable.runPlanning`, and a further
+/// plan-phase recorder is a field rather than another `run*` — which is how
+/// `Refresh` (Phase 2579, D86) and `Compensate` (Phase 2852, D87) joined.
 type PlanRecorders =
     { Read: EntryReader
       Derive: DerivationRecorder
       Act: PlanActor
-      Refresh: RefreshingReader }
+      Refresh: RefreshingReader
+      Compensate: CompensationRecorder }
 
 module PlanRecorders =
 
     /// The recorders outside a durable run: the live read, the derivation as
-    /// made, the act performed, the refresh and then the read — nothing
-    /// journaled, nothing served.
+    /// made, the act performed, the refresh and then the read, the
+    /// compensation accepted and never performed — nothing journaled, nothing
+    /// served.
     let live: PlanRecorders =
         { Read = EntryReader.live
           Derive = DerivationRecorder.live
           Act = PlanActor.live
-          Refresh = RefreshingReader.live }
+          Refresh = RefreshingReader.live
+          Compensate = CompensationRecorder.live }
 
 /// A pure view of an input value (Phase 2220, D47): its NAME, the CONTENT key
 /// of an input — equal inputs must have equal keys, and two inputs that differ
@@ -859,7 +1012,8 @@ type DurableOutcome<'Node, 'Store, 'Op, 'Effect> =
         /// had already run. Non-empty leaves the run RESUMABLE (Phase 2904,
         /// D76): no invocation marker is written, so its store keeps it, and a
         /// host that has learned what happened records it (`Journal.reconcile`)
-        /// and resumes.
+        /// and resumes — unless the run's exit owed compensations and all of
+        /// them ran (Phase 2852, D87, `Compensated`), which completes it.
         Indeterminate: int list
         /// Ordinals re-invoked under an explicit override of that refusal.
         Overrides: DurableOverrideRecord list
@@ -872,12 +1026,29 @@ type DurableOutcome<'Node, 'Store, 'Op, 'Effect> =
         /// was written, so its store keeps it — and this is how a host tells
         /// "resume later" from an uncommitted run that will never pass. A run
         /// that stopped on an undecided step is resumable on the same terms and
-        /// says so in `Indeterminate` (Phase 2904, D76).
+        /// says so in `Indeterminate` (Phase 2904, D76). A run whose exit owed
+        /// compensations (Phase 2852, D87) names here only a compensation that
+        /// refused retryably: no resume performs a step it planned again.
         Retryable: int list
         /// Ordinals PERFORMED AGAIN because the standing condition of the
         /// answer they had journaled fell on this resume (Phase 2793, D70) —
         /// each also in `Invoked`; every later ordinal was planned afresh.
         Remade: int list
+        /// The COMPENSATIONS that have run (Phase 2852, D87): the ordinals at
+        /// which this run's exit performed, or was served, a declared
+        /// compensation that answered — completed or refused — last declared
+        /// first. Where every compensation the exit owed has run, the run is
+        /// complete: its invocation marker is written and no resume goes on
+        /// with it, whatever its steps were. One that refused retryably, or
+        /// was left undecided, is in `Retryable` or `Indeterminate` instead,
+        /// and the run stays resumable for it alone.
+        Compensated: int list
+        /// The declared compensations this run's exit could NOT perform
+        /// (Phase 2852, D87): their names, where the host running it has
+        /// registered no compensator under the name. Non-empty leaves the run
+        /// open, nothing recorded for them, until a host that registers them
+        /// resumes it.
+        Uncompensated: string list
     }
 
 /// A STANDING CONDITION on a journaled plan-phase answer (Phase 2793, D70): a
@@ -902,7 +1073,8 @@ type StandingCondition =
 /// resume is served counts nothing again, and one performed again (retried,
 /// re-made, re-invoked) counts each time, because each time it reached the
 /// world. Program's own records — a finding, a derivation, a limit decision,
-/// the invocation marker — are none of the three.
+/// a compensation's declaration (D87), the invocation marker — are none of
+/// the three.
 type RunTally =
     {
         /// Plan-phase reads of the world: entry reads, refreshing reads, a
@@ -911,8 +1083,8 @@ type RunTally =
         /// The reads among `Reads` that refreshed what they read first.
         Refreshes: int
         /// Steps that act outside the run: host calls, performed op stages,
-        /// staged queries (the host could not declare them a pure read) and
-        /// plan-phase acts.
+        /// staged queries (the host could not declare them a pure read),
+        /// plan-phase acts and performed compensations (D87).
         Effects: int
     }
 
@@ -960,6 +1132,11 @@ type DurableServices =
         /// refreshing read's is its read's (Phase 2579, D86). The default
         /// declares none, and every answer is served as recorded.
         Standing: Map<string * string, StandingCondition>
+        /// The COMPENSATORS (Phase 2852, D87), by name: what gives back what
+        /// a plan act took, performed by the run's exit where the plan
+        /// declared one and did not reach its discharge. The default
+        /// registers none, and a plan's declaration is refused.
+        Compensators: Map<string, Compensator>
     }
 
 module DurableServices =
@@ -976,7 +1153,8 @@ module DurableServices =
           ReinvokeIndeterminate = false
           Clock = None
           Retryable = fun _ -> false
-          Standing = Map.empty }
+          Standing = Map.empty
+          Compensators = Map.empty }
 
     let withJournal (journal: EffectJournal) (services: DurableServices) : DurableServices =
         { services with Journal = journal }
@@ -1067,6 +1245,25 @@ module DurableServices =
         { services with
             Standing = Map.add (PlanActor.Capability, act) condition services.Standing }
 
+    /// Register the COMPENSATOR of this name (Phase 2852, D87): what a plan's
+    /// declaration of it gives back, handed the declaration's argument, and
+    /// what repeating it does. Only a plan declares that a run owes it, after
+    /// the act that took something has answered; the registry says how to
+    /// give back, never that a run owes it.
+    let compensating
+        (name: string)
+        (idempotency: IdempotencyFacet)
+        (perform: Fuaran.Core.JVal -> Result<Fuaran.Core.JVal, string>)
+        (services: DurableServices)
+        : DurableServices =
+        { services with
+            Compensators =
+                Map.add
+                    name
+                    { Idempotency = idempotency
+                      Perform = perform }
+                    services.Compensators }
+
     /// **The named opt-in.** Re-invoke a step the journal cannot decide, taking
     /// the duplicate hazard rather than the loss. Naming it is the
     /// configuration, and it is what the override record attaches to.
@@ -1144,6 +1341,23 @@ module Durable =
     [<Literal>]
     let LimitCapability = "Limit"
 
+    /// The capability a compensation's DECLARATION is journaled under (Phase
+    /// 2852, D87) — `CompensationRecorder.Capability`, restated beside the
+    /// others.
+    [<Literal>]
+    let DeclareCompensationCapability = CompensationRecorder.Capability
+
+    /// The capability a PERFORMED compensation is journaled under (Phase
+    /// 2852, D87) — `CompensationRecorder.PerformedCapability`.
+    [<Literal>]
+    let CompensateCapability = CompensationRecorder.PerformedCapability
+
+    /// The discharge of a compensation by a performed OP stage (Phase 2852,
+    /// D87): the op's stage, addressed by its content address.
+    let opDischarge (state: StateWitness<'Node, 'Op>) (op: 'Op) : Discharge =
+        { Capability = OpStageCapability
+          Subject = Some(opSubject state op) }
+
     /// The completed records one capability left in an invocation's journal,
     /// in ordinal order, each through `decode` — the trace readers below share
     /// it (Phase 2220 folded the second copy into this one). A step attempted
@@ -1218,7 +1432,8 @@ module Durable =
                 capability.StartsWith("host:", System.StringComparison.Ordinal)
                 || capability = OpStageCapability
                 || capability = QueryStageCapability
-                || capability = PlanActCapability) }
+                || capability = PlanActCapability
+                || capability = CompensateCapability) }
 
     /// The EFFECT KINDS an op names (Phase 2165, D39): the argument names its
     /// reach declares, Program's own `destination` argument aside, distinct
@@ -1300,7 +1515,20 @@ module Durable =
         let retried = ResizeArray<int>()
         let retryable = ResizeArray<int>()
         let remade = ResizeArray<int>()
+        let compensated = ResizeArray<int>()
+        let uncompensated = ResizeArray<string>()
+        let exitSteps = ResizeArray<int>()
         let complete = Journal.isComplete recorded
+
+        // A run whose exit has PERFORMED a compensation (Phase 2852, D87) has
+        // begun giving back what it took: a resume serves what the journal
+        // answered and attempts nothing the run planned, asks no standing
+        // condition, and goes on only with the compensations still owed —
+        // which is what `exiting` lets through.
+        let compensating =
+            recorded |> List.exists (fun entry -> entry.Capability = CompensateCapability)
+
+        let mutable exiting = false
 
         let append (step: int) (capability: string) (subject: string option) (phase: JournalPhase) =
             services.Journal.Append
@@ -1396,6 +1624,7 @@ module Durable =
                 || capability = DeriveCapability
                 || capability = ClockCapability
                 || capability = LimitCapability
+                || capability = DeclareCompensationCapability
 
             recorded
             |> List.map _.Step
@@ -1438,9 +1667,12 @@ module Durable =
             // refused stage reached nothing, so the effect journal has nothing to
             // say about it, and no override is recorded for a re-invocation that
             // did not happen.
+            // A run that has begun compensating (Phase 2852, D87) attempts
+            // only what its exit still owes.
             let attempt (beforeInvoking: unit -> unit) =
                 match refusal () with
                 | Some reason -> Error(reason, None)
+                | None when compensating && not exiting -> Error(DurableCode.RunCompensated, None)
                 | None ->
                     beforeInvoking ()
                     invoke step capability subject declared performer args
@@ -1497,7 +1729,7 @@ module Durable =
                 | JournaledStep.Value value ->
                     let stands =
                         match standingOf capability subject with
-                        | Some condition when not complete && not (pinned step) ->
+                        | Some condition when not complete && not compensating && not (pinned step) ->
                             let stands = condition.Stands value
 
                             let check =
@@ -1722,12 +1954,41 @@ module Durable =
                     (fun _ -> act ())
                     (Fuaran.Core.JObj [])
 
+        // A compensation's DECLARATION (Phase 2852, D87) through the same
+        // wrapper: journaled at its ordinal under `Compensates`, the subject
+        // the compensator's name, the recorded value the argument and the
+        // discharge — Program's own record, which reaches nothing, so an
+        // indeterminate window over it closes by recording again. It is
+        // refused, before anything is recorded, where the host registered no
+        // compensator of that name; a resume that would declare it with
+        // another argument or discharge is the divergence the wrapper names.
+        let journalCompensation: CompensationRecorder =
+            fun compensation ->
+                if not (Map.containsKey compensation.Name services.Compensators) then
+                    Error(CompensationRecorder.Unregistered + ":" + compensation.Name)
+                else
+                    let record = CompensationRecord.encode compensation
+
+                    wrapAt
+                        DeclareCompensationCapability
+                        (Some compensation.Name)
+                        IdempotencyFacet.Idempotent
+                        (fun () -> None)
+                        (fun _ -> Ok record)
+                        (Fuaran.Core.JObj [])
+                    |> Result.bind (fun served ->
+                        if served = record then
+                            Ok()
+                        else
+                            Error DurableCode.ReplayDivergence)
+
         let witness =
             witnessOf
                 { Read = journalEntry
                   Derive = journalDerivation
                   Act = journalAct
-                  Refresh = journalRefreshing }
+                  Refresh = journalRefreshing
+                  Compensate = journalCompensation }
 
         // The WINDOWED limits (Phase 2260, D52) through the same wrapper,
         // twice over. The host CLOCK is read once per invocation, at the
@@ -1894,8 +2155,112 @@ module Durable =
                         | Ok performed -> Error(OpFailure.partial reason performed)
                         | Error malformed -> Error(OpFailure.plain malformed))
 
+        // THE EXIT (Phase 2852, D87): every declared compensation the run did
+        // not discharge is performed, last declared first, each through the
+        // one wrapper at an ordinal of its own — the ordinal its record
+        // already holds, where an earlier exit recorded it, or one past every
+        // step the journal holds. The declarations are read off the journal,
+        // not off this run's plan, so an exit performs what a run declared
+        // whatever its own plan reached. A compensation that answered is
+        // served; one that refused retryably is performed again; one left
+        // undecided closes by its declared repeat-safety, as any step does.
+        // Answers the number of compensations the exit owed.
+        let compensateOnExit () : int =
+            exiting <- true
+            let entries = Journal.current (services.Journal.Read invocation)
+            let steps = entries |> List.map _.Step |> List.distinct |> List.sort
+
+            let at (capability: string) (subject: string option) (step: int) =
+                Journal.capabilityOf entries step = Some capability
+                && Journal.subjectOf entries step = Some subject
+
+            let discharged (declared: int) (until: Discharge) =
+                steps
+                |> List.exists (fun step ->
+                    step > declared
+                    && at until.Capability until.Subject step
+                    && match Journal.stepOf entries step with
+                       | JournaledStep.Value _ -> true
+                       | _ -> false)
+
+            let owed =
+                steps
+                |> List.choose (fun step ->
+                    match
+                        Journal.capabilityOf entries step, Journal.subjectOf entries step, Journal.stepOf entries step
+                    with
+                    | Some capability, Some(Some name), JournaledStep.Value recorded when
+                        capability = DeclareCompensationCapability
+                        ->
+                        Some(step, name, CompensationRecord.decode recorded)
+                    | _ -> None)
+                |> List.filter (fun (declared, _, record) ->
+                    match record with
+                    | Ok(_, until) -> not (discharged declared until)
+                    | Error _ -> true)
+                |> List.rev
+
+            let mutable fresh = (List.fold max (cursor - 1) steps) + 1
+
+            for declared, name, record in owed do
+                match record, Map.tryFind name services.Compensators with
+                | Ok(argument, _), Some compensator ->
+                    let subject = Some(sprintf "%s@%d" name declared)
+
+                    let step =
+                        match steps |> List.tryFind (at CompensateCapability subject) with
+                        | Some recordedAt -> recordedAt
+                        | None ->
+                            let step = fresh
+                            fresh <- step + 1
+                            step
+
+                    cursor <- step
+                    exitSteps.Add step
+
+                    let answered =
+                        wrapAt
+                            CompensateCapability
+                            subject
+                            compensator.Idempotency
+                            (fun () -> None)
+                            (fun _ -> compensator.Perform argument)
+                            (Fuaran.Core.JObj [])
+
+                    match answered with
+                    | Error _ when retryable.Contains step || indeterminate.Contains step -> ()
+                    | _ -> compensated.Add step
+                | _ -> uncompensated.Add name
+
+            List.length owed
+
+        // The invocation marker (see below), written once, by the run that
+        // completes the invocation.
+        let mark (committed: bool) =
+            append
+                Journal.InvocationStep
+                Journal.InvocationCapability
+                None
+                (JournalPhase.Completed(Fuaran.Core.JStr(if committed then "committed" else "uncommitted")))
+
+        // An EXCEPTION out of the run is an exit too (Phase 2852, D87): the
+        // compensations owed are performed, the run is marked complete where
+        // all of them have run, and the exception goes on. A process that
+        // dies performs nothing — a compensation is attempted before it is
+        // performed, and nothing a dead process attempts lands — which is the
+        // line between the two.
         let outcome =
-            Handler.runWith witness journalling performing resolve nodeId handler store
+            try
+                Handler.runWith witness journalling performing resolve nodeId handler store
+            with _ ->
+                let owed = compensateOnExit ()
+
+                if owed > 0 && compensated.Count = owed && not complete then
+                    mark false
+
+                reraise ()
+
+        let owed = compensateOnExit ()
 
         // The counters an admission moved, written back under the reserved
         // prefix (Phase 2260) — onto the outcome's store whether or not the
@@ -1928,15 +2293,27 @@ module Durable =
         // what keeps the run in its store for that resume. Withheld too from
         // one that stopped on an INDETERMINATE step (Phase 2904, D76): the host
         // may reconcile it and resume, and a marker would seal the run first.
-        let resumable =
-            not outcome.Committed && (retryable.Count > 0 || indeterminate.Count > 0)
+        // A run whose exit OWED compensations (Phase 2852, D87) is resumable
+        // only for them: once every one has run it is complete, whatever its
+        // steps were, and what a resume would perform again is only a
+        // compensation that refused retryably.
+        let resumable, toRetry =
+            if owed > 0 then
+                let open' = compensated.Count < owed
+
+                open',
+                (if open' then
+                     retryable |> Seq.filter exitSteps.Contains |> List.ofSeq
+                 else
+                     [])
+            else
+                let resumable =
+                    not outcome.Committed && (retryable.Count > 0 || indeterminate.Count > 0)
+
+                resumable, (if resumable then List.ofSeq retryable else [])
 
         if not complete && not resumable then
-            append
-                Journal.InvocationStep
-                Journal.InvocationCapability
-                None
-                (JournalPhase.Completed(Fuaran.Core.JStr(if outcome.Committed then "committed" else "uncommitted")))
+            mark outcome.Committed
 
         { Outcome = outcome
           Replayed = List.ofSeq replayed
@@ -1944,8 +2321,10 @@ module Durable =
           Indeterminate = List.ofSeq indeterminate
           Overrides = List.ofSeq overrides
           Retried = List.ofSeq retried
-          Retryable = if resumable then List.ofSeq retryable else []
-          Remade = List.ofSeq remade }
+          Retryable = toRetry
+          Remade = List.ofSeq remade
+          Compensated = List.ofSeq compensated
+          Uncompensated = List.ofSeq uncompensated }
 
     /// **Run one handler under deterministic replay, performing its ops as the
     /// placement declares** — `runGuarded` above with no control in force.

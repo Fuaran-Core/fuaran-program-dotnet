@@ -50,7 +50,7 @@ first sweep.
 | `integer-only` | profile, **PROPOSED** | 1 | `toy` |
 <!-- /witness-coverage -->
 
-## 0.19.0 — DRAFT (untagged) — an indeterminate step can be reconciled by the host (Phase 2904), and what rode the draft (Phases 2905, 2906, 2829, 2830, 2831, 2832, 2834, 2579)
+## 0.19.0 — DRAFT (untagged) — an indeterminate step can be reconciled by the host (Phase 2904), and what rode the draft (Phases 2905, 2906, 2829, 2830, 2831, 2832, 2834, 2579, 2852)
 
 **Class: breaking.** `v0.18.0` is tagged, so the change opens 0.19.0; the slot is a DRAFT, and tagging `v0.19.0` is
 the release gesture, a separate recorded act. The surface guard over `Fuaran.Program.Server` reports one
@@ -355,6 +355,52 @@ form; `DurableOutcome` and `DurableServices`; the witness, the bounded fold and 
 fails is a read's failure, which the plan meets as any read's); the program wire and its specification, which
 carry no journal record; and every `.fst`: the staging model's `entry_read` already answers a resume with the
 record whatever the live answer, and D86 says why it needs no refreshing form.
+
+### Rides the draft: a run gives back what it took, on every exit (Phase 2852)
+
+**Class: breaking — rides `0.19.0`**, whose class is already breaking, so the slot does not advance. The surface
+guard over `Fuaran.Program.Server` reports four added-but-breaking record fields — `PlanRecorders.Compensate`,
+`DurableServices.Compensators`, `DurableOutcome.Compensated` and `DurableOutcome.Uncompensated` — and the three
+primary constructors they widen; every other member is additive: `Discharge` (with `hostCall` and `act`),
+`Compensation`, `Compensator`, `CompensationRecorder` (with `live`, `Capability`, `PerformedCapability` and
+`Unregistered`), `CompensationRecord`, `DurableServices.compensating`, `Durable.DeclareCompensationCapability`,
+`Durable.CompensateCapability`, `Durable.opDischarge` and `DurableCode.RunCompensated`. No union case moves, the
+journal's records and their stored form do not move, and neither does the program wire. `DECISIONS.md` D87 records
+the ruling.
+
+**What a consumer gains.**
+
+- **A compensation, declared by the plan.** The host registers what gives a thing back, by name
+  (`DurableServices.compensating "release-claim" facet release`). Once an act that took something has answered, the
+  plan declares it through `plan.Compensate { Name = "release-claim"; Argument = ticket; Until = Discharge.hostCall
+  "release" }`; the declaration is journaled at its ordinal under `Compensates`, and one naming a compensator the
+  host has not registered is refused `durable-compensation-unregistered:<name>`.
+- **Performed on every exit.** A run that halts without reaching `Until` — a refused step, an undecided one, an
+  exception out of a performer, a resume refused — performs each compensation it owes, last declared first, once,
+  journaled under `Compensate` past every step it recorded. A compensation's refusal is recorded; the run's outcome
+  is the halt's. The declarations are read off the journal, so a resume refused before its plan reaches them still
+  performs them.
+- **Seen on resume.** A compensation that ran is served and named in `DurableOutcome.Compensated`; one left
+  undecided refuses the resume by the standing rule, at its ordinal, until it is reconciled; one refused retryably
+  is performed again. A run whose compensations have all run writes its invocation marker: it is complete.
+- `Durable.tally` counts a performed compensation among a run's effects; a declaration is none of the three.
+
+**What a consumer pays.**
+
+- **`PlanRecorders` gains `Compensate`, `DurableServices` gains `Compensators`, `DurableOutcome` gains
+  `Compensated` and `Uncompensated`.** A host that constructs one of them in full adds the field; one built from
+  `PlanRecorders.live` or `DurableServices.create`, or handed one by the run, changes nothing.
+- **A run that has begun compensating goes on with nothing it planned.** A resume of it serves what its journal
+  answered and refuses a step it would perform `durable-run-compensated`, so a retryable step, an undecided one a
+  host declared safe to repeat, or a reconciled one is not performed again; only the compensations it still owes
+  are. A run that declares no compensation is unaffected.
+- **An older reader resumes a journal holding a compensation only as a divergence or a stop**: it has no recorder
+  for the `Compensates` capability.
+
+**What did not move.** `JournalEntry`, `JournalPhase`, `JournaledStep` and the stored form; op undo
+(`UndoClass.Compensate`, `Undo.run`), which undoes a committed plan's ops and is not a run's exit; the witness, the
+bounded fold and the staging; the facets, which derive from the handlers and read no compensation; the program wire
+and its specification; and every `.fst`.
 
 ## 0.18.0 — the query-schema check asks the evaluator package's schema walk (fuaran#2878)
 

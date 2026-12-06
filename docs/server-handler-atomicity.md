@@ -110,6 +110,21 @@ exists to avoid.
 > and reads as `ServerGateRefusesCapability`. In memory nothing is withdrawn and `ApplyOps` stays
 > covered. Coverage names the capability; who revoked it and why is on the control state and on the
 > `ControlRefusal.Revoked` record a run produces.
+>
+> **What a halted run gives back — added by [D87](../DECISIONS.md) (2026-12-06).** The compensation
+> option above was not taken for the handler's stages, and still is not: two-phase staging decides
+> what a handler commits. What D87 adds is narrower, and sits at the RUN, not the stage. A plan act
+> that TAKES something — a claim on a queue under a bounded wait — happens in the plan phase, outside
+> the staging, so no rollback reaches it. Once it has answered, the plan declares a compensation
+> (`PlanRecorders.Compensate`): a compensator the host registered by name, what it gives back, and the
+> step that discharges it on the run's own path. Every exit of the run that did not reach that step —
+> a refused step, an undecided one, an exception out of a performer, a resume refused — performs it,
+> last declared first, once, journaled under `Compensate`; the outcome is the halt's, and a run whose
+> compensations have all run is complete. Against op UNDO (`UndoClass.Compensate`, `Undo.run`, D22):
+> op undo reverses a COMMITTED plan's ops when a host asks, by the witness's declaration per op, and
+> refuses an uncommitted plan; a run's compensation gives back what a plan act took, when the run
+> stops WITHOUT committing — or commits without reaching the step that gives it back — and the plan,
+> not the witness, declares it. A process that dies performs neither.
 
 *Concurrency is not addressed at all.* One session, one event, one handler. Two sessions running
 handlers against the same domain tree is a question about where durable state actually lives, which
