@@ -325,7 +325,9 @@ undecided step answers the default `durable-indeterminate-step` refusal and is l
 `DurableOutcome.Indeterminate`, whatever the declaration and the opt-in. `DECISIONS.md` D93.
 
 A replay that reaches an ordinal holding a *different* capability from the recorded run is refused
-(`durable-replay-divergence`) rather than served the wrong answer.
+(`durable-replay-divergence`) rather than served the wrong answer. So is a replay of a run that has
+**completed** that reaches an ordinal the run recorded nothing at: no performer is reached and nothing is
+appended to the sealed journal. `DECISIONS.md` D94.
 
 A read that **refreshes** what it reads first — a fetch that moves a ref before the read of what the
 ref tracks — is a read of its own kind, not an effect. The plan declares the refresh beside the read

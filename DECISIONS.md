@@ -7471,7 +7471,7 @@ wrapper for every such journal rather than reasoning about how it arrived.
 a handler that lands and then pushes, replays the land and PERFORMS the push, appending its records to the sealed
 journal. That contradicts D61's "reaches no performer", but no decision says what such a step answers instead: it
 has no record to serve and no undecided attempt to refuse, and reading it as divergence or as undecided would be a
-new ruling. This entry does not extend §1 to it by analogy. Nothing there is changed, and it is left for a ruling.
+new ruling. This entry does not extend §1 to it by analogy. Nothing there is changed, and it is left for a ruling. _(Closed by D94: the step is refused as a divergence.)_
 
 **5. The proof leg.** The staging model has no invocation marker: it reads a step through `j_step` alone, and the
 production-to-model adaptor reduces an undecided step to `JIndeterminate` whether or not the run completed, so
@@ -7484,6 +7484,59 @@ run's replay.
 
 **Falsifiers.** With the completion guard removed, three of the four new tests fail (the push performer is
 reached); the fourth, the default, passes on both.
+
+**Class.** No union case, record field, member or signature moves; the change is a behaviour a consumer can
+observe. It RIDES `0.19.0`, which is untagged and whose class is already breaking; `<Version>` does not move and
+`STABILITY.md` appends to that entry.
+
+## D94 — A replay of a COMPLETED run refuses a step the sealed journal holds NO RECORD for: it is answered as the replay's DIVERGENCE (`durable-replay-divergence`, or the read's or act's own divergence where the step is a plan-phase read or act), reaches no performer, and appends nothing; steps after it are not reached; it is not listed in `DurableOutcome.Indeterminate`; a run that has not completed performs an unrun step as before, and a run that has begun compensating answers its planned steps as before; no code, member or record form is minted; closes D93 §4 (2026-12-06)
+
+**2026-12-06. Ruled by the repository owner; the code is the maintainers' reading.**
+
+**Context.** D93 §4 left open what a replay of a completed run does at a step the sealed journal holds no record
+for. The wrapper read it as unrun and performed it: a sealed journal holding only a land, replayed under a handler
+that lands and then pushes, served the land, PERFORMED the push and appended its records to the sealed journal,
+against D61's "a completed invocation is replayed and reaches no performer".
+
+**The premise, checked first, and held.** At 64344ae the replay above performed the push once; with a third stage
+behind it, both pushes. Two of the four new tests ("a replay of a completed run refuses a step the journal holds no
+record for (D94)") were red before the fix; the two controls passed on both.
+
+**1. The ruling (the repository owner).** On a replay of a completed run, a step the sealed journal holds no record
+for is REFUSED. No performer is reached and nothing is appended to the sealed journal.
+
+**2. The code, and why it is the divergence (the maintainers' reading, not the owner's words).** A completed run
+recorded nothing at that ordinal, so a replay that reaches a call there has diverged from the run it replays, and no
+recorded answer exists to serve: it is the case `durable-replay-divergence` already names, with "nothing recorded"
+in place of "something else recorded". The wrapper's one selection of the divergence code is shared by both cases
+(`divergence` in `wrapAtWith`), so a plan-phase ACT is refused `durable-plan-act-diverged:<act>` and an ENTRY READ
+(or a refreshing one) `durable-entry-read-diverged:<subject>`, as their divergence always was, and every other
+call `durable-replay-divergence`. The halt is the existing `PerformFailed` under the call's capability; nothing
+new is needed to say it. No code is minted. The step is NOT listed in `DurableOutcome.Indeterminate`: it was never
+attempted, so there is nothing to reconcile, and `Journal.reconcile` refuses a completed run in any case (D76).
+
+**3. Checked before the fix.** No other path answers divergence for such a journal under any setting: the divergence
+check fires only where the journal holds a record at the ordinal, and here it holds none. The refusal's shape
+carries the capability and the code, which is all "nothing recorded here" needs.
+
+**4. What is unchanged.** A run that has NOT completed performs an unrun step exactly as before (tested). A run that
+has begun compensating (D87) still answers a step it planned with `durable-run-compensated` (tested over a sealed,
+compensated journal whose planned release is unrun); only a compensation its exit would perform at an unrecorded
+ordinal of a completed run is now refused as divergence, and a run is marked complete only once every compensation
+it owed is recorded, so its exit finds them served. Steps after the refused one are not reached: the handler halts
+there (tested with a second push behind it, under the idempotent declaration and the override). The operator
+controls' refusal is asked only where a performer would be invoked, so it is not asked here.
+
+**5. The proof leg.** The staging model has no invocation marker, so `replay_unrun_is_perform` is stated over
+journals that carry no completion, as `indeterminate_reinvoked_only_by_name` is (D93 §5). No differential host feeds
+a completed run, and none moved. The `policy` row `durable-completed-replay-not-modelled` now names both cases; no
+theorem statement moves and no `.fst` is touched.
+
+**No program-wire change.** The journal is a host document (D23, D61); the `kill-and-resume` scenarios resume runs
+that did not complete.
+
+**Falsifiers.** With the completion guard on the unrun arm removed, two of the four new tests fail (the push is
+performed); the two controls pass on both.
 
 **Class.** No union case, record field, member or signature moves; the change is a behaviour a consumer can
 observe. It RIDES `0.19.0`, which is untagged and whose class is already breaking; `<Version>` does not move and

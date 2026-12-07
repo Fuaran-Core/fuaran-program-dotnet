@@ -216,7 +216,9 @@ module DurableCode =
 
     /// The replay reached an ordinal holding a DIFFERENT capability from the one
     /// the recorded run held there. The recomputation diverged, so no recorded
-    /// answer is safe to serve.
+    /// answer is safe to serve. Also the answer, on a replay of a run that has
+    /// COMPLETED, at an ordinal where the run recorded nothing (D94): the
+    /// replay reaches no performer, and there is no recorded answer to serve.
     [<Literal>]
     let ReplayDivergence = "durable-replay-divergence"
 
@@ -1700,18 +1702,19 @@ module Durable =
                 | Some previous, Some previousSubject -> previous <> capability || previousSubject <> subject
                 | _ -> false
 
-            if diverged then
-                // The recomputation reached a different call here than the
-                // recorded run did — another arm, or the same arm over another
-                // op. Serving the recorded answer would be delivering one call's
-                // result to another; refusing is the only safe reading, and the
-                // handler rolls back around it. Where either side is the plan's
-                // ENTRY READ (Phase 2165), the resume would PLAN differently
-                // from the run it resumes, and the refusal names the read.
-                // Where either side is a plan-phase ACT (Phase 2222), it names
-                // the act first: an act changed is not a world moved, and a
-                // resume that would skip or swap a performed act is the
-                // graver divergence of the two.
+            // The recomputation reached a different call here than the recorded
+            // run did — another arm, or the same arm over another op — or, on a
+            // replay of a run that has COMPLETED, a call where the run recorded
+            // nothing (D94). Serving a recorded answer would be delivering one
+            // call's result to another, and there is none to serve for the
+            // second; refusing is the only safe reading, and the handler rolls
+            // back around it. Where either side is the plan's ENTRY READ (Phase
+            // 2165), the resume would PLAN differently from the run it resumes,
+            // and the refusal names the read. Where either side is a plan-phase
+            // ACT (Phase 2222), it names the act first: an act changed is not a
+            // world moved, and a resume that would skip or swap a performed act
+            // is the graver divergence of the two.
+            let divergence () =
                 let recordedSubject () =
                     Journal.subjectOf recorded step |> Option.flatten |> Option.defaultValue ""
 
@@ -1720,7 +1723,7 @@ module Durable =
                 let readsAtEntry (capability: string) =
                     capability = EntryReadCapability || capability = RefreshReadCapability
 
-                let diverged =
+                let code =
                     if capability = PlanActCapability then
                         DurableCode.planActDiverged (subject |> Option.defaultValue "")
                     elif previous = Some PlanActCapability then
@@ -1732,7 +1735,10 @@ module Durable =
                     else
                         DurableCode.ReplayDivergence
 
-                Error(diverged, None)
+                Error(code, None)
+
+            if diverged then
+                divergence ()
             else
                 match Journal.stepOf recorded step with
                 // A served answer that STANDS ON A CONDITION (Phase 2793, D70)
@@ -1779,6 +1785,11 @@ module Durable =
                     replayed.Add step
                     Error(reason, partial)
                 | JournaledStep.Retryable _ -> attempt (fun () -> retried.Add step)
+                // A step a COMPLETED run holds no record for (D94) has diverged
+                // from the run its replay recomputes, which reaches no
+                // performer; a run that has begun compensating answers its
+                // planned steps as it always did, below.
+                | JournaledStep.Unrun when complete && not (compensating && not exiting) -> divergence ()
                 | JournaledStep.Unrun -> attempt ignore
                 // A step the host RECONCILED (Phase 2904, D76) never reaches
                 // this arm for the attempt it reconciled: the journal reads it

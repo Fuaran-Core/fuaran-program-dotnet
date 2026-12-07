@@ -3135,6 +3135,154 @@ let private sealedReplay =
                   |> DurableServices.acceptingIndeterminateReplay)
               "both" ]
 
+// ─── a completed run replayed to a step it holds no record for (D94) ─────────
+
+/// A land, then two pushes: the second is a step AFTER the one refused.
+let private landThenTwoPushes: Handler<ToyAction, ToyOp> =
+    { Name = "land"
+      Stages =
+        [ Effect(ServerEffect.HostCall("land", JStr "main", None))
+          Effect(ServerEffect.HostCall("push", JStr "store", None))
+          Effect(ServerEffect.HostCall("push", JStr "mirror", None)) ] }
+
+/// The land answered and nothing after it, with the invocation marker
+/// written, or (`sealed` false) without it.
+let private landOnly (sealed: bool) =
+    let journal = freshJournal ()
+
+    for e in
+        [ entry 0 "host:land" None JournalPhase.Attempted
+          entry 0 "host:land" None (JournalPhase.Completed(JStr "landed")) ]
+        @ (if sealed then
+               [ entry
+                     Journal.InvocationStep
+                     Journal.InvocationCapability
+                     None
+                     (JournalPhase.Completed(JStr "committed")) ]
+           else
+               []) do
+        journal.Append e
+
+    journal
+
+let private refusedUnder (code: string) (outcome: DurableOutcome<_, _, _, _>) =
+    outcome.Outcome.Diagnostics
+    |> List.exists (function
+        | ServerDiagnostic.PerformFailed(_, refused) -> refused = code
+        | _ -> false)
+
+let private rendering (journal: EffectJournal) =
+    journal.Read "inv" |> List.map Journal.render
+
+let private sealedUnrun =
+    testList
+        "a replay of a completed run refuses a step the journal holds no record for (D94)"
+        [ test "the step is refused as a divergence, reaches no performer and appends nothing" {
+              let journal = landOnly true
+              let before = rendering journal
+              let lands = ref 0
+              let pushes = ref 0
+
+              let replayed =
+                  runLand (retrying journal) lands (pushing pushes []) OpPerformance.InMemory landThenPushInto
+
+              Expect.equal (lands.Value, pushes.Value) (0, 0) "no performer is reached"
+              Expect.isEmpty replayed.Invoked "nothing is invoked"
+              Expect.equal replayed.Replayed [ 0 ] "the land is served"
+              Expect.isEmpty replayed.Indeterminate "never attempted, so nothing is listed undecided"
+              Expect.isEmpty replayed.Retryable "and nothing is left to retry"
+              Expect.isFalse replayed.Outcome.Committed "the replay is refused"
+              Expect.isTrue (refusedUnder DurableCode.ReplayDivergence replayed) "under durable-replay-divergence"
+              Expect.equal (rendering journal) before "the sealed journal is byte-identical"
+          }
+
+          test "steps after the refused one reach no performer either" {
+              let journal = landOnly true
+              let before = rendering journal
+              let lands = ref 0
+              let pushes = ref 0
+
+              let replayed =
+                  runLand
+                      (retrying journal
+                       |> DurableServices.declaringPerformer "push" IdempotencyFacet.Idempotent
+                       |> DurableServices.acceptingIndeterminateReplay)
+                      lands
+                      (pushing pushes [])
+                      OpPerformance.InMemory
+                      landThenTwoPushes
+
+              Expect.equal (lands.Value, pushes.Value) (0, 0) "neither push is performed"
+              Expect.isEmpty replayed.Invoked "nothing is invoked"
+              Expect.isTrue (refusedUnder DurableCode.ReplayDivergence replayed) "under durable-replay-divergence"
+              Expect.equal (rendering journal) before "the sealed journal is byte-identical"
+          }
+
+          test "a run that has not completed performs the unrun step, as before" {
+              let journal = landOnly false
+              let lands = ref 0
+              let pushes = ref 0
+
+              let resumed =
+                  runLand (retrying journal) lands (pushing pushes []) OpPerformance.InMemory landThenPushInto
+
+              Expect.equal (lands.Value, pushes.Value) (0, 1) "the land is served and the push performed once"
+              Expect.equal resumed.Invoked [ 1 ] "the push is invoked"
+              Expect.isTrue resumed.Outcome.Committed "the run commits"
+              Expect.isTrue (Journal.isComplete (journal.Read "inv")) "and is marked complete"
+          }
+
+          test "a compensating replay of a completed run answers an unrun planned step as it did" {
+              // A gate run whose verify answered and whose compensation ran,
+              // the compensation recorded past an ordinal the run never
+              // reached: the planned release at 3 is unrun.
+              let world = World()
+              let made = freshJournal ()
+              let released = ResizeArray<string>()
+
+              runPlanning
+                  (claimingWitness world (ref 0))
+                  (compensatingOver made world released)
+                  (refusingVerify world (ref 0))
+                  claimVerifyRelease
+              |> ignore
+
+              let journal = freshJournal ()
+
+              for e in made.Read "inv" do
+                  journal.Append(
+                      match e.Step, e.Phase with
+                      | 2, JournalPhase.Refused _ ->
+                          { e with
+                              Phase = JournalPhase.Completed(JStr "green") }
+                      | 3, _ -> { e with Step = 5 }
+                      | _ -> e
+                  )
+
+              Expect.isTrue (Journal.isComplete (journal.Read "inv")) "the run is sealed"
+              Expect.isTrue (Journal.compensating (journal.Read "inv")) "and has compensated"
+              let before = rendering journal
+              let releases = ResizeArray<string>()
+              world.Set("claim", "held")
+
+              let replayed =
+                  runPlanning
+                      (claimingWitness world (ref 0))
+                      (compensatingOver journal world releases)
+                      (gateRegistry world (fun _ -> Ok(JStr "green")))
+                      claimVerifyRelease
+
+              Expect.isTrue (world.Holds "claim") "the planned release is not performed"
+              Expect.isEmpty releases "the compensation is served, not repeated"
+              Expect.isEmpty replayed.Invoked "nothing is invoked"
+
+              Expect.isTrue
+                  (refusedUnder DurableCode.RunCompensated replayed)
+                  "under durable-run-compensated, as before"
+
+              Expect.equal (rendering journal) before "the sealed journal is byte-identical"
+          } ]
+
 // ─── a release of the hold on an incomplete run (Phase 2853, D88) ───────────
 //
 // The host's case: an invocation is disposed with its run incomplete, and the
@@ -3362,6 +3510,7 @@ let tests =
           reconciliation
           retryDied
           sealedReplay
+          sealedUnrun
           standingTests
           oracle
           compensation

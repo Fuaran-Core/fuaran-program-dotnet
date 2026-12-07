@@ -1823,12 +1823,12 @@
     {
       "id": "durable-completed-replay-not-modelled",
       "level": "policy",
-      "phase": "D93",
-      "claim": "The staging model has no invocation marker (DECISIONS.md D93): no theorem states that a replay of a COMPLETED run answers an undecided step with durable-indeterminate-step and lists it as indeterminate whatever the performer's declaration and the opt-in, and indeterminate_reinvoked_only_by_name is stated over journals that carry no completion.",
+      "phase": "D93, D94",
+      "claim": "The staging model has no invocation marker (DECISIONS.md D93, D94): no theorem states that a replay of a COMPLETED run answers an undecided step with durable-indeterminate-step and lists it as indeterminate whatever the performer's declaration and the opt-in, or that it refuses a step the run recorded nothing for as a divergence; indeterminate_reinvoked_only_by_name and replay_unrun_is_perform are stated over journals that carry no completion.",
       "evidence": {
         "document": "DECISIONS.md"
       },
-      "reason": "completion is a journal record the model's snapshot does not carry, as D69 kept a served retryable refusal on a completed run out of it: the model reads the journal through j_step alone, and the production-to-model adaptor reduces an undecided step to JIndeterminate whether or not the run completed. No differential host feeds a completed run holding an undecided step; the rule is production's, held by DurableInterpreterTests with a falsifier. No theorem statement moves and no .fst changes."
+      "reason": "completion is a journal record the model's snapshot does not carry, as D69 kept a served retryable refusal on a completed run out of it: the model reads the journal through j_step alone, and the production-to-model adaptor reduces an undecided step to JIndeterminate and an unrecorded one to JUnrun whether or not the run completed. No differential host feeds a completed run holding an undecided or unrecorded step; the rule is production's, held by DurableInterpreterTests with a falsifier. No theorem statement moves and no .fst changes."
     },
     {
       "id": "op-load-stages-nothing",

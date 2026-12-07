@@ -503,9 +503,33 @@ union case, record field, member or signature changes; the change is a behaviour
   a completed run cannot be reconciled (D76).
 
 **What did not move.** A run that has not completed resumes an undecided step as D76 and D89 rule. An UNRUN step
-reached by a replay of a completed run is still performed: no decision says what it answers, and D93 leaves it
-open. `Journal.indeterminate` stays empty for a completed run. The journal's records and stored form; the facets;
+reached by a replay of a completed run was left open here; D94, below, refuses it. `Journal.indeterminate` stays empty for a completed run. The journal's records and stored form; the facets;
 the program wire and its specification; every theorem statement and every `.fst`.
+
+### Rides the draft: a replay of a completed run refuses a step it holds no record for (D94)
+
+**Class: no type moves — rides `0.19.0`**, whose class is already breaking, so the slot does not advance. No
+union case, record field, member, signature or refusal code changes; the change is a behaviour a consumer can
+observe. `DECISIONS.md` D94 records the ruling, closing D93 §4.
+
+**What a consumer gains.**
+
+- **A completed run's replay never performs a step its journal did not record.** Where the recomputation reaches
+  an ordinal the sealed journal holds nothing for, the step is refused as the replay's divergence:
+  `durable-replay-divergence`, or `durable-plan-act-diverged:` / `durable-entry-read-diverged:` naming the act or
+  read, as a divergence at a recorded ordinal always was. No performer is reached, nothing after it is reached,
+  and nothing is appended to the sealed journal. The step is not listed in `DurableOutcome.Indeterminate`.
+
+**What a consumer pays.**
+
+- **Such a replay no longer performs the step.** On 0.18.0, and on this draft before this change, it was performed
+  and its records appended after the invocation marker: a duplicate run of a call the completed run never made,
+  for example after a handler gained a stage. A host that relied on it runs the new work under a new invocation.
+
+**What did not move.** A run that has not completed performs an unrun step as before; a run that has begun
+compensating answers a step it planned with `durable-run-compensated` as before. The refusal codes, the journal's
+records and stored form, the facets, the program wire and its specification, every theorem statement and every
+`.fst`.
 
 ### Rides the draft: a declared invariant is checked at every unit's boundary (Phase 2970)
 
