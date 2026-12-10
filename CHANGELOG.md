@@ -1,0 +1,103 @@
+# Fuaran.Program — Changelog
+
+Historical release and draft-slot notes moved from `Directory.Build.props` (Phase 3042, `DECISIONS.md` D96). For API stability policy and detailed consumer migration tables from `0.6.0` onward, see [STABILITY.md](STABILITY.md).
+
+## 0.19.0 — DRAFT (untagged)
+
+- **Phase 2904 (D76, breaking):** `JournalPhase` gains `Reconciled`, an indeterminate step the host reconciles through `Journal.reconcile`, and a run that stops on an undecided step writes no invocation marker, so it stays resumable; `Reconciliation`, `Journal.indeterminate` and the four refusal codes are additive.
+- **Phase 2905 (D77, breaking):** A signed pair may bind an audience and a validity interval (`EnvelopeBinding`, record version 2); `SignedEnvelope` and `VerifiedEnvelope` gain `Binding`, every `sign` takes a binding and every `verify` a `BindingCheck`, `SignRefusal` gains `BindingUnusable` and `VerifyRefusal` five cases; an unbound pair is byte-for-byte as before.
+- **Phase 2906 (D78, breaking):** A bound pair may name the pair it replaces (`EnvelopeBinding` gains `Predecessor`, the digest of that pair's preimage); `SignedEnvelope.digest`, `SignedEnvelope.lineage` and `LineageRefusal` are additive; every pair signed before is byte-for-byte as before.
+- **Phase 2829 (D79, breaking):** `OpView` gains `Load`, an op that moves the plan and is never staged, so a registered performer is never handed it and `Performed` and `Receipts` name only what reached the world; declared last, so no other case's tag moves.
+- **Phase 2830 (D80, breaking):** `ServerConstraintClause` gains `AllowPrefix`, a path bounded by its prefix, and `Demanded.Version` moves from 15 to 16.
+- **Phase 2831 (D81, additive):** `StateWitness.simple` and `ProgramWitness.stateOnly` build a state-only witness from its short form.
+- **Phase 2832 (D82, additive):** `ProgramWire.steps`, `embedded`, `classOf`, `refusalOf`, `encodeWith`, `decodeWith`, `encodeText` and `decodeText` declare a closed step vocabulary's codec once on Core's `Codec` combinators.
+- **Phase 2834 (D83, additive):** `HandlerWire.outline` and `HandlerOutline` read a handler document as an outline.
+- **Phase 2579 (D86, breaking):** A read that refreshes is journaled once under `ReadRefreshed`, its target beside its answer, and served on a resume without refreshing; `PlanRecorders` gains `Refresh` (`RefreshingReader`), `Reads` gains `Refreshing` and a two-reader `Over`, and `Durable.tally` counts reads, refreshes and effects apart.
+- **Phase 2852 (D87, breaking):** A plan declares a compensation once an act has taken something, and every exit of the run that did not reach its discharge performs it, last declared first, journaled under `Compensate`; `PlanRecorders` gains `Compensate`, `DurableServices` gains `Compensators` and `DurableOutcome` gains `Compensated` and `Uncompensated`.
+- **Phase 2853 (D88, breaking):** `JournalStore` gains `Release`, a live process giving up its hold on an incomplete run, recorded at `Journal.ReleaseStep`; an append to a released run before a read is refused `JournalStore.RunReleased`; the file store's lock files leave with the hold.
+- **Phase 2924 (D89, behavioural):** A retry that dies inside its performer reads as undecided, so a resume refuses it, or re-invokes it by name, or serves its reconciliation, rather than performing it again.
+- **Phase 2970 (D90, additive):** A program's declared invariants are checked at every unit's boundary through checked entry points (`BoundedActions.runChecked`, `Handler.runPlannedChecked` and `runWithChecked`, `Durable.runChecked`, `Undo.runChecked`, `ServerSession.initChecked` and `dispatchChecked`); a breach rolls the unit back and performs nothing.
+- **Phase 3039 (D95, additive + fail-closed hardening):** Wider-width/saturating windowed-limit arithmetic and non-negative counters; `JDoc` AST null erasure in `Demanded.parseDocument`; `WireLimits` enforced on `ProgramWire.embedded`; permanently-refused compensations preserved in `Uncompensated`; bounded `JournalStore.file` caches with SHA-256 hash-chained lines; lock-synchronised `DenialDetector.watching`.
+- **Phase 3042 (D96, non-breaking refactor/perf):** `O(E)` indexed durable replay and compensation/journal scans; `Demanded.fs`, `Durable.fs` and `Journal.fs` decomposed into cohesive modules (`ArgumentPolicy.fs`, `DemandedParser.fs`, `DurableReplay.fs`, `DurableCompensation.fs`, `JournalStore.fs`) with zero public API breakage; `Directory.Build.props` trimmed below 80 lines.
+
+## 0.18.0 (`v0.18.0`)
+
+- **fuaran#2878 (D75, breaking):** The query-schema check, argument policy and halt reason delegate to the evaluator package (`SchemaWalk`, `Transform.verbName`/`sourcesOf`, `EvalError.kind`) and name no case of its pipeline or error; Program's `ColumnKnowledge`, `SchemaKnowledge` and `Schema` module are removed; `UnionColumnMismatch` becomes `PeerColumnMismatch`; `QueryFault.evalErrorKind` is removed; substrate pins rise to `Fuaran.Core` `0.46.0` and `Fuaran.Compute.DataFrame` `0.49.0`.
+
+## 0.17.0 (`v0.17.0`)
+
+- **Phase 2449 (D74, breaking in behaviour):** Outcome, invocation and logic-tree reference readers refuse a root `$type` naming another document, or none, as `missing-member`, and all four document readers read the root before any other member; `ProgramWire.requireDocument` is additive.
+- **Phase 2828 (D73, additive, originally drafted as 0.16.1):** Structured `OpRefusal` (`refused` / `malformed` / `unavailable`, `code`, `detail`); op-channel branch halts on an unevaluable condition or exit assertion; report carries the structured refusal discriminator only.
+
+## 0.16.0 (`v0.16.0`)
+
+- **Phase 2446 (D71, breaking):** `Demanded` moves to version 15 with `ClosureShare` (`inside`, `exits`, `shareBasisPoints`) per tier.
+- **Phase 2797 (D72, additive):** File journal store holds a run for one live process (`JournalStoreRefusedException`, `JournalStore.RunHeld` / `HoldUnavailable`).
+
+## 0.15.0 (`v0.15.0`)
+
+- **Phase 2224 (D68, breaking):** Op performers fail with `OpFailure` (reason beside partial `OpReceipt`), moving `OpPerformance.Performed`, `OpContract.check`/`checkAll`, `JournalPhase.Refused` and `JournaledStep.Refusal`.
+
+## 0.14.0 (`v0.14.0` / `v0.14.1`)
+
+- **Phase 2438 (D58, breaking):** `ServerEffectRegistry` gains `Quantities` (`spends`, `quantitiesFor`); `Budget.quantityCostThrough` and `CalledStage` price calls through handlers.
+- **Phase 2589 (D61, additive):** `JournalStore` (`inMemory`, `file`) and `DurableServices.withStore`.
+- **Phase 2223 (D65, breaking):** `WriteReceipt` carries `WriteKind` (`replace` / `append` / `delete`) in place of `WriteReceipt.Digest`.
+
+## 0.13.1 (`v0.13.1`)
+
+- **fuaran#2461 (D57, patch):** Typed reads hash content only when a second read of the same codec and subject can reuse the memo; no public surface change.
+
+## 0.13.0 (`v0.13.0`)
+
+- **Phase 2262 (D55, breaking):** `ServerConstraintClause` gains `AtLeast` and `Required`; `Demanded` moves to version 14.
+- **Phase 2263:** Profile-scoped conformance leg; no surface change.
+
+## 0.12.0 (`v0.12.0`)
+
+- **Phase 2259 (D50, breaking):** Program wire cites Core's JSON-syntax layer and limits; `RefusalClass` gains `MalformedJson` and `LimitExceeded`.
+- **Phase 2260 (D52):** Windowed limits over time; `Demanded` moves to version 12.
+- **Phase 2261 (D54):** Declared leaf quantities and `Fuaran.Core.Unit` pin; `Demanded` moves to version 13.
+- **Phases 2213 & 2436 (D51, D53):** Non-empty handler and invocation members.
+
+## 0.11.0 (`v0.11.0`)
+
+- **Phase 2228 (substrate raise):** Raised pins to `Fuaran.Core` `0.40.2` and `Fuaran.Compute.DataFrame` `0.41.0` across Core `0.39.0`'s breaking release (`Fuaran.Core.Canon` and `Json.parseDetailed` removed).
+
+## 0.10.2 (`v0.10.2`, superseding unpublished local draft `0.10.1`)
+
+- **Phase 2220 (D47, additive):** `DerivedView`, `Derivations`, `Durable.runDeriving`. Relation primitives initially drafted in `0.10.1` were moved to `Fuaran.Core.Relation` by Phase 2382 (D49), so `0.10.2` is the released slot.
+
+## 0.10.0 (`v0.10.0`)
+
+- **Substrate raise:** Raised pins to `Fuaran.Core` `0.38.1` and `Fuaran.Compute.DataFrame` `0.40.0` across Core `0.37.0`'s breaking release (`Field` schema entries, typed non-comparable `Column` vectors).
+
+## 0.9.0 (`v0.9.0`)
+
+- **Phase 2197 (D43, breaking):** Typed `OpReceipt` on op performers, `OpPrefix.Receipts`, `OpContract`, `HandlerOutcome.Receipts` and `HandlerTally.Receipts`.
+
+## 0.8.0 (`v0.8.0`)
+
+- **Phase 1905 (D34, breaking):** `ServerEffectRegistry` and `PerformerFacets` gain `QueryEvaluator`; query-evaluator seam and law family added.
+
+## 0.7.0 (`v0.7.0` / `v0.7.1`)
+
+- **Phase 1967 (D19, breaking):** Action view gains `Require` halting guard; fold outcome gains `Halted`; op witness gains `Reach`; `Demanded` moves to version 5; argument policy takes op witness; `Handler.runWith` added beside `Handler.run`.
+
+## 0.6.0 (`v0.6.0`)
+
+- **Phase 1896 (D18, breaking):** The three core packages become domain-generic (public types gain domain type parameters) and the UI tier leaves their dependency graph.
+
+## 0.5.0 (`v0.5.0`)
+
+- **Phase 1689 (breaking):** Program wire moves to format version 2 (`decodeClientEffect` covers eight arms including `Print` and `Confirm`; `Confirm` remains a documented no-op on the bounded path).
+- **Phase 1744 (additive, rode 0.5.0):** `SignedEnvelope` module beside `Demanded` and two functions on `ServerDemanded`.
+- **Phase 1742 (additive, rode 0.5.0):** `DenialDetector` module and shared demanded-capability enumeration on `ServerDemanded`.
+
+## 0.4.0 (`v0.4.0`)
+
+- **Breaking:** UI-tier action union widened (`Navigate` route becomes a text source with browsing-context target; two new cases including `Focus`); UI-tier floor raised to `0.78.1`; `Confirm` remains a documented no-op on the bounded path.
+
+## 0.2.0 (`v0.2.0`)
+
+- **Additive + substrate floor raise:** `Fuaran.Program.Bounded` gained channel connection and out-of-band apply entry point; UI-tier floor moved from `0.46.0` to `0.70.0` (clipboard payload widened to `TextSource`).
