@@ -469,13 +469,17 @@ module ProgramWire =
 
     /// A value carried as its canonical TEXT in a string member: the shape a
     /// state witness chooses when it nests ops as the strings its stream
-    /// writes. Read strictly through `codec`, as the value itself would be.
+    /// writes. Read strictly through `codec` under `WireLimits.readOptions`
+    /// (§2.10), as the value itself would be.
     let embedded (codec: Codec<'T>) : Codec<'T> =
         { Write = fun value -> codec.Write value |> Result.map (render >> JStr)
           ReadAll =
             fun json ->
                 match json with
-                | JStr text -> Codec.read codec text
+                | JStr text ->
+                    match Decoder.parse WireLimits.readOptions text with
+                    | Error e -> Error [ e ]
+                    | Ok inner -> codec.ReadAll inner
                 | other -> Error [ Decoder.wrongKind "string" other ]
           Schema = JObj [ "contentMediaType", JStr "application/json"; "type", JStr "string" ] }
 

@@ -2190,159 +2190,88 @@ module Demanded =
         |> Option.bind (List.tryFind (fun (k, _) -> k = name))
         |> Option.map snd
 
-    /// The strict read, its refusal in the parser's classified form. Core 0.39
-    /// (Phase 519) reports the depth cap as a limit breach rather than as a
-    /// malformed text; this lifts it back to the classified error, with the
-    /// sentence and position the parser gave it before, so no refusal a reader
-    /// here returns moved a byte. `ReadOptions.strict` carries the depth cap and
-    /// no other bound, so the depth breach is the only one it can answer.
-    let internal readStrict (text: string) : Result<Fuaran.Core.JVal, Fuaran.Core.JsonError> =
-        match Fuaran.Core.Json.read Fuaran.Core.ReadOptions.strict text with
-        | Ok value -> Ok value
-        | Error(Fuaran.Core.JsonRefusal.Malformed err) -> Error err
-        | Error(Fuaran.Core.JsonRefusal.LimitExceeded breach) ->
-            Error
-                { Position = breach.Position
-                  Message = "max nesting depth " + string breach.Declared + " exceeded"
-                  Kind = Fuaran.Core.MaxDepthExceeded }
-
     /// The upper bound on member-nulls this reader will erase before refusing.
     ///
-    /// A well-formed document carries exactly one — the server tier's absence
-    /// marker. The bound exists because each erasure costs a re-parse, so an
-    /// untrusted document full of nulls would otherwise buy quadratic work for
-    /// the length of the input.
+    /// A well-formed document carries at most one — the server tier's absence
+    /// marker.
     [<Literal>]
     let private MaxErasedNulls = 8
 
-    /// The text with the member whose value is the `null` token at `position`
-    /// removed, or `None` where that position is not a member's value.
+    /// Parse a demanded document through Core's lossless `JDoc` AST and erase
+    /// object-member `null` values to absence in one walk (Phase 3039, D95).
     ///
-    /// A member spelled `null` IS an absent member: `{"a":null}` reads exactly as
-    /// `{}`. That is not a rule invented here — it is the wire's own read policy
-    /// for the token. Every OTHER
-    /// position is refused rather than erased, on the policy's own reasoning:
-    /// a bare root would make the whole document vanish and an array element
-    /// would silently renumber every later index, so neither has an absence to
-    /// erase to.
-    ///
-    /// It is driven BY THE PARSER and never by scanning for a token — the parser
-    /// reports the position of the first null it meets and this rewrites at
-    /// exactly that position or gives up — so a `null` inside a string value is
-    /// structurally out of reach.
-    ///
-    /// **Why this stays, now that the parser has the policy of its own.** The
-    /// pinned wire tier carries a null-tolerant read (`Json.parseTolerantOfNull`,
-    /// `NullPolicy.EraseMemberNull`) which erases member-nulls at every depth —
-    /// strictly better erasure than this does. What it does not do is SAY WHICH
-    /// MEMBERS it erased, and that report is the whole reason this exists: under
-    /// the tolerant read `{"server":null}` and a document with no `server` member
-    /// at all parse to the same value, so the reader below could no longer tell a
-    /// walk that did not run from a document that does not describe this version.
-    /// The policy's arrival was expected to retire this; measured, it is necessary
-    /// and not sufficient. Retiring it means the tier reporting its erasures, or
-    /// this document carrying the tier's absence as something other than `null` —
-    /// and the second is a wire change with a version, not a cleanup.
-    let private eraseMemberNullAt (text: string) (position: int) : (string * string) option =
-        let isWs (c: char) =
-            c = ' ' || c = '\t' || c = '\n' || c = '\r'
-
-        let rec backOverWs (i: int) =
-            if i >= 0 && isWs text[i] then backOverWs (i - 1) else i
-
-        let rec fwdOverWs (i: int) =
-            if i < text.Length && isWs text[i] then
-                fwdOverWs (i + 1)
-            else
-                i
-
-        /// The opening quote of the key whose closing quote is before `i`. A
-        /// quote opens the string only when an EVEN number of backslashes
-        /// precedes it, so a key carrying an escaped quote is walked correctly.
-        let rec keyStart (i: int) =
-            if i < 0 then
-                None
-            elif text[i] = '"' then
-                let rec slashes (j: int) (n: int) =
-                    if j >= 0 && text[j] = '\\' then
-                        slashes (j - 1) (n + 1)
-                    else
-                        n
-
-                if slashes (i - 1) 0 % 2 = 0 then
-                    Some i
-                else
-                    keyStart (i - 1)
-            else
-                keyStart (i - 1)
-
-        if
-            position < 0
-            || position + 4 > text.Length
-            || text.Substring(position, 4) <> "null"
-        then
-            None
-        else
-            let colon = backOverWs (position - 1)
-
-            let keyEnd =
-                if colon >= 0 && text[colon] = ':' then
-                    backOverWs (colon - 1)
-                else
-                    -1
-
-            if keyEnd < 0 || text[keyEnd] <> '"' then
-                None
-            else
-                match keyStart (keyEnd - 1) with
-                | None -> None
-                | Some ks ->
-                    let key = text.Substring(ks + 1, keyEnd - ks - 1)
-                    let before = backOverWs (ks - 1)
-
-                    if before < 0 then
-                        None
-                    elif text[before] = ',' then
-                        // Drop the separating comma with the member it introduced.
-                        Some(text.Substring(0, before) + text.Substring(position + 4), key)
-                    elif text[before] = '{' then
-                        // First member: drop the comma that FOLLOWS it, if any.
-                        let after = fwdOverWs (position + 4)
-
-                        if after < text.Length && text[after] = ',' then
-                            Some(text.Substring(0, ks) + text.Substring(after + 1), key)
-                        else
-                            Some(text.Substring(0, ks) + text.Substring(position + 4), key)
-                    else
-                        None
-
-    /// Parse a demanded document, erasing member-nulls to absence. The second
-    /// component is the keys so erased, so the one member whose absence is a
-    /// FACT rather than a defect can be told from a member that is simply
-    /// missing.
+    /// Parsing through `JDoc.read` enforces `DuplicateMember` across all keys
+    /// (including null-valued and JSON-escaped keys), decodes JSON string
+    /// escapes on member names, and enforces the strict depth cap in one pass.
+    /// The second component is the path-qualified names of erased members
+    /// (`"server"` at the root, `"a.b"` when nested), so a top-level absent
+    /// tier (`"server": null`) is distinguishable from both a missing member
+    /// and a nested member that happens to share the name. Bare root `null`
+    /// and array-element `null` remain `NotJson`.
     let internal parseDocument (json: string) : Result<Fuaran.Core.JVal * string list, DemandedDecodeFailure> =
-        let notJson (err: Fuaran.Core.JsonError) =
-            failWith DemandedDefect.NotJson None "" (err.Message + " at position " + string err.Position)
+        if isNull json then
+            failWith DemandedDefect.NotJson None "" "the document is null"
+        else
+            match Fuaran.Core.JDoc.read Fuaran.Core.ReadOptions.strict.Limits json with
+            | Error err -> failWith DemandedDefect.NotJson None "" (Fuaran.Core.DecodeError.render err)
+            | Ok doc ->
+                let erased = ResizeArray<string>()
 
-        let rec go (text: string) (erased: string list) =
-            match readStrict text with
-            | Ok value -> Ok(value, List.rev erased)
-            | Error err when err.Kind = Fuaran.Core.NullNotRepresentable ->
-                if List.length erased >= MaxErasedNulls then
-                    failWith
-                        DemandedDefect.NotJson
-                        None
-                        ""
-                        ("the document carries more than "
-                         + string MaxErasedNulls
-                         + " members spelled null; this document declares one")
-                else
-                    match eraseMemberNullAt text err.Position with
-                    | Some(rewritten, key) -> go rewritten (key :: erased)
-                    | None -> notJson err
-            | Error err -> notJson err
+                let rec strip
+                    (path: string)
+                    (node: Fuaran.Core.JDoc)
+                    : Result<Fuaran.Core.JDoc, DemandedDecodeFailure> =
+                    match node with
+                    | Fuaran.Core.DNull ->
+                        failWith
+                            DemandedDefect.NotJson
+                            None
+                            ""
+                            "null is not representable at the document root or inside an array"
+                    | Fuaran.Core.DBool _
+                    | Fuaran.Core.DNum _
+                    | Fuaran.Core.DStr _ -> Ok node
+                    | Fuaran.Core.DArr items ->
+                        let rec walkItems (i: int) (acc: Fuaran.Core.JDoc list) (rest: Fuaran.Core.JDoc list) =
+                            match rest with
+                            | [] -> Ok(Fuaran.Core.DArr(List.rev acc))
+                            | item :: tail ->
+                                match strip (at path i) item with
+                                | Error e -> Error e
+                                | Ok clean -> walkItems (i + 1) (clean :: acc) tail
 
-        go json []
+                        walkItems 0 [] items
+                    | Fuaran.Core.DObj fields ->
+                        let rec walkFields
+                            (acc: (string * Fuaran.Core.JDoc) list)
+                            (rest: (string * Fuaran.Core.JDoc) list)
+                            =
+                            match rest with
+                            | [] -> Ok(Fuaran.Core.DObj(List.rev acc))
+                            | (k, Fuaran.Core.DNull) :: tail ->
+                                if erased.Count >= MaxErasedNulls then
+                                    failWith
+                                        DemandedDefect.NotJson
+                                        None
+                                        ""
+                                        ("the document carries more than "
+                                         + string MaxErasedNulls
+                                         + " members spelled null; this document declares one")
+                                else
+                                    erased.Add(child path k)
+                                    walkFields acc tail
+                            | (k, v) :: tail ->
+                                match strip (child path k) v with
+                                | Error e -> Error e
+                                | Ok clean -> walkFields ((k, clean) :: acc) tail
+
+                        walkFields [] fields
+
+                strip "" doc
+                |> Result.bind (fun clean ->
+                    match Fuaran.Core.JDoc.toJVal clean with
+                    | Ok value -> Ok(value, List.ofSeq erased)
+                    | Error err -> failWith DemandedDefect.NotJson None "" (Fuaran.Core.DecodeError.render err))
 
     // ─── member readers ──────────────────────────────────────────────────────
 
@@ -2899,18 +2828,9 @@ module Demanded =
                     // FACTS rather than degrees of the same one. An object is a
                     // walk that ran; `null` — erased to absence above — is a
                     // walk that did not; and a member that is simply gone is a
-                    // document this version does not describe.
-                    //
-                    // The one residue: an erased null tells this reader its KEY
-                    // and not its depth, so a nested member also named `server`
-                    // spelled `null`, in a document that omits the top-level
-                    // one, would be read as the tier's absence. It is recorded
-                    // rather than closed, and the route once expected to close
-                    // it does not: the pinned wire tier now HAS its own
-                    // null-erasing read policy, and adopting it loses the
-                    // erased-key report these three readings rest on — see the
-                    // note on `eraseMemberNullAt`. Closing it means the tier
-                    // reporting WHERE it erased, not merely THAT it does.
+                    // document this version does not describe. `parseDocument`
+                    // records path-qualified names (Phase 3039, D95), so only a
+                    // top-level `"server": null` matches `"server"`.
                     match memberOf "server" root with
                     | Some(Fuaran.Core.JObj _ as tier) ->
                         decodeServer v "server" tier
