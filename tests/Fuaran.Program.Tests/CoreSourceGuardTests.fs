@@ -40,9 +40,10 @@ let tests =
               // that DOES fold stages.
               Expect.isNonEmpty (stageMatches "Handler.fs") "the scan finds stage arms where stage arms exist"
 
-              Expect.isEmpty
-                  (stageMatches "Durable.fs")
-                  "and none in the second interpreter: it journals effects, it does not re-fold stages"
+              for file in [ "DurableReplay.fs"; "DurableCompensation.fs"; "Durable.fs" ] do
+                  Expect.isEmpty
+                      (stageMatches file)
+                      $"and none in {file}: the durable interpreter journals effects, it does not re-fold stages"
 
               Expect.isTrue
                   (System.IO.File.ReadAllText(System.IO.Path.Combine(sources, "Durable.fs")).Contains "Handler.run")
@@ -85,7 +86,13 @@ let tests =
                   "the scan finds a product name where one exists"
 
               let offenders =
-                  [ for file in [ "Journal.fs"; "Facets.fs"; "Durable.fs" ] do
+                  [ for file in
+                        [ "Journal.fs"
+                          "JournalStore.fs"
+                          "Facets.fs"
+                          "DurableReplay.fs"
+                          "DurableCompensation.fs"
+                          "Durable.fs" ] do
                         for vendor in scan (System.IO.File.ReadAllText(System.IO.Path.Combine(sources, file))) do
                             yield file + ": " + vendor ]
 

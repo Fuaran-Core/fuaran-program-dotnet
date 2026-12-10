@@ -42,6 +42,8 @@
     <Compile Include="Journal.fs" />
     <Compile Include="JournalStore.fs" />
     <Compile Include="Facets.fs" />
+    <Compile Include="DurableReplay.fs" />
+    <Compile Include="DurableCompensation.fs" />
     <Compile Include="Durable.fs" />
     <!-- The denial detector, appended after the durable tier because it reaches
          BOTH of the things it joins: the effect registry's denial sink above,
