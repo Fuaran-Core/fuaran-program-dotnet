@@ -7598,3 +7598,85 @@ lock to avoid re-entrancy deadlocks while eliminating lost updates and duplicate
 **Class.** Additive (`JournalStore.MaxHeldRuns` and `JournalStore.MaxReleasedRuns` literals); no existing public
 signature or union/record shape changes. The D87 §5 behaviour amendment and file-journal integrity format ride the
 open draft slot `0.19.0`; `<Version>` does not move.
+
+## D96 — O(E) indexed durable replay and journal scans, local gate parallelisation under 120 s, mega-file decomposition and trimmed Directory.Build.props (2026-12-10)
+
+**2026-12-10. Phase 3042.**
+
+**Context.** After Phase 3039 (`b6e9081`), `Durable.runGuardedAt` re-ran `Journal.current` and linear scans
+(`Journal.stepOf`, `capabilityOf`, `subjectOf`) on every step — yielding `O(E^2)` replay time on large journals and
+`O(E^3)` worst-case scans in standing-condition pinning (`pinned`) and exit compensation (`compensateOwed`), while
+`Journal.resumableWhere` (`retryable`/`indeterminate`) and `Durable.completedRecords` (`findings`/`derivations`) were
+also `O(E^2)`. In addition, `Demanded.fs` (3,058 lines, 170 KB), `Durable.fs` (2,996 lines, 157 KB) and `Journal.fs`
+(2,246 lines, 107 KB) combined separable concerns into >100 KB files; `Directory.Build.props` stood at 335 lines due
+to archived release-note comments; and the full local verification gate (`run.ps1`) ran sequentially in 188.75 s cold.
+
+**Premise check at take (`b6e9081`, all 5 held; premise 2 sharpened):**
+- **Durable replay (`b6e9081` baseline, `bench-replay.fsx`):**
+  - 500 steps (1,001 events): first run 1.12 ms, replay **77.85 ms**, `Journal.indeterminate` 22.98 ms
+  - 1,000 steps (2,001 events): first run 2.27 ms, replay **166.51 ms**, `Journal.indeterminate` 61.02 ms
+  - 2,000 steps (4,001 events): first run 5.90 ms, replay **467.20 ms**, `Journal.indeterminate` 194.57 ms
+  - 5,000 steps (10,001 events): first run 16.25 ms, replay **1,542.27 ms** (~95x slower than first run), `Journal.indeterminate` **405.27 ms**
+- **Full gate baseline (`b6e9081`, cold `pwsh -NoProfile -File run.ps1`):** **188.75 s** total
+  (`dotnet tool restore` 4.31 s, `fantomas` 3.10 s, `check-pins.ps1` 2.64 s, `dotnet build Fuaran.Program.slnx` 53.80 s,
+  `Fuaran.Program.Bench` 13.78 s, `Fuaran.Program.Bounded.Tests` 15.74 s, `Fuaran.Program.Tests` 41.80 s,
+  `Fable/node` parity leg 52.74 s).
+
+**1. O(E) indexed durable replay, journal scans, pinning and compensation (`Journal.fs`, `DurableReplay.fs`, `DurableCompensation.fs`).**
+- `Journal.JournalIndex` (internal, `Journal.fs`) builds a single `Dictionary<int, IndexedStep>` over
+  `Journal.current entries` in one `O(E)` pass using `Journal.advanceStep` (proven equivalent to newest-first
+  `Journal.stepOf`, and pinned across 200 randomised adversarial phase sequences in `DurableReplayPerfTests.fs`),
+  supporting `O(1)` `StepOf`, `CapabilityOf`, `SubjectOf`, `IsComplete` and `O(1)` `RecordFellCheck` voiding.
+  `Journal.resumableWhere` (`retryable` / `indeterminate`) and `DurableReplay.completedRecords` (`findings` /
+  `derivations`) now build one `JournalIndex` rather than rescanning per step.
+- `DurableReplay.ReplaySession` precomputes `maxPinningStep` once over `JournalIndex` so `pinned step` reduces from
+  `O(E^2)` per step (`O(E^3)` total) to `O(1)` (`maxPinningStep > step`).
+- `DurableCompensation.compensateOwed` indexes `maxCompletedByCapSubj` and `firstCompensateBySubj` in one `O(S)` pass
+  over `JournalIndex`, reducing discharge checks and ordinal lookup from `O(E^3)` to `O(E)`.
+- **Post-change measured timings (`bench-replay.fsx`, same harness):**
+  - 500 steps (1,001 events): replay **1.66 ms** (46.9x faster), `indeterminate` **0.40 ms** (57.5x)
+  - 1,000 steps (2,001 events): replay **4.35 ms** (38.3x faster), `indeterminate` **0.76 ms** (80.3x)
+  - 2,000 steps (4,001 events): replay **7.94 ms** (58.8x faster), `indeterminate` **1.77 ms** (109.9x)
+  - 5,000 steps (10,001 events): replay **19.91 ms** (**77.5x faster**), `indeterminate` **5.40 ms** (**75.0x faster**)
+- All five regression tests in `tests/Fuaran.Program.Tests/DurableReplayPerfTests.fs` (equivalence over 200 random
+  journals, 10,001-event replay, 10,000-event `indeterminate`/`retryable`, 2,000-read standing-condition pinning and
+  1,000-declaration exit compensation) pass in ~130 ms total.
+
+**2. Cohesive module decomposition with 100% public API compatibility.**
+All extracted files keep the exact same namespace (`Fuaran.Program.Bounded` or `Fuaran.Program.Server`), type/module
+names, signatures and Fable portability (`Demanded` forwards public/internal codec symbols to `internal DemandedParser`):
+- `src/Fuaran.Program.Bounded/Demanded.fs` (3,058 lines, 170 KB) ->
+  `ArgumentPolicy.fs` (495 lines, 28.1 KB) + `DemandedParser.fs` (1,550 lines, 82.0 KB) + `Demanded.fs` (1,096 lines, 54.6 KB).
+- `src/Fuaran.Program.Server/Journal.fs` (2,246 lines, 107 KB) ->
+  `Journal.fs` (1,538 lines, 77.2 KB) + `JournalStore.fs` (823 lines, 39.9 KB).
+- `src/Fuaran.Program.Server/Durable.fs` (2,996 lines, 157 KB) ->
+  `DurableReplay.fs` (1,021 lines, 46.7 KB) + `DurableCompensation.fs` (256 lines, 10.8 KB) + `Durable.fs` (1,767 lines, 94.4 KB).
+- `tests/Fuaran.Program.Tests/CoreSourceGuardTests.fs` extends its structural guards (`no second stage fold` and
+  `no contract surface names an engine`) to scan `JournalStore.fs`, `DurableReplay.fs` and `DurableCompensation.fs`
+  beside `Journal.fs`, `Facets.fs` and `Durable.fs`, while `Handler.runPlannedAt` remains in `Durable.fs`.
+
+**3. Local gate optimisation under 120 s (`run.ps1`, delivered via operator-commit patch `run-ps1.patch`).**
+- Overlaps the read-only `tools/check-pins.ps1` preflight with `dotnet tool restore` + `dotnet fantomas src tests`.
+- Builds `Fuaran.Program.slnx` once, runs `Sync-InRepoAssemblies` (SHA-256 verification and refresh of every in-repo
+  library `.dll`/`.pdb` across all test runner `bin/` directories in ~10 ms — closing the transitive-copy staleness
+  hazard documented in `run.ps1` without per-runner MSBuild overhead), and executes all three `.NET` test runners
+  (`Bench`, `Bounded.Tests`, `Tests`) and the Fable/node parity leg (preserving `--noCache`) in parallel, emitting each
+  leg's complete output verbatim in deterministic original order.
+- **Measured timings (same tree, full lane, zero checks dropped):**
+  - Cold baseline (`b6e9081`, unmodified `run.ps1`): **188.75 s**
+  - Optimised `run.ps1` (warm): **76.91 s** (exit 0: 18 + 824 Expecto tests, Bench, Fable `--noCache` + node)
+  - Optimised `run.ps1` (cold, after removing all `bin/`, `obj/` and Fable `output/`): **54.89 s** (3.44x speedup;
+    restore+fantomas||pins 2.29 s, full cold build 22.90 s, parallel tests+Fable 29.70 s)
+- **Falsifier probe:** Perturbing `BoundedActions.halted` (`Halted = true` -> `false`, signature-preserving IL body
+  change two hops below `Fuaran.Program.Tests`) and running optimised `run.ps1 -Lane fast -SkipFormat -SkipPins` failed
+  red immediately (exit 1 on the bounded-fold oracle/parity suite), confirming no stale transitive assembly is served.
+
+**4. `Directory.Build.props` trim (`CHANGELOG.md`).**
+Archived release-note comments (`0.2.0` through `0.19.0` draft notes) moved verbatim in summary form to `CHANGELOG.md`
+(103 lines); `Directory.Build.props` trimmed from **335 lines to 21 lines** while preserving `<Version>0.19.0</Version>`,
+`<WarningsAsErrors>FS0025;$(WarningsAsErrors)</WarningsAsErrors>`, `<FuaranRestorePath>public</FuaranRestorePath>` and
+every MSBuild property verbatim.
+
+**Class.** Non-breaking internal refactor and performance optimisation (`JournalIndex`, `DemandedParser`, `DurableReplay`
+and `DurableCompensation` are `internal`; all public types, modules, literals and signatures keep their exact names and
+shapes). Rides the open draft slot `0.19.0`; `<Version>` does not move.
