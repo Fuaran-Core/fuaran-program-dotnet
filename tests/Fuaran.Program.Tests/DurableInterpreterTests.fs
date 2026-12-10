@@ -2616,7 +2616,13 @@ let private compensation =
                       twoTakes
 
               Expect.equal (List.ofSeq order) [ "drop-hold"; "release-claim" ] "last declared first"
-              Expect.equal outcome.Compensated [ 5; 6 ] "both ran, the refused one included"
+              Expect.equal outcome.Compensated [ 5 ] "only the succeeded compensation is marked compensated (D95)"
+
+              Expect.equal
+                  outcome.Uncompensated
+                  [ "release-claim" ]
+                  "the permanently refused compensation is preserved as uncompensated (D95)"
+
               Expect.isFalse outcome.Outcome.Committed "the outcome is the verify's refusal"
 
               Expect.contains
@@ -2624,7 +2630,9 @@ let private compensation =
                   "6 Compensate release-claim@1 refused"
                   "the compensation's refusal is recorded"
 
-              Expect.isTrue (Journal.isComplete (journal.Read "inv")) "a refused compensation has run"
+              Expect.isFalse
+                  (Journal.isComplete (journal.Read "inv"))
+                  "a permanently refused compensation leaves the run open (D95)"
           }
           test "a compensation left undecided refuses the resume, naming it, until the host reconciles it" {
               let world = World()

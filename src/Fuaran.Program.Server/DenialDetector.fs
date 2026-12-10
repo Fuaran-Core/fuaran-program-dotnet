@@ -272,6 +272,7 @@ module DenialDetector =
     /// same reason, as `Controls.apply`'s own wrapping.
     let watching (detector: DenialDetector) (registry: ServerEffectRegistry) : ServerEffectRegistry =
         let threshold = max 1 detector.Threshold
+        let gate = obj ()
         let mutable outside = 0
         let mutable ordinary = 0
         // Reverse order, deduplicated only when a pattern is built — a denial
@@ -281,35 +282,51 @@ module DenialDetector =
         let onDenied (denial: ServerEffectDenial) =
             registry.OnDenied denial
 
-            match classify detector denial with
-            | DenialClass.Ordinary -> ordinary <- ordinary + 1
-            | DenialClass.EnvelopeOutside ->
-                outside <- outside + 1
-                reached <- capabilityOf denial :: reached
+            let breached =
+                lock gate (fun () ->
+                    match classify detector denial with
+                    | DenialClass.Ordinary ->
+                        if ordinary < System.Int32.MaxValue then
+                            ordinary <- ordinary + 1
 
-                if outside >= threshold then
-                    let pattern =
-                        { Session = detector.Controls.Scope
-                          Threshold = threshold
-                          EnvelopeOutside = outside
-                          Ordinary = ordinary
-                          Capabilities = reached |> List.distinct |> List.sort }
+                        None
+                    | DenialClass.EnvelopeOutside ->
+                        if outside < System.Int32.MaxValue then
+                            outside <- outside + 1
 
-                    // The report, before any action and under either response —
-                    // warn first, so report-only and suspending modes agree
-                    // about what was seen and differ only in what was done.
-                    detector.OnPattern pattern
+                        reached <- capabilityOf denial :: reached
 
-                    match detector.Response with
-                    | DenialResponse.ReportOnly -> ()
-                    | DenialResponse.Suspend ->
-                        detector.MidStage()
-                        |> Controls.suspendMidStage detector.Actor (DenialPattern.describe pattern)
-                        |> DurableControls.record detector.Controls
-                        |> ignore
+                        if outside >= threshold then
+                            let pattern =
+                                { Session = detector.Controls.Scope
+                                  Threshold = threshold
+                                  EnvelopeOutside = outside
+                                  Ordinary = ordinary
+                                  Capabilities = reached |> List.distinct |> List.sort }
 
-                    // The window is consumed, not latched — see the header.
-                    outside <- 0
-                    reached <- []
+                            // The window is consumed atomically before callbacks run,
+                            // so concurrent denials start a fresh window without lost
+                            // counts or duplicate breach reports.
+                            outside <- 0
+                            reached <- []
+                            Some pattern
+                        else
+                            None)
+
+            match breached with
+            | None -> ()
+            | Some pattern ->
+                // The report, before any action and under either response —
+                // warn first, so report-only and suspending modes agree
+                // about what was seen and differ only in what was done.
+                detector.OnPattern pattern
+
+                match detector.Response with
+                | DenialResponse.ReportOnly -> ()
+                | DenialResponse.Suspend ->
+                    detector.MidStage()
+                    |> Controls.suspendMidStage detector.Actor (DenialPattern.describe pattern)
+                    |> DurableControls.record detector.Controls
+                    |> ignore
 
         { registry with OnDenied = onDenied }

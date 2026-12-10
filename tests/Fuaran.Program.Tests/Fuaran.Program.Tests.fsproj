@@ -110,6 +110,8 @@
     <Compile Include="StaticDischargeSamples.fs" />
     <Compile Include="StaticDischarge.fs" />
     <Compile Include="StaticDischargeTests.fs" />
+    <!-- Phase 3039 (D95): fail-closed hardening regressions. -->
+    <Compile Include="HardeningRegressionTests.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>
   <ItemGroup>

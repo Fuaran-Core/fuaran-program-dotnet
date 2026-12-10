@@ -1055,33 +1055,51 @@ module WindowCounter =
                 members |> List.tryFind (fun (k, _) -> k = name) |> Option.map snd
 
             match field "since", field "count", field "quantitySince", field "quantity", field "last" with
-            | Some since, Some(Fuaran.Core.JInt count), Some quantitySince, Some quantity, Some last ->
+            | Some since, Some(Fuaran.Core.JInt count), Some quantitySince, Some quantity, Some last when count >= 0 ->
                 readInstant since
                 |> Result.bind (fun since ->
                     readInstant quantitySince
                     |> Result.bind (fun quantitySince ->
                         readInstant quantity
                         |> Result.bind (fun quantity ->
-                            (match last with
-                             | Fuaran.Core.JObj [] -> Ok None
-                             | other -> readInstant other |> Result.map Some)
-                            |> Result.map (fun last ->
-                                { Since = since
-                                  Count = count
-                                  QuantitySince = quantitySince
-                                  Quantity = quantity
-                                  Last = last }))))
+                            if quantity < 0L then
+                                Error "window-counter-malformed"
+                            else
+                                (match last with
+                                 | Fuaran.Core.JObj [] -> Ok None
+                                 | other -> readInstant other |> Result.map Some)
+                                |> Result.map (fun last ->
+                                    { Since = since
+                                      Count = count
+                                      QuantitySince = quantitySince
+                                      Quantity = quantity
+                                      Last = last }))))
             | _ -> Error "window-counter-malformed"
         | _ -> Error "window-counter-malformed"
 
 module WindowedLimits =
 
+    let private i128 (x: int64) : System.Int128 = System.Int128.op_Implicit x
+
+    /// Saturating `int64` addition: refuses wrap-around past either end of the
+    /// 64-bit signed range.
+    let private saturatingAdd64 (a: int64) (b: int64) : int64 =
+        let total = i128 a + i128 b
+
+        if total > i128 System.Int64.MaxValue then
+            System.Int64.MaxValue
+        elif total < i128 System.Int64.MinValue then
+            System.Int64.MinValue
+        else
+            int64 total
+
     /// A window that began at `since` is still OPEN at `now`. Fixed windows,
     /// anchored at the first admission: the window does not slide, and it
     /// rolls over the instant `now - since` reaches the declared length. A
     /// clock that ran backwards reads as "still inside", the conservative
-    /// side. Model: `within`.
-    let private within (since: int64) (window: int) (now: int64) : bool = now - since < int64 window
+    /// side. Evaluated in `Int128` so extreme timestamps never wrap. Model: `within`.
+    let private within (since: int64) (window: int) (now: int64) : bool =
+        i128 now - i128 since < i128 (int64 window)
 
     /// The count window as the decision sees it: the open one, or a fresh one
     /// beginning now. Model: `count_window`.
@@ -1103,7 +1121,9 @@ module WindowedLimits =
     /// when every clause admits does the counter move, by one admission, by
     /// `quantity`, to `now`. Pure, so a replay that re-reads the same clock
     /// and counter decides the same; the durable interpreter serves the
-    /// recorded decision rather than trusting even that. Model: `decide`.
+    /// recorded decision rather than trusting even that. Exact wider-width
+    /// comparisons and saturating updates ensure arithmetic never wraps to
+    /// admit past a cap. Model: `decide`.
     let decide
         (limit: Fuaran.Program.Bounded.WindowedLimit)
         (now: int64)
@@ -1112,7 +1132,7 @@ module WindowedLimits =
         : WindowDecision =
         let dwellAdmits =
             match limit.Dwell, counter.Last with
-            | Some dwell, Some last -> now - last >= int64 dwell
+            | Some dwell, Some last -> i128 now - i128 last >= i128 (int64 dwell)
             | _ -> true
 
         let since, count =
@@ -1128,16 +1148,20 @@ module WindowedLimits =
         match limit.Dwell, limit.Count, limit.Quantity with
         | Some dwell, _, _ when not dwellAdmits ->
             WindowDecision.Refused(Fuaran.Program.Bounded.ServerConstraintDefect.WithinDwell dwell)
-        | _, Some(cap, window), _ when count + 1 > cap ->
+        | _, Some(cap, window), _ when int64 count + 1L > int64 cap ->
             WindowDecision.Refused(Fuaran.Program.Bounded.ServerConstraintDefect.OverWindow(cap, window))
-        | _, _, Some(argument, cap, window) when sum + quantity > int64 cap ->
+        | _, _, Some(argument, cap, window) when i128 sum + i128 quantity > i128 (int64 cap) ->
             WindowDecision.Refused(Fuaran.Program.Bounded.ServerConstraintDefect.OverQuantity(argument, cap, window))
         | _ ->
             WindowDecision.Admitted
                 { Since = since
-                  Count = count + 1
+                  Count =
+                    if count = System.Int32.MaxValue then
+                        System.Int32.MaxValue
+                    else
+                        count + 1
                   QuantitySince = quantitySince
-                  Quantity = sum + quantity
+                  Quantity = saturatingAdd64 sum quantity
                   Last = Some now }
 
 // ============================================================================

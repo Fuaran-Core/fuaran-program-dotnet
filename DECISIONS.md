@@ -7541,3 +7541,60 @@ performed); the two controls pass on both.
 **Class.** No union case, record field, member or signature moves; the change is a behaviour a consumer can
 observe. It RIDES `0.19.0`, which is untagged and whose class is already breaking; `<Version>` does not move and
 `STABILITY.md` appends to that entry.
+
+## D95 — Windowed limits, demanded JSON parsing, embedded wire codecs, durable compensations, file journal stores and denial detection fail closed: wider-width/saturating limit arithmetic and non-negative counters; `JDoc` AST null erasure preserving `DuplicateMember` and escaped keys; `WireLimits` enforced on `ProgramWire.embedded`; permanently-refused compensations preserved in `Uncompensated` rather than marked compensated (amends D87 §5); bounded `JournalStore.file` process caches with per-line SHA-256 hash-chain and invocation verification; lock-synchronised `DenialDetector.watching` (2026-12-10)
+
+**2026-12-10. Phase 3039.**
+
+**Context.** Six fail-open edges were identified across `Fuaran.Program.Bounded` and `Fuaran.Program.Server`:
+unchecked `int32`/`int64` arithmetic in `WindowedLimits.decide` and unguarded negative counters in
+`WindowCounter.decode`; raw-string slicing in `Demanded.parseDocument` (`eraseMemberNullAt`) that bypassed
+`DuplicateMember` checks and failed to decode JSON-escaped keys; missing `WireLimits` enforcement on
+`ProgramWire.embedded`; `Durable.compensateOwed` marking permanently-refused compensations in
+`DurableOutcome.Compensated` and sealing the run complete; unbounded process-wide `held`/`released` caches and
+unverified lines in `JournalStore.file`; and unsynchronised mutable counter state in `DenialDetector.watching`.
+
+**The premises, checked first, and all held.** Every defect reproduced red-before-green in
+`HardeningRegressionTests.fs` (14/14 initial regression tests failed on the unpatched tree before the fixes).
+
+**1. Windowed limits (`ServerEffect.fs`).** `WindowCounter.decode` now rejects negative `count` or negative
+`quantity` as `window-counter-malformed`, aligning production with the `nat` fields in `proofs/EffectGate.fst`.
+`WindowedLimits.decide` evaluates timestamp differences (`now - since`, `now - last`) and quantity sums
+(`sum + quantity`) in `System.Int128` and count caps (`int64 count + 1L > int64 cap`) in `int64`, with saturating
+updates on admission, so extreme timestamps or counts never wrap to admit past a limit.
+
+**2. Demanded JSON parsing (`Demanded.fs`).** The raw-string slicing helper `eraseMemberNullAt` and single-caller
+`readStrict` are removed. `Demanded.parseDocument` parses once through `Fuaran.Core.JDoc.read` under
+`ReadOptions.strict.Limits`, walks the AST to erase object-member `DNull` entries (recording path-qualified member
+names up to `MaxErasedNulls` and refusing root or array-item `null` as `NotJson`), and converts to `JVal` via
+`JDoc.toJVal`. This enforces `DuplicateMember` across all keys (including null-valued and JSON-escaped keys),
+decodes JSON escapes on member names, and prevents a nested `server: null` from spoofing a missing top-level
+`server` tier.
+
+**3. Embedded wire codecs (`ProgramWire.fs`).** `ProgramWire.embedded` parses embedded text through
+`Decoder.parse WireLimits.readOptions` before calling `codec.ReadAll`, enforcing all five §2.10 limits on embedded
+payloads and mapping breaches to `RefusalClass.LimitExceeded`.
+
+**4. Durable compensation failure preservation (`Durable.fs`, amends D87 §5).** In `Durable.compensateOwed`, only a
+compensation that completes (`Ok _`) is added to `DurableOutcome.Compensated`. A retryable refusal or indeterminate
+step stays in `Retryable` / `Indeterminate` as before; a permanent (non-retryable) refusal is recorded in the
+journal as `Refused` as before, is NOT added to `Compensated`, is preserved in `DurableOutcome.Uncompensated`, and
+withholds the invocation completion marker so the run stays open rather than being silently retired as compensated.
+
+**5. File journal store bounds and integrity (`Journal.fs`).** `JournalStore.file` bounds process-wide `held`
+handles at `JournalStore.MaxHeldRuns` (4096, failing closed with `HoldUnavailable` when full rather than dropping
+active holds) and `released` tombstones at `JournalStore.MaxReleasedRuns` (4096, pruning retired journals first and
+evicting oldest entries while keeping queue memory bounded). Every line on disk is written as
+`<sha256-hex>\t<canonical-json>\n`, hash-chained from a run-scoped genesis digest (`fuaran-journal-v1\n<run>`).
+`readHeld` verifies every line's digest, chain link, JSON/journal decode, and exact `entry.Invocation = run` match
+(raising `InvalidDataException` instead of silently filtering foreign entries); `appendHeld` trims torn tails and
+reads the tip digest in bounded backward chunks, failing closed on a damaged tail.
+
+**6. Denial-detector concurrency (`DenialDetector.fs`).** `DenialDetector.watching` guards `outside`, `ordinary`
+and `reached` under a per-watcher lock, atomically snapshots and consumes the breach window inside the lock, and
+invokes `registry.OnDenied`, `detector.OnPattern`, `detector.MidStage` and `DurableControls.record` outside the
+lock to avoid re-entrancy deadlocks while eliminating lost updates and duplicate breach reports.
+
+**Class.** Additive (`JournalStore.MaxHeldRuns` and `JournalStore.MaxReleasedRuns` literals); no existing public
+signature or union/record shape changes. The D87 §5 behaviour amendment and file-journal integrity format ride the
+open draft slot `0.19.0`; `<Version>` does not move.

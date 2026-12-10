@@ -943,6 +943,18 @@ module JournalStore =
         else
             System.StringComparer.OrdinalIgnoreCase
 
+    /// Upper bound on runs simultaneously held open by this process (Phase
+    /// 3039, D95). Exceeding it fails closed with `HoldUnavailable` rather than
+    /// leaking file handles or silently dropping an active hold.
+    [<Literal>]
+    let MaxHeldRuns = 4096
+
+    /// Upper bound on released-run tombstones retained by this process (Phase
+    /// 3039, D95). When full, retired runs whose journal file no longer exists
+    /// are pruned first and the oldest tombstone is evicted thereafter.
+    [<Literal>]
+    let MaxReleasedRuns = 4096
+
     /// The runs THIS PROCESS holds (Phase 2797, D72), by the full path of the
     /// lock file: the open handle that is the hold, shared by every file store
     /// in the process. Locked for its own reads and writes, and `released`'s.
@@ -951,8 +963,54 @@ module JournalStore =
 
     /// The runs this process RELEASED and has not read since (Phase 2853,
     /// D88), by the same key: an append to one is refused until a read
-    /// re-enters it.
+    /// re-enters it. Bounded by `MaxReleasedRuns` via `releasedOrder`.
     let private released = System.Collections.Generic.HashSet<string>(paths)
+
+    /// Insertion order for `released` so eviction stays bounded in O(1)
+    /// amortised time. Guarded by `lock held`.
+    let private releasedOrder = System.Collections.Generic.Queue<string>()
+
+    let private journalForLock (lockPath: string) : string =
+        if lockPath.EndsWith(".lock", System.StringComparison.OrdinalIgnoreCase) then
+            lockPath.Substring(0, lockPath.Length - 5) + ".journal"
+        else
+            lockPath + ".journal"
+
+    /// Record `path` in `released` while keeping both `released` and
+    /// `releasedOrder` within `maxReleased`. Must be called under `lock held`.
+    let private rememberReleased (maxReleased: int) (path: string) : unit =
+        let cap = max 1 maxReleased
+
+        if released.Add path then
+            releasedOrder.Enqueue path
+
+        if released.Count > cap then
+            // First pass: prune tombstones for runs whose journal has already been retired.
+            let stale =
+                released
+                |> Seq.filter (fun p -> not (paths.Equals(p, path)) && not (System.IO.File.Exists(journalForLock p)))
+                |> List.ofSeq
+
+            for p in stale do
+                released.Remove p |> ignore
+
+        while released.Count > cap && releasedOrder.Count > 0 do
+            let oldest = releasedOrder.Dequeue()
+
+            if not (paths.Equals(oldest, path)) then
+                released.Remove oldest |> ignore
+
+        // Compact dead queue entries so `releasedOrder` stays bounded too.
+        if releasedOrder.Count > cap * 2 then
+            let live = releasedOrder |> Seq.filter released.Contains |> List.ofSeq
+            releasedOrder.Clear()
+
+            for p in live do
+                releasedOrder.Enqueue p
+
+    /// Internal diagnostics for bounded cache verification in tests.
+    let internal cacheCounts () : int * int =
+        lock held (fun () -> held.Count, released.Count)
 
     /// How the store reaches a run (Phase 2853, D88): a read re-enters a
     /// released run, an append is refused on one, and the store's own close
@@ -1085,10 +1143,11 @@ module JournalStore =
 
     /// The process's hold on `run` under `directory`, taken here if the
     /// process does not yet hold it; refused, raising, if another live process
-    /// does, if no exclusive hold can be had, or if `reach` is an append to a
-    /// run this process released and has not read since. The handle is the
-    /// gate a file store serialises the run's reads and appends on.
-    let private hold (directory: string) (run: string) (reach: Reach) : System.IO.FileStream =
+    /// does, if no exclusive hold can be had, if the process hold table is at
+    /// `maxHeld`, or if `reach` is an append to a run this process released and
+    /// has not read since. The handle is the gate a file store serialises the
+    /// run's reads and appends on.
+    let private holdWith (maxHeld: int) (directory: string) (run: string) (reach: Reach) : System.IO.FileStream =
         let path = lockOf directory run
 
         lock held (fun () ->
@@ -1105,6 +1164,17 @@ module JournalStore =
                 match held.TryGetValue path with
                 | true, stream -> stream
                 | _ ->
+                    if held.Count >= max 1 maxHeld then
+                        raise (
+                            JournalStoreRefusedException(
+                                HoldUnavailable,
+                                run,
+                                sprintf
+                                    "cannot be held: process hold table is full (%d held); close or release runs first"
+                                    held.Count
+                            )
+                        )
+
                     System.IO.Directory.CreateDirectory directory |> ignore
 
                     let stream = opened run path
@@ -1153,11 +1223,11 @@ module JournalStore =
     /// `f` under the process's hold on `run`, serialised with every other read,
     /// append, close and release of the run in this process. A hold given up
     /// while `f` waited is taken afresh rather than written under.
-    let private holding (directory: string) (run: string) (reach: Reach) (f: unit -> 'T) : 'T =
+    let private holdingWith (maxHeld: int) (directory: string) (run: string) (reach: Reach) (f: unit -> 'T) : 'T =
         let path = lockOf directory run
 
         let rec attempt () =
-            let gate = hold directory run reach
+            let gate = holdWith maxHeld directory run reach
 
             match lock gate (fun () -> if live path gate then Some(f ()) else None) with
             | Some value -> value
@@ -1192,18 +1262,79 @@ module JournalStore =
                 stream.Dispose()
             | _ -> ())
 
-    /// The file store: one append-only file per run under `directory`, created
-    /// on the first append, and one live process holding a run at a time
-    /// (Phase 2797, D72), until it closes, releases or ends (Phase 2853, D88;
-    /// see the header). It survives a restart, and claims to.
-    let file (directory: string) : JournalStore =
+    /// SHA-256 hex digest of UTF-8 `text` (Phase 3039, D95).
+    let private sha256Hex (text: string) : string =
+        let hash =
+            System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes text)
+
+        System.Convert.ToHexString(hash).ToLowerInvariant()
+
+    /// Chain root bound to `run`'s invocation id so one run's file cannot be
+    /// replayed under another run's name.
+    let private genesisHash (run: string) : string = sha256Hex ("fuaran-journal-v1\n" + run)
+
+    /// Hash-chain link over the previous digest and the canonical JSON line.
+    let private chainHash (prevHash: string) (payload: string) : string = sha256Hex (prevHash + "\n" + payload)
+
+    let private isHex64 (text: string) : bool =
+        text.Length = 64
+        && text |> Seq.forall (fun c -> (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))
+
+    /// Split `<64-hex>\t<json>` or fail closed with `InvalidDataException`.
+    let private splitIntegrityLine (path: string) (lineNo: int) (line: string) : string * string =
+        if line.Length < 66 || line[64] <> '\t' then
+            raise (
+                System.IO.InvalidDataException(
+                    sprintf "the journal store at %s is missing an integrity digest at line %d" path lineNo
+                )
+            )
+
+        let digest = line.Substring(0, 64)
+
+        if not (isHex64 digest) then
+            raise (
+                System.IO.InvalidDataException(
+                    sprintf "the journal store at %s has a malformed integrity digest at line %d" path lineNo
+                )
+            )
+
+        digest, line.Substring(65)
+
+    /// Offset of the last `'\n'` byte strictly before `endExclusive`, or `-1L`
+    /// if none exists. Scans backward in bounded chunks so large journals are
+    /// never loaded whole just to trim a torn tail or read the tip hash.
+    let private lastNewlineBefore (stream: System.IO.FileStream) (endExclusive: int64) : int64 =
+        let newline = byte '\n'
+        let chunk = Array.zeroCreate<byte> 4096
+        let mutable remaining = endExclusive
+        let mutable found = -1L
+
+        while found < 0L && remaining > 0L do
+            let size = int (min (int64 chunk.Length) remaining)
+            let start = remaining - int64 size
+            stream.Seek(start, System.IO.SeekOrigin.Begin) |> ignore
+            stream.ReadExactly(chunk, 0, size)
+            let idx = System.Array.LastIndexOf(chunk, newline, size - 1, size)
+
+            if idx >= 0 then
+                found <- start + int64 idx
+            else
+                remaining <- start
+
+        found
+
+    /// File store with explicit cache bounds (internal so tests can pin the
+    /// bounds without opening thousands of OS handles).
+    let internal fileWithBounds (maxHeld: int) (maxReleased: int) (directory: string) : JournalStore =
         let newline = byte '\n'
 
         // The run's journal, appended to and read under a hold the caller took.
         let appendHeld (entry: JournalEntry) =
+            let path = fileOf directory entry.Invocation
+
             use stream =
                 new System.IO.FileStream(
-                    fileOf directory entry.Invocation,
+                    path,
                     System.IO.FileMode.OpenOrCreate,
                     System.IO.FileAccess.ReadWrite,
                     System.IO.FileShare.Read,
@@ -1217,13 +1348,34 @@ module JournalStore =
                 stream.Seek(-1L, System.IO.SeekOrigin.End) |> ignore
 
                 if stream.ReadByte() <> int newline then
-                    stream.Seek(0L, System.IO.SeekOrigin.Begin) |> ignore
-                    let bytes = Array.zeroCreate<byte> (int stream.Length)
-                    stream.ReadExactly(bytes, 0, bytes.Length)
-                    stream.SetLength(int64 (System.Array.LastIndexOf(bytes, newline) + 1))
+                    let lastNl = lastNewlineBefore stream stream.Length
+                    stream.SetLength(lastNl + 1L)
 
+            let prevHash =
+                if stream.Length = 0L then
+                    genesisHash entry.Invocation
+                else
+                    let prevNl = lastNewlineBefore stream (stream.Length - 1L)
+                    let lineStart = prevNl + 1L
+                    let lineLen = stream.Length - 1L - lineStart
+
+                    if lineLen < 66L || lineLen > int64 System.Int32.MaxValue then
+                        raise (
+                            System.IO.InvalidDataException(
+                                sprintf "the journal store at %s has a damaged tail record" path
+                            )
+                        )
+
+                    let bytes = Array.zeroCreate<byte> (int lineLen)
+                    stream.Seek(lineStart, System.IO.SeekOrigin.Begin) |> ignore
+                    stream.ReadExactly(bytes, 0, bytes.Length)
+                    let lastLine = System.Text.Encoding.UTF8.GetString bytes
+                    splitIntegrityLine path 0 lastLine |> fst
+
+            let payload = Journal.render entry
+            let digest = chainHash prevHash payload
             stream.Seek(0L, System.IO.SeekOrigin.End) |> ignore
-            let line = System.Text.Encoding.UTF8.GetBytes(Journal.render entry + "\n")
+            let line = System.Text.Encoding.UTF8.GetBytes(digest + "\t" + payload + "\n")
             stream.Write(line, 0, line.Length)
             stream.Flush true
 
@@ -1234,28 +1386,54 @@ module JournalStore =
                 []
             else
                 let lines = System.IO.File.ReadAllText(path, System.Text.Encoding.UTF8).Split '\n'
+                let mutable prev = genesisHash run
+                let entries = ResizeArray<JournalEntry>(max 0 (lines.Length - 1))
 
                 // The last element is what follows the final newline: empty
                 // for a whole file, an interrupted append's tail otherwise.
-                lines
-                |> Array.take (lines.Length - 1)
-                |> Array.mapi (fun i line ->
-                    Fuaran.Core.Json.parse line
-                    |> Result.bind (fun value ->
-                        Journal.decode value |> Result.mapError (fun r -> r.Class + ": " + r.Detail))
-                    |> Result.defaultWith (fun e ->
+                for i in 0 .. lines.Length - 2 do
+                    let lineNo = i + 1
+                    let recordedHash, payload = splitIntegrityLine path lineNo lines[i]
+                    let expectedHash = chainHash prev payload
+
+                    if not (System.String.Equals(recordedHash, expectedHash, System.StringComparison.Ordinal)) then
                         raise (
                             System.IO.InvalidDataException(
-                                sprintf "the journal store at %s is damaged at line %d: %s" path (i + 1) e
+                                sprintf "the journal store at %s failed integrity verification at line %d" path lineNo
                             )
-                        )))
-                |> Array.filter (fun entry -> entry.Invocation = run)
-                |> List.ofArray
+                        )
+
+                    let entry =
+                        Fuaran.Core.Json.parse payload
+                        |> Result.bind (fun value ->
+                            Journal.decode value |> Result.mapError (fun r -> r.Class + ": " + r.Detail))
+                        |> Result.defaultWith (fun e ->
+                            raise (
+                                System.IO.InvalidDataException(
+                                    sprintf "the journal store at %s is damaged at line %d: %s" path lineNo e
+                                )
+                            ))
+
+                    if entry.Invocation <> run then
+                        raise (
+                            System.IO.InvalidDataException(
+                                sprintf
+                                    "the journal store at %s contains an entry for another invocation at line %d"
+                                    path
+                                    lineNo
+                            )
+                        )
+
+                    prev <- recordedHash
+                    entries.Add entry
+
+                List.ofSeq entries
 
         { Journal =
             Journal.declaringDurable
-                { Append = fun entry -> holding directory entry.Invocation Appending (fun () -> appendHeld entry)
-                  Read = fun run -> holding directory run Reading (fun () -> readHeld run)
+                { Append =
+                    fun entry -> holdingWith maxHeld directory entry.Invocation Appending (fun () -> appendHeld entry)
+                  Read = fun run -> holdingWith maxHeld directory run Reading (fun () -> readHeld run)
                   SurvivesRestart = false }
           Close =
             fun run ->
@@ -1273,7 +1451,7 @@ module JournalStore =
                     closing [] forget
                 else
                     try
-                        holding directory run Settling (fun () ->
+                        holdingWith maxHeld directory run Settling (fun () ->
                             let answer =
                                 closing (readHeld run) (fun () ->
                                     let journal = fileOf directory run
@@ -1298,10 +1476,18 @@ module JournalStore =
                         releasing run (readHeld run) appendHeld
                     finally
                         giveUp directory run
-                        lock held (fun () -> released.Add(lockOf directory run) |> ignore))
+                        lock held (fun () -> rememberReleased maxReleased (lockOf directory run)))
                 |> ignore
 
                 Ok() }
+
+    /// The file store: one append-only, hash-chained file per run under
+    /// `directory`, created on the first append, and one live process holding a
+    /// run at a time (Phase 2797, D72), until it closes, releases or ends
+    /// (Phase 2853, D88; bounded and integrity-verified since Phase 3039, D95).
+    /// It survives a restart, and claims to.
+    let file (directory: string) : JournalStore =
+        fileWithBounds MaxHeldRuns MaxReleasedRuns directory
 
 // ============================================================================
 //  OPERATOR CONTROLS — suspend, throttle, revoke and resume, as RECORDED OPS.

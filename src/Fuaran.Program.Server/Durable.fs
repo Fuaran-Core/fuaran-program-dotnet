@@ -1036,20 +1036,22 @@ type DurableOutcome<'Node, 'Store, 'Op, 'Effect> =
         /// answer they had journaled fell on this resume (Phase 2793, D70) —
         /// each also in `Invoked`; every later ordinal was planned afresh.
         Remade: int list
-        /// The COMPENSATIONS that have run (Phase 2852, D87): the ordinals at
-        /// which this run's exit performed, or was served, a declared
-        /// compensation that answered — completed or refused — last declared
-        /// first. Where every compensation the exit owed has run, the run is
-        /// complete: its invocation marker is written and no resume goes on
-        /// with it, whatever its steps were. One that refused retryably, or
-        /// was left undecided, is in `Retryable` or `Indeterminate` instead,
-        /// and the run stays resumable for it alone.
+        /// The COMPENSATIONS that succeeded (Phase 2852, D87; amended by Phase
+        /// 3039, D95): the ordinals at which this run's exit performed, or was
+        /// served, a declared compensation that completed (`Ok`), last declared
+        /// first. Where every compensation the exit owed has succeeded, the run
+        /// is complete: its invocation marker is written and no resume goes on
+        /// with it, whatever its steps were. One that refused retryably, or was
+        /// left undecided, is in `Retryable` or `Indeterminate` instead; one
+        /// that refused permanently is preserved in `Uncompensated` so the run
+        /// stays open and is never silently marked compensated.
         Compensated: int list
-        /// The declared compensations this run's exit could NOT perform
-        /// (Phase 2852, D87): their names, where the host running it has
-        /// registered no compensator under the name. Non-empty leaves the run
-        /// open, nothing recorded for them, until a host that registers them
-        /// resumes it.
+        /// The declared compensations this run's exit could NOT complete
+        /// (Phase 2852, D87; amended by Phase 3039, D95): their names, where
+        /// the host running it has registered no compensator under the name,
+        /// the declaration record was malformed, or the compensator refused
+        /// permanently. Non-empty leaves the run open rather than sealing it as
+        /// complete.
         Uncompensated: string list
     }
 
@@ -2260,8 +2262,9 @@ module Durable =
                             (Fuaran.Core.JObj [])
 
                     match answered with
+                    | Ok _ -> compensated.Add step
                     | Error _ when retryable.Contains step || indeterminate.Contains step -> ()
-                    | _ -> compensated.Add step
+                    | Error _ -> uncompensated.Add name
                 | _ -> uncompensated.Add name
 
             List.length owed
