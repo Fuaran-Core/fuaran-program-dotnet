@@ -112,6 +112,8 @@
     <Compile Include="StaticDischargeTests.fs" />
     <!-- Phase 3039 (D95): fail-closed hardening regressions. -->
     <Compile Include="HardeningRegressionTests.fs" />
+    <!-- Phase 3042 (D96): O(E) durable replay equivalence and performance regressions. -->
+    <Compile Include="DurableReplayPerfTests.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>
   <ItemGroup>
