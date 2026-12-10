@@ -40,6 +40,7 @@
          function of the discipline) then Durable (the second interpreter, which
          reads both and calls Handler.run rather than reproducing it). -->
     <Compile Include="Journal.fs" />
+    <Compile Include="JournalStore.fs" />
     <Compile Include="Facets.fs" />
     <Compile Include="Durable.fs" />
     <!-- The denial detector, appended after the durable tier because it reaches
