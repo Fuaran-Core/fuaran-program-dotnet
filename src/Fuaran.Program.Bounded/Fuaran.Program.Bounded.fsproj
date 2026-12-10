@@ -29,8 +29,11 @@
          it, which is why it sits beside the demanded projection rather than
          inside it. -->
     <Compile Include="Schema.fs" />
-    <!-- Demanded precedes every placement's loop: a strict construction path
-         consults the projection before it builds a session. -->
+    <!-- ArgumentPolicy, DemandedParser and Demanded precede every placement's
+         loop: a strict construction path consults the projection before it
+         builds a session. -->
+    <Compile Include="ArgumentPolicy.fs" />
+    <Compile Include="DemandedParser.fs" />
     <Compile Include="Demanded.fs" />
     <!-- The program wire's shared half: the canonical discipline, the refusal
          vocabulary, the referenced positions and the replay classification of an
