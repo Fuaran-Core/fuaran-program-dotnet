@@ -110,30 +110,14 @@ type UndoPosture =
         Reasons: UndoReasonDemand list
     }
 
-/// One clause of a capability's declared argument policy — the vocabulary a
-/// host writes a bound in, and the one this document carries it in.
+/// One capability's declared argument policy, as the document carries it.
 ///
-/// **A closed set of eleven, and the closure is the point**: this is what a
-/// policy gate can decide about an effect's ARGUMENTS without interpreting a
-/// payload, so a further kind is a deliberate widening of what the gate reasons
-/// over rather than a new option on a record. The fourth, `DenyList`, was such a
-/// widening (Phase 1975): "everything except these" has no allow-list spelling
-/// that survives a run which creates the names it later addresses. The fifth,
-/// `AtMost`, was another (Phase 1982): "at most N" has an allow-list spelling
-/// only as the N+1 literals it permits. The last three — `PerWindow`,
-/// `QuantityPerWindow` and `Dwell` (Phase 2260) — are the first clauses decided
-/// from a STATE rather than from the effect alone: a limit over time, kept in
-/// counters the store holds under the host-reserved prefix and judged against a
-/// clock reading the host supplies once per invocation. `AtLeast` and
-/// `Required` (Phase 2262, D55) close the two holes a device's interface met
-/// first: a number had a ceiling and no floor, and an argument the effect never
-/// named passed every clause vacuously, so "no duration given" read as "no
-/// limit". `AllowPrefix` (Phase 2830, D80) is the eleventh: "anything under
-/// `archive/`" has an allow-list spelling only over a universe read before the
-/// run, the same staleness `DenyList` answered from the other side. Every number here is a 32-bit integer, as every other number in this
-/// document is; a window and a dwell are in the HOST CLOCK's unit, whatever
-/// unit the host reads it in.
-
+/// It is the HOST's declaration travelling beside the handlers' demand, which is
+/// what makes the pair readable as "HTTP to api.example.com, ≤ 64 KB" rather
+/// than as "HTTP". It is not itself a demand, and no coverage finding is
+/// computed from it: the enforcement happens at the placement, where the
+/// arguments are, and this is the fact that enforcement runs on — published so a
+/// deployer reads the bound without holding the registry it came from.
 type ServerConstraintDemand =
     {
         /// The capability the clauses govern — the same string the gate is asked
