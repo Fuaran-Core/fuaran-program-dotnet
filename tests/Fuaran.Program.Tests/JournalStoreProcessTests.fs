@@ -533,3 +533,349 @@ let releases =
                   Expect.equal (store.Close "run") (Ok()) "a run with no record is closed"
                   Expect.isFalse (Directory.Exists directory) "and no directory is made for it")
           } ]
+
+[<Tests>]
+let appendBatch =
+    let sampleBatch (run: string) : JournalEntry list =
+        [ record run 0 "read:config" JournalPhase.Attempted
+          record run 0 "read:config" (JournalPhase.Completed(Fuaran.Core.JStr "café-naïve-日本語"))
+          record run 1 "host:validate" JournalPhase.Attempted
+          record run 1 "host:validate" (JournalPhase.RefusedRetryable("transient", None))
+          record run 1 "host:validate" JournalPhase.Attempted
+          record run 1 "host:validate" (JournalPhase.Completed(Fuaran.Core.JStr(String('x', 6000))))
+          record run 2 "host:check" (JournalPhase.Checked("still-valid", true))
+          record run 3 "host:commit" JournalPhase.Attempted
+          record
+              run
+              3
+              "host:commit"
+              (JournalPhase.Reconciled("operator", Reconciliation.Committed(Fuaran.Core.JStr "settled")))
+          record
+              run
+              Journal.InvocationStep
+              Journal.InvocationCapability
+              (JournalPhase.Completed(Fuaran.Core.JStr "committed")) ]
+
+    let countedStore (directory: string) =
+        let mutable opens = 0
+        let mutable writes = 0
+        let mutable flushes = 0
+        let mutable totalBytes = 0L
+
+        let observer: JournalStore.FileAppendObserver =
+            { OnOpen = fun () -> opens <- opens + 1
+              OnWrite =
+                fun n ->
+                    writes <- writes + 1
+                    totalBytes <- totalBytes + int64 n
+              OnFlush = fun () -> flushes <- flushes + 1 }
+
+        let store =
+            JournalStore.fileWithObserver JournalStore.MaxHeldRuns JournalStore.MaxReleasedRuns observer directory
+
+        store, (fun () -> opens, writes, flushes, totalBytes)
+
+    testList
+        "JournalStore AppendBatch with single-fsync flush (Phase 3070)"
+        [ test "AppendBatch produces byte-identical hash-chained files and round-trips identically to sequential Append" {
+              ToyDurableReplayTests.withDirectory (fun root ->
+                  let dirSeq = Path.Combine(root, "seq")
+                  let dirBatch = Path.Combine(root, "batch")
+                  let dirSplit = Path.Combine(root, "split")
+                  let run = "batch-parity"
+                  let entries = sampleBatch run
+
+                  let storeSeq = JournalStore.file dirSeq
+                  let storeBatch = JournalStore.file dirBatch
+                  let storeSplit = JournalStore.file dirSplit
+
+                  entries |> List.iter storeSeq.Journal.Append
+                  storeBatch.Journal.AppendBatch entries
+
+                  let firstHalf, secondHalf = List.splitAt 4 entries
+                  storeSplit.Journal.AppendBatch firstHalf
+                  storeSplit.Journal.AppendBatch secondHalf
+
+                  let seqBytes = File.ReadAllBytes(JournalStore.fileOf dirSeq run)
+                  let batchBytes = File.ReadAllBytes(JournalStore.fileOf dirBatch run)
+                  let splitBytes = File.ReadAllBytes(JournalStore.fileOf dirSplit run)
+
+                  Expect.equal batchBytes seqBytes "single AppendBatch bytes match sequential Append byte for byte"
+                  Expect.equal splitBytes seqBytes "continued AppendBatch across calls matches sequential Append"
+                  Expect.equal (storeBatch.Journal.Read run) entries "single AppendBatch round-trips cleanly"
+                  Expect.equal (storeSplit.Journal.Read run) entries "split AppendBatch round-trips cleanly"
+
+                  Expect.equal (storeSeq.Close run) (Ok()) "close seq"
+                  Expect.equal (storeBatch.Close run) (Ok()) "close batch"
+                  Expect.equal (storeSplit.Close run) (Ok()) "close split")
+          }
+
+          test "AppendBatch trims a torn tail before the first line of the batch and fails closed on a tampered tail" {
+              ToyDurableReplayTests.withDirectory (fun root ->
+                  let dirSeq = Path.Combine(root, "seq")
+                  let dirTornAfter = Path.Combine(root, "torn-after")
+                  let dirTornOnly = Path.Combine(root, "torn-only")
+                  let dirTampered = Path.Combine(root, "tampered")
+                  let run = "torn-recovery"
+
+                  let e0 = record run 0 "host:step0" JournalPhase.Attempted
+                  let e1 = record run 0 "host:step0" (JournalPhase.Completed(Fuaran.Core.JStr "ok0"))
+                  let e2 = record run 1 "host:step1" JournalPhase.Attempted
+                  let e3 = record run 1 "host:step1" (JournalPhase.Completed(Fuaran.Core.JStr "ok1"))
+
+                  // Reference sequential file
+                  let storeSeq = JournalStore.file dirSeq
+                  [ e0; e1; e2; e3 ] |> List.iter storeSeq.Journal.Append
+                  let expectedBytes = File.ReadAllBytes(JournalStore.fileOf dirSeq run)
+
+                  // Case 1: valid e0 followed by an interrupted torn line (no trailing newline)
+                  let storeTornAfter = JournalStore.file dirTornAfter
+                  storeTornAfter.Journal.Append e0
+                  File.AppendAllText(JournalStore.fileOf dirTornAfter run, "deadbeef\t{\"truncated\":true")
+                  storeTornAfter.Journal.AppendBatch [ e1; e2; e3 ]
+
+                  Expect.equal
+                      (File.ReadAllBytes(JournalStore.fileOf dirTornAfter run))
+                      expectedBytes
+                      "torn tail after a valid line is truncated before the batch chains onto e0"
+
+                  Expect.equal (storeTornAfter.Journal.Read run) [ e0; e1; e2; e3 ] "reads back cleanly after recovery"
+
+                  // Case 2: file containing ONLY a torn first line (no newline anywhere)
+                  Directory.CreateDirectory dirTornOnly |> ignore
+                  File.WriteAllText(JournalStore.fileOf dirTornOnly run, "partial-first-line-without-newline")
+                  let storeTornOnly = JournalStore.file dirTornOnly
+                  storeTornOnly.Journal.AppendBatch [ e0; e1; e2; e3 ]
+
+                  Expect.equal
+                      (File.ReadAllBytes(JournalStore.fileOf dirTornOnly run))
+                      expectedBytes
+                      "torn first line is truncated to zero before chaining from genesis"
+
+                  Expect.equal
+                      (storeTornOnly.Journal.Read run)
+                      [ e0; e1; e2; e3 ]
+                      "reads back cleanly from recovered genesis"
+
+                  // Case 3: complete unhashed/tampered line (with newline) fails closed
+                  Directory.CreateDirectory dirTampered |> ignore
+                  let tamperedPath = JournalStore.fileOf dirTampered run
+                  let rawTampered = Journal.render e0 + "\n"
+                  File.WriteAllText(tamperedPath, rawTampered)
+                  let storeTampered = JournalStore.file dirTampered
+
+                  Expect.throwsT<InvalidDataException>
+                      (fun () -> storeTampered.Journal.AppendBatch [ e1; e2 ])
+                      "AppendBatch onto a tampered/unhashed tail must fail closed"
+
+                  Expect.equal (File.ReadAllText tamperedPath) rawTampered "tampered file is untouched after refusal"
+
+                  Expect.equal (storeSeq.Release run) (Ok()) "release seq"
+                  Expect.equal (storeTornAfter.Release run) (Ok()) "release torn-after"
+                  Expect.equal (storeTornOnly.Release run) (Ok()) "release torn-only"
+
+                  Expect.throwsT<InvalidDataException>
+                      (fun () -> storeTampered.Release run |> ignore)
+                      "releasing a tampered journal fails closed on read while giving up its hold in finally")
+          }
+
+          test "empty AppendBatch is a complete no-op with zero opens, zero flushes, and no directory creation" {
+              ToyDurableReplayTests.withDirectory (fun root ->
+                  let freshDir = Path.Combine(root, "never-created")
+                  let store, counts = countedStore freshDir
+                  store.Journal.AppendBatch []
+
+                  Expect.isFalse (Directory.Exists freshDir) "empty batch never creates the store directory"
+                  Expect.equal (counts ()) (0, 0, 0, 0L) "empty batch performs zero opens, writes or flushes"
+
+                  // Empty batch on an existing run also performs zero I/O
+                  let run = "existing"
+                  store.Journal.Append(record run 0 "host:a" JournalPhase.Attempted)
+                  let bytesBefore = File.ReadAllBytes(JournalStore.fileOf freshDir run)
+                  let countsBefore = counts ()
+                  store.Journal.AppendBatch []
+
+                  Expect.equal (counts ()) countsBefore "empty batch on existing run performs zero I/O"
+                  Expect.equal (File.ReadAllBytes(JournalStore.fileOf freshDir run)) bytesBefore "file bytes unchanged"
+                  Expect.equal (store.Release run) (Ok()) "release run")
+          }
+
+          test "AppendBatch performs exactly one open, one write, and one Flush(true) per batch (with falsifier)" {
+              ToyDurableReplayTests.withDirectory (fun root ->
+                  let dirBatch = Path.Combine(root, "batch")
+                  let dirSeq = Path.Combine(root, "seq")
+                  let dirWrapped = Path.Combine(root, "wrapped")
+                  let run = "fsync-count"
+
+                  let entries =
+                      [ for i in 0..99 -> record run i "read:item" (JournalPhase.Completed(Fuaran.Core.JInt i)) ]
+
+                  let storeBatch, countsBatch = countedStore dirBatch
+                  storeBatch.Journal.AppendBatch entries
+                  let opensB, writesB, flushesB, bytesB = countsBatch ()
+                  let onDiskBatch = File.ReadAllBytes(JournalStore.fileOf dirBatch run)
+
+                  Expect.equal opensB 1 "100-entry AppendBatch opens FileStream exactly once"
+                  Expect.equal writesB 1 "100-entry AppendBatch writes pooled buffer once"
+                  Expect.equal flushesB 1 "100-entry AppendBatch calls Flush(true) exactly once"
+                  Expect.equal bytesB (int64 onDiskBatch.Length) "recorded write bytes match on-disk file length"
+                  Expect.equal (storeBatch.Journal.Read run) entries "all 100 entries read back cleanly"
+
+                  // Contrast with sequential Append: 100 opens, 100 writes, 100 flushes
+                  let storeSeq, countsSeq = countedStore dirSeq
+                  entries |> List.iter storeSeq.Journal.Append
+                  let opensS, writesS, flushesS, bytesS = countsSeq ()
+                  let onDiskSeq = File.ReadAllBytes(JournalStore.fileOf dirSeq run)
+
+                  Expect.equal opensS 100 "sequential Append opens 100 times"
+                  Expect.equal writesS 100 "sequential Append writes 100 times"
+                  Expect.equal flushesS 100 "sequential Append flushes 100 times"
+                  Expect.equal bytesS bytesB "total bytes written match"
+                  Expect.equal onDiskBatch onDiskSeq "100-entry batch file is byte-identical to sequential Append"
+
+                  // Falsifier: wrapping `{ inner with Append = ... }` overrides Append and falls back to per-entry Append
+                  let storeWrapped, countsWrapped = countedStore dirWrapped
+                  let mutable intercepted = 0
+
+                  let wrapped =
+                      { storeWrapped.Journal with
+                          Append =
+                              fun e ->
+                                  intercepted <- intercepted + 1
+                                  storeWrapped.Journal.Append e }
+
+                  let ten = List.take 10 entries
+                  wrapped.AppendBatch ten
+                  let opensW, writesW, flushesW, _ = countsWrapped ()
+
+                  Expect.equal intercepted 10 "wrapper overriding Append intercepts every entry in AppendBatch"
+                  Expect.equal opensW 10 "fallback over overridden Append performs 10 opens"
+                  Expect.equal writesW 10 "fallback over overridden Append performs 10 writes"
+                  Expect.equal flushesW 10 "fallback over overridden Append performs 10 flushes"
+
+                  Expect.equal (storeBatch.Release run) (Ok()) "release batch"
+                  Expect.equal (storeSeq.Release run) (Ok()) "release seq"
+                  Expect.equal (storeWrapped.Release run) (Ok()) "release wrapped")
+          }
+
+          test "AppendBatch enforces cross-process RunHeld and intra-process RunReleased refusals without writing" {
+              ToyDurableReplayTests.withDirectory (fun directory ->
+                  withChildren (fun track ->
+                      let child = holding track directory "held-run"
+                      let before = recordedLines directory "held-run"
+                      let store = JournalStore.file directory
+
+                      let heldRefusal =
+                          refusal (fun () ->
+                              store.Journal.AppendBatch
+                                  [ record "held-run" 1 "host:parent" JournalPhase.Attempted
+                                    record "held-run" 1 "host:parent" (JournalPhase.Completed(Fuaran.Core.JStr "x")) ])
+
+                      Expect.equal
+                          (heldRefusal |> Option.map (fun e -> e.Refusal, e.Run))
+                          (Some(JournalStore.RunHeld, "held-run"))
+                          "AppendBatch on another process's held run is refused with RunHeld"
+
+                      Expect.equal (recordedLines directory "held-run") before "refused batch wrote nothing"
+                      Expect.isFalse child.Process.HasExited "holder still alive"
+
+                      // Released run refusal
+                      let own = "released-run"
+                      store.Journal.Append(record own 0 "host:a" JournalPhase.Attempted)
+                      Expect.equal (store.Release own) (Ok()) "released own run"
+                      let afterRelease = recordedLines directory own
+
+                      let releasedRefusal =
+                          refusal (fun () ->
+                              store.Journal.AppendBatch
+                                  [ record own 1 "host:b" JournalPhase.Attempted
+                                    record own 1 "host:b" (JournalPhase.Completed(Fuaran.Core.JStr "y")) ])
+
+                      Expect.equal
+                          (releasedRefusal |> Option.map (fun e -> e.Refusal, e.Run))
+                          (Some(JournalStore.RunReleased, own))
+                          "AppendBatch on a released run before re-reading is refused with RunReleased"
+
+                      Expect.equal (recordedLines directory own) afterRelease "refused released batch wrote nothing"
+
+                      // Re-entering via Read allows AppendBatch again
+                      Expect.equal (store.Journal.Read own |> List.length) 2 "read re-enters run"
+                      store.Journal.AppendBatch [ record own 1 "host:b" JournalPhase.Attempted ]
+                      Expect.equal (store.Journal.Read own |> List.length) 3 "batch succeeds after re-read"
+                      Expect.equal (store.Release own) (Ok()) "release own"))
+          }
+
+          test "multi-invocation AppendBatch batches contiguous spans and custom/in-memory journals stay source-clean" {
+              ToyDurableReplayTests.withDirectory (fun root ->
+                  let dirBatch = Path.Combine(root, "multi-batch")
+                  let dirSeq = Path.Combine(root, "multi-seq")
+
+                  let mixed =
+                      [ record "run-a" 0 "host:a0" JournalPhase.Attempted
+                        record "run-a" 0 "host:a0" (JournalPhase.Completed(Fuaran.Core.JStr "a0"))
+                        record "run-b" 0 "host:b0" JournalPhase.Attempted
+                        record "run-b" 0 "host:b0" (JournalPhase.Completed(Fuaran.Core.JStr "b0"))
+                        record "run-a" 1 "host:a1" JournalPhase.Attempted ]
+
+                  let storeBatch, countsBatch = countedStore dirBatch
+                  let storeSeq = JournalStore.file dirSeq
+
+                  storeBatch.Journal.AppendBatch mixed
+                  mixed |> List.iter storeSeq.Journal.Append
+
+                  let opens, writes, flushes, _ = countsBatch ()
+                  Expect.equal opens 3 "three contiguous invocation spans -> 3 opens"
+                  Expect.equal writes 3 "three contiguous invocation spans -> 3 writes"
+                  Expect.equal flushes 3 "three contiguous invocation spans -> 3 flushes"
+
+                  Expect.equal
+                      (File.ReadAllBytes(JournalStore.fileOf dirBatch "run-a"))
+                      (File.ReadAllBytes(JournalStore.fileOf dirSeq "run-a"))
+                      "run-a bytes match sequential Append"
+
+                  Expect.equal
+                      (File.ReadAllBytes(JournalStore.fileOf dirBatch "run-b"))
+                      (File.ReadAllBytes(JournalStore.fileOf dirSeq "run-b"))
+                      "run-b bytes match sequential Append"
+
+                  Expect.equal (storeBatch.Release "run-a") (Ok()) "release batch a"
+                  Expect.equal (storeBatch.Release "run-b") (Ok()) "release batch b"
+                  Expect.equal (storeSeq.Release "run-a") (Ok()) "release seq a"
+                  Expect.equal (storeSeq.Release "run-b") (Ok()) "release seq b"
+
+                  // Custom 3-field EffectJournal record literal stays source-clean and adapts AppendBatch over Append
+                  let recorded = Collections.Generic.List<JournalEntry>()
+
+                  let custom: EffectJournal =
+                      { Append = recorded.Add
+                        Read = fun inv -> recorded |> Seq.filter (fun e -> e.Invocation = inv) |> List.ofSeq
+                        SurvivesRestart = false }
+
+                  custom.AppendBatch mixed
+                  Expect.equal (List.ofSeq recorded) mixed "custom 3-field EffectJournal falls back to Append in order"
+
+                  // Journal.inMemory, Journal.none, Journal.withAppendBatch, Journal.declaringDurable
+                  let mem = Journal.inMemory ()
+                  mem.AppendBatch mixed
+                  Expect.equal (mem.Read "run-a" |> List.length) 3 "inMemory AppendBatch records run-a"
+                  Expect.equal (mem.Read "run-b" |> List.length) 2 "inMemory AppendBatch records run-b"
+
+                  Journal.none.AppendBatch mixed
+                  Expect.isEmpty (Journal.none.Read "run-a") "Journal.none AppendBatch is a no-op"
+
+                  let mutable batchCalls = 0
+                  let baseJournal = Journal.inMemory ()
+
+                  let withNative =
+                      baseJournal
+                      |> Journal.withAppendBatch (fun es ->
+                          batchCalls <- batchCalls + 1
+                          es |> List.iter baseJournal.Append)
+
+                  let durableNative = Journal.declaringDurable withNative
+                  durableNative.AppendBatch(List.take 2 mixed)
+                  Expect.equal batchCalls 1 "Journal.declaringDurable preserves attached AppendBatch writer"
+
+                  baseJournal.AppendBatch(List.take 1 mixed)
+                  Expect.equal batchCalls 1 "Journal.withAppendBatch does not mutate the original journal reference")
+          } ]
