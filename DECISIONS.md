@@ -7982,3 +7982,114 @@ everything else added — `EntryBatchReader`, `ReadRequest<'T>`, `Reads.ReadMany
 Rides the `0.20.0` draft: the slot does not advance, its class does. A host that builds `PlanRecorders` in full
 adds the field; one that takes `PlanRecorders.live` or the recorders a run hands it changes nothing. The journal's
 records and stored form, `EntryReader`, the program wire and every `.fst` do not move.
+
+## D101 — An async durable runner for a host bound by a task boundary: `Durable.runGuardedAsync` and `runCheckedAsync` (with `Task` forms) drive the synchronous run PASS by PASS over one stepwise replay session, suspending where a seam built over the run's `DurableAwait` reaches outside, appending what the pass recorded before awaiting, and replaying with the answer held; `AsyncEffectJournal` journals the run; the journal and the outcome are the synchronous run's over the same answers, by construction; a batch read awaits its reads together and blocks no thread; tested, not modelled (2026-12-11)
+
+**2026-12-11. Phase 3089.**
+
+**Context.** A server host whose own boundary is an `Async` or a `Task` — a request handler, a queue consumer, a
+host that awaits its stores — reaches the world through calls that complete later. The durable runner's seams are
+synchronous (`JVal -> Result<JVal, string>`, `unit -> Result<'T, string>`, `JVal -> bool`), so such a host either
+blocks a thread-pool thread on every call or does not use the durable runner. The journal's guarantees are the
+constraint: one cursor, records in step order, `Attempted` durable before anything is performed, an interrupted
+step read as undecided on resume, and every exit compensating what it owes (D87).
+
+**Premises checked first.** Held: since D96 the replay session, `Reads`, the entry reader and the batch reader are
+in `DurableReplay.fs`, the compensation recorder and `PlanRecorders` in `DurableCompensation.fs`, and the file
+store in `JournalStore.fs`, which this change does not touch. Held: D99's checked forms are in place, and
+`runGuardedAt` takes the boundary check as its first argument (`boundaryOf invariants`), so the async runner covers
+the checked boundary by handing the same check to each pass (§6). Held: D97's `AppendBatch` and D98's claim-check
+reads are used unchanged; D100's batch reader joins its workers with `Task.WaitAll`, which blocks, and §5 says what
+a batch does instead under the async runner. Held: the Fable parity leg compiles no server source, so nothing here
+reaches it. Sharpened: the shard asked for async read, perform, standing-condition and compensator interfaces in
+`ServerEffect.fs`; one adapter over the existing seam types serves all of them (§2), so the registry, the witness,
+`PlanRecorders`, `OpPerformance`, `StandingCondition` and `Compensator` do not gain async twins and
+`ServerEffect.fs` does not move.
+
+**Decision.**
+
+1. **The async run is the synchronous run, pass by pass.** `runGuardedAsync` runs the body `runGuardedAt` runs —
+   the same plan, gate, staging, ordering, replay wrapper, compensation and exit — over a replay session built
+   STEPWISE. A stepwise session persists across passes and remembers, for each step a pass DECIDED, its capability,
+   subject and answer; a later pass reaching that step with the same capability and subject is answered that
+   answer and records nothing (any other is the replay's divergence). Where a seam suspends (§2), the pass ends:
+   the runner appends what the pass recorded, awaits the work, holds the answers, and runs the next pass from the
+   first step. A step that suspended inside its performer, after its `Attempted` record, is PENDING, and the pass
+   holding its answer finishes it — the completion record is appended — rather than attempting it again. So the
+   journal is the records the synchronous run writes over the same answers, in the same order, and the outcome is
+   that run's outcome. The parity is structural: there is one body, not a second runner kept in step with the
+   first. Rejected: an async fork of `Handler.runPlannedAt`'s fold and of the replay wrapper, which would be a
+   second copy of the interpreter (about 2000 lines) whose agreement with the first is a matter of maintenance.
+   The synchronous entry points (`runChecked`, `runWith`, `runReading`, `runDeriving`, `runPlanning`, `run`, the
+   arms and steps) keep their signatures and behaviour: they build the session non-stepwise, which is the session
+   they built before.
+2. **`DurableAwait`, the run's awaited seams.** One per run, handed to the runner and used to build the seams:
+   `Perform` (a host function or a compensator's performance), `Read` (a plan read, act, refresh or batch member,
+   as `PlanRecorders` and `Reads` take them), `Refresh`, `Condition` (a standing condition whose check is awaited)
+   and `Performed` (an op performance whose performer is awaited), each over `Await`. Inside a pass, a seam answers
+   what its act answered when the runner holds it; otherwise it raises the session's internal suspension, which
+   carries the act. An awaited answer is keyed by its step, by whether it is the step's standing check or its
+   performance, and by its order within that, so a performer that awaits twice is answered twice. An act that threw
+   is that answer: the exception is thrown where the seam is reached again, inside the step, as the synchronous
+   run throws it. Outside a run — under a synchronous runner, or after the run — a seam built over it refuses with
+   `InvalidOperationException`, because the alternative is to block; and an await outside any step (a witness that
+   awaits while being built) is refused the same way. One `DurableAwait` serves one run at a time. A seam built
+   without it is called as the synchronous runner calls it.
+3. **`AsyncEffectJournal` journals the run.** `Append`, `AppendBatch`, `Read` and `SurvivesRestart`, each awaited;
+   `AsyncEffectJournal.ofSync` adapts an `EffectJournal` (its native `AppendBatch` used where it has one),
+   `create` builds one from an append and a read, and `none` keeps nothing. The runner reads the journal once at
+   entry and appends each pass's records with one `AppendBatch` BEFORE it awaits anything, so an act's `Attempted`
+   record is durable before the act runs (D63's ordering, which a crash inside the act relies on), and the run's
+   last records when it ends, however it ends. `services.Journal` must be `Journal.none` — a journal there would be
+   bypassed — and any other is refused with `ArgumentException`.
+4. **What a pass may not do.** A witness, performer or condition that catches the suspension and carries on would
+   leave a pass that ran past a step it never decided; the runner detects it (the session saw a suspension the pass
+   did not end on) and refuses the run with `InvalidOperationException`. `witnessOf` is called once per pass, so a
+   witness reads and acts on the world only through the recorders it is handed, as D63 already asked of it.
+5. **A batch read awaits its reads together.** Under the async runner `PlanRecorders.ReadMany`'s fetch asks every
+   read the run would perform (D100 §3's `PerformsAhead`) for its act and raises ONE suspension carrying them all
+   and the batch's degree; the runner awaits them with `Async.Parallel` bounded by that degree, and the next pass
+   journals each in declared order through the entry reader, exactly as D100 rules. No thread is blocked and no
+   `Task.WaitAll` runs; a read in the batch not built over the run's `DurableAwait` is read inline, and if another
+   member suspended it is read again on the next pass — reads repeat freely (D100 §4), and a host that wants each
+   read once builds them all over the run's `DurableAwait`.
+6. **`runCheckedAsync` is the checked boundary, D90's and D99's**: each pass is handed `boundaryOf invariants`, so
+   a breach performs nothing and is returned beside the outcome. With nothing declared it is `runGuardedAsync`.
+7. **The `Task` forms** (`runGuardedTask`, `runCheckedTask`) start the run with a `CancellationToken`. A
+   cancellation is not an answer: it ends the run where it stands, as a process that stopped — nothing more is
+   performed, nothing is compensated, and the step it interrupted reads as attempted on resume.
+8. **Denials are delivered once.** The registry's `OnDenied` fires whenever a pass's plan reaches a denial; the
+   runner holds each pass's denials and delivers the final pass's when the run ends, so a host sees each denial
+   once, after the run rather than during it.
+
+**Cost.** Each awaited answer costs a replay of the plan up to it: a run with `n` awaited acts runs `n + 1` passes,
+each re-folding the plan over memoised answers (no journal read, no record written, no act repeated). For a
+server handler, whose plan is small beside its I/O, this is the right trade for one interpreter. A batch read is
+one suspension, whatever its size.
+
+**Not covered.** `DurableControls` (suspension, throttling, withdrawn performers) and the session forms (`arm`,
+`stepVia` and their checked forms) have no async form here: each is a transport over the synchronous dispatch, and
+an async form of them is a change to the session's transport, not to the runner. A host under the controls runs
+synchronously, as before.
+
+**Verification.** Eight tests in `ToyDurableReplayTests.fs` run one world, every act of it awaited, through both
+runners — the synchronous runner handed each act run to completion, the async runner handed the same acts through
+its `DurableAwait` — over journals of their own, and require the same outcome, the same journal record for record,
+and the same acts performed: live execution (a read, two op stages, a host call); a crash inside an op stage and
+its resume (the op undecided, never performed again); a retryable refusal and its retry; a standing condition that
+fell and the re-made plan; a compensation on the exit a refused verify takes; a batch of reads; the checked
+boundary (a breach performs nothing); denials delivered once over a run that replays after its denial. Four more
+pin the async runner alone: an attempt is on the journal before its act is awaited (read from inside the act); a
+cancellation leaves the interrupted step attempted and gives nothing back; a seam reached outside a run refuses;
+a services journal is refused. No test waits on wall time: the one ordering that matters is forced with a gate.
+Each was seen red against a deliberately broken runner (the append moved after the await; the decided-step memo
+removed; the denials delivered every pass; the journal guard removed; an unbound seam blocking; the checked form's
+check dropped).
+
+**Not claimed.** A theorem. The staging model answers a step at its ordinal; the async run writes, step for step,
+the records the synchronous run writes, which is what the byte-identity tests witness, so no `.fst` moves.
+
+**Class.** Additive: the surface guard reports added members only — `AsyncEffectJournal` and its module,
+`DurableAwait`, and `Durable.runGuardedAsync`, `runCheckedAsync`, `runGuardedTask` and `runCheckedTask`. Rides the
+`0.20.0` draft, already breaking since D100: the slot does not advance and its class does not move. No existing
+member, record field, union case, the journal's records and stored form, the program wire or any `.fst` moves.

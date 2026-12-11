@@ -50,7 +50,7 @@ first sweep.
 | `integer-only` | profile, **PROPOSED** | 1 | `toy` |
 <!-- /witness-coverage -->
 
-## 0.20.0 — DRAFT (untagged) — a durable session checks its declared invariants (Phase 3018), and what rode the draft (Phase 3072)
+## 0.20.0 — DRAFT (untagged) — a durable session checks its declared invariants (Phase 3018), and what rode the draft (Phases 3072, 3089)
 
 **Class: breaking since Phase 3072** (below), which gives `PlanRecorders` a field; Phase 3018 opened the slot
 additive. `v0.19.0` is tagged, so the change opens 0.20.0; the slot is a DRAFT, and tagging `v0.20.0`
@@ -121,6 +121,48 @@ records the ruling.
 
 **What did not move.** `EntryReader`, every `Reads` member and its answers, `ReadRecord` and the journal's records
 and stored form, `RefreshingReader` (a refreshing read is not a batch member), the program wire and every `.fst`.
+
+### Rides the draft: an async durable runner for a host bound by a task boundary (Phase 3089)
+
+**Class: additive — rides `0.20.0`**, whose class is already breaking since Phase 3072, so the slot does not
+advance. The surface guard over `Fuaran.Program.Server` reports added members only: `AsyncEffectJournal` and its
+module (`ofSync`, `create`, `none`), `DurableAwait` (`Await`, `Perform`, `Read`, `Refresh`, `Condition`, `Performed`),
+and `Durable.runGuardedAsync`, `runCheckedAsync`, `runGuardedTask` and `runCheckedTask`. No union case, record
+field or existing member changes; `Fuaran.Program.Bounded` does not move. `DECISIONS.md` D101 records the design.
+
+**What a consumer gains.**
+
+- **`Durable.runGuardedAsync awaiting journal witnessOf services ...`**, `runPlanning`'s run for a host whose
+  boundary is an `Async` or a `Task`: every seam that reaches outside — a host function, the op performance, a
+  plan read, act or refresh, a standing condition, a compensator — may be built over the run's `DurableAwait`, and
+  is awaited on no blocked thread. The journal is appended through the `AsyncEffectJournal` before anything is
+  awaited, so an act's `Attempted` record is durable before the act runs.
+- **The synchronous run's journal and outcome.** The async run is the synchronous run, pass by pass, over one
+  replay session that answers each decided step as decided: over the same answers it writes the same records in
+  the same order, byte for byte, and returns the same outcome — a step interrupted inside its act reads as
+  undecided on resume, a retryable refusal is retried, a fallen standing condition re-makes the plan, and every
+  exit compensates what it owes.
+- **`runCheckedAsync`**, the checked boundary (D90, D99) under the async run; **`runGuardedTask`** and
+  **`runCheckedTask`**, the same runs as a `Task` under a `CancellationToken`, a cancellation ending the run where
+  it stands.
+- **A batch read** (`PlanRecorders.ReadMany`) awaits its reads together, up to its degree, and blocks no thread.
+
+**What a consumer pays.**
+
+- **`services.Journal` stays `Journal.none`** under the async runner, which journals through its
+  `AsyncEffectJournal`; any other is refused.
+- **`witnessOf` is called once per pass**, and each awaited answer costs a replay of the plan up to it; a witness
+  reads and acts on the world only through the recorders it is handed. A plan that catches an exception must let
+  the runner's suspension pass, or the run is refused.
+- **The registry's `OnDenied` is called once per denial when the run ends**, not as the plan reaches it.
+- **A seam built over a `DurableAwait` answers only inside that run**: reached anywhere else it refuses with
+  `InvalidOperationException` rather than block.
+
+**What did not move.** Every synchronous entry point, its signature and its behaviour (`runChecked`, `runWith`,
+`runReading`, `runDeriving`, `runPlanning`, `run`, the arms and steps, `DurableControls`), `EffectJournal`, the
+registry, the witness, `PlanRecorders`, `OpPerformance`, `StandingCondition`, `Compensator`, every outcome record,
+the journal's records and stored form, the program wire and every `.fst`. The operator controls and the session
+forms have no async form.
 
 ## 0.19.0 — an indeterminate step can be reconciled by the host (Phase 2904), and what rode the draft (Phases 2905, 2906, 2829, 2830, 2831, 2832, 2834, 2579, 2852, 2853, 2924, 2970, 2973, 3039, 3042, 3070, 3071)
 
