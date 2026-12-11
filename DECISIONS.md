@@ -7744,3 +7744,86 @@ on every `Journal.Append`. A buffered durable host flushing `K` buffered entries
 **Class.** Additive (`EffectJournal.AppendBatch` member and `Journal.withAppendBatch` function; no record fields added,
 no existing members retyped, on-disk journal format unchanged). Rides the open draft slot `0.19.0`; `<Version>` does
 not move.
+
+## D98 — Native claim-check digest-only `ReadRef`, additive `ReadRecord` digest encoding, and `Reads.ReadByDigest` / `Reads.ReadBytesByDigest` (2026-12-11)
+
+**2026-12-11. Phase 3071.**
+
+**Context.** Before this change, `Reads.Read` (`src/Fuaran.Program.Server/DurableReplay.fs`) required every durable
+typed read to pass through `ReadCodec<'T>` (`string`) and `ReadRecord.encode`, writing the entire raw string inline into
+`JournalPhase.Completed` and JSON-escaping it into `.journal`. Large-input durable hosts reading multi-megabyte stores
+or snapshots therefore paid multi-megabyte JSON-escaping CPU and disk write amplification on every mutating invocation,
+and left multi-megabyte orphan journals on crash.
+
+**Premise check at take (`44347f5`):**
+- **Post-3042 module layout (sharpened):** Phase 3042 (`D96`) extracted `ReadRecord`, `RefreshRecord`, `EntryReader`,
+  `RefreshingReader`, and `Reads` from `Durable.fs` into `src/Fuaran.Program.Server/DurableReplay.fs` (and `JournalStore`
+  into `JournalStore.fs`). `ReadCause`, `ReadUnavailable`, `Read<'T>`, `ReadCodec<'T>`, and `ContentDigest` remain in
+  `src/Fuaran.Program.Server/ServerEffect.fs`. `Durable.fs` and `Journal.fs` pass arbitrary `JVal` payloads transparently
+  through `JournalPhase.Completed`, so neither required code changes.
+- **`ReadRecord` and `ReadCause` additive stability (sharpened):** `ReadRecord` in `DurableReplay.fs` is a standalone
+  F# `module` (CLR class `Fuaran.Program.Server.ReadRecord`), not a discriminated union; introducing `type ReadRecord`
+  would force `ModuleSuffix` and break binary compatibility. Similarly, adding a union case to `ReadCause` would break
+  exhaustive matches. Keeping `module ReadRecord` intact with additive `RecordedRead` + `DigestRefMember` /
+  `encodeDigestRef` / `decodeDigestRef` / `encodeRecord` / `decodeRecord`, and reporting digest drift/absence through
+  `ReadCause.NotRead` with the canonical `ReadRef.MovedSinceReadCode` (`"moved-since-read"`) prefix, keeps the entire
+  change strictly additive.
+- **Wire encoding of `int64` and digests (sharpened):** `Fuaran.Core.JInt` is 32-bit, so `ReadRef.ByteLength : int64`
+  rides as a canonical non-negative decimal string (matching `WindowCounter` in `ServerEffect.fs`), and `ReadRef.Digest`
+  reuses `ContentDigest`'s strict `"sha256:" + 64 lowercase hex` convention.
+- **Test layout and proofs (held):** `tests/Fuaran.Program.Tests/TypedReadTests.fs` and `ToyDurableReplayTests.fs` exist
+  in place; `Staging.fst`'s `entry_read` is polymorphic over `#v: Type0`, so `resumed_plan_observes_entry` holds
+  verbatim with zero `.fst` changes.
+
+**Decision.**
+1. **`ReadRef` and `module ReadRef` (`src/Fuaran.Program.Server/ServerEffect.fs`).**
+   - `ReadRef = { Digest: string; ByteLength: int64; Locator: string }` with `ReadRef.ofBytes`, `ReadRef.ofText`,
+     `ReadRef.validate` (enforcing non-empty `Locator`, non-negative `ByteLength`, and `ContentDigest.parse` strict
+     `sha256:` + 64 lowercase hex), `ReadRef.MovedSinceReadCode` (`"moved-since-read"`), `ReadRef.unavailableReason`,
+     and `ReadRef.movedSinceReadReason`.
+2. **Additive `RecordedRead` and `ReadRecord` digest-ref codec (`src/Fuaran.Program.Server/DurableReplay.fs`).**
+   - `RecordedRead = Content of string | Unavailable of string | DigestRef of ReadRef`.
+   - `ReadRecord.DigestRefMember = "digestRef"`, `ReadRecord.encodeDigestRef`, `ReadRecord.decodeDigestRef`,
+     `ReadRecord.encodeRecord`, `ReadRecord.decodeRecord`.
+   - Canonical wire shape: `{"digestRef":{"byteLength":"<decimal>","digest":"sha256:<64-hex>","locator":"<locator>"}}`.
+     Decoding fails closed (`Error ReadRecord.Malformed`) on missing, extra, duplicate, non-canonical, overflow, or
+     invalid members.
+   - Existing `ReadRecord.encode` and `ReadRecord.decode` keep their exact signatures and wire format for inline
+     `{"content":...}` and `{"unavailable":...}` records.
+3. **Claim-check `Reads` entry points (`src/Fuaran.Program.Server/DurableReplay.fs`).**
+   - `Reads.ReadByDigest(codec: ReadCodec<'T>, subject, locator, resolve: string -> Result<string, string>)` — computes
+     `ReadRef.ofText` on live runs, journals only `DigestRef` (never JSON-escaping raw content into the journal and never
+     pinning large strings in `Reads`'s `Unhashed` slot), and decodes via digest-keyed memoisation (`decodeByDigest`).
+     On resumed runs, invokes `resolve readRef.Locator`, recomputes SHA-256 and UTF-8 byte length, and returns
+     `Read.Unavailable` (without calling `codec.Decode`) if missing or drifted. Legacy inline `content` / `unavailable`
+     records replay unchanged.
+   - `Reads.ReadBytesByDigest(codecName, decode: byte[] -> Result<'T, string>, subject, locator, resolve: string -> Result<byte[], string>)`
+     — same guarantees over raw `byte[]`, avoiding UTF-16 string materialization on live runs.
+   - `Reads.ReadByDigest(subject, read: unit -> Result<'T * ReadRef, string>, resolve: ReadRef -> Result<'T * ReadRef, string>)`
+     — one-pass claim-check entry point for streaming/multi-file stores that compute `(value, readRef)` in a single pass
+     without concatenating a multi-MB payload; validates `ReadRef` before journaling and verifies `Digest` + `ByteLength`
+     on resume (allowing content-addressed cache locators).
+   - Works transparently with Phase 3070's `AppendBatch` and Phase 3039's SHA-256 hash-chained `JournalStore.file`.
+4. **Verification, compact journal measurements and proof status.**
+   - **Unit and file-backed replay tests (`TypedReadTests.fs`, `ToyDurableReplayTests.fs`):** 14 new tests covering
+     `ReadRef` validation, fail-closed `ReadRecord` wire decoding, 0-byte and `Int64.MaxValue` lengths, compact `.journal`
+     size over 2 MB payloads, live single-resolution and digest-keyed memoisation, fresh-`JournalStore.file` crash-resume
+     exact match, same-length 1-byte tamper refusal (`moved-since-read`, `Decodes = 0`), missing-source refusal,
+     `AppendBatch` + hash-chain round-trip, and legacy inline record replay compatibility.
+   - **Measured compact journal size and NTFS write speedup (`bench-read-ref.fsx`, alternating inline-first and
+     digest-first over `JournalStore.file` `AppendBatch`):**
+     - 2 MB payload (2,097,207 B UTF-8): `ReadRecord` value JSON `2,330,244 B -> 146 B` (15,961x smaller); on-disk
+       hash-chained `.journal` `2,330,565 B -> 467 B` (4,991x smaller); elapsed `23.59 ms -> 11.24 ms` (2.1x inline-first)
+       / `11.09 ms -> 4.65 ms` (2.4x digest-first).
+     - 16 MB payload (16,777,278 B UTF-8): `ReadRecord` value JSON `18,641,434 B -> 147 B` (126,812x smaller); on-disk
+       hash-chained `.journal` `18,641,755 B -> 468 B` (39,833x smaller); elapsed `84.45 ms -> 16.36 ms` (5.2x
+       inline-first) / `81.68 ms -> 15.92 ms` (5.1x digest-first).
+   - **F\* proofs (`proofs/check.ps1 -Runs 3`, pinned F\* `v2026.09.06` / Z3 `4.13.3`):** `PROOF LEG GREEN` — 3 cold
+     runs with `--quake 3` over all 5 models (`BoundedFold`, `Budget`, `Staging`, `EffectGate`, `Undo`), all extractions
+     byte-identical to committed `proofs/oracle/*.fs`, all 171 differential oracle cases green, and release asset sha256
+     (`40cf38c5e55b3e4071ca6fe3e8de7206e419edb623bf31865032ab4343e0a787`) identical to `asset.json`. Zero changes to
+     `Staging.fst`.
+
+**Class.** Additive (`ReadRef` + `module ReadRef`, `RecordedRead`, `ReadRecord` digest-ref members, and
+`Reads.ReadByDigest` / `Reads.ReadBytesByDigest`; no existing types, union cases, record fields, or wire encodings
+changed). Rides the open draft slot `0.19.0`; `<Version>` does not move.

@@ -50,7 +50,7 @@ first sweep.
 | `integer-only` | profile, **PROPOSED** | 1 | `toy` |
 <!-- /witness-coverage -->
 
-## 0.19.0 — DRAFT (untagged) — an indeterminate step can be reconciled by the host (Phase 2904), and what rode the draft (Phases 2905, 2906, 2829, 2830, 2831, 2832, 2834, 2579, 2852, 2853, 2924, 2970, 2973, 3070)
+## 0.19.0 — DRAFT (untagged) — an indeterminate step can be reconciled by the host (Phase 2904), and what rode the draft (Phases 2905, 2906, 2829, 2830, 2831, 2832, 2834, 2579, 2852, 2853, 2924, 2970, 2973, 3070, 3071)
 
 **Class: breaking.** `v0.18.0` is tagged, so the change opens 0.19.0; the slot is a DRAFT, and tagging `v0.19.0` is
 the release gesture, a separate recorded act. The surface guard over `Fuaran.Program.Server` reports one
@@ -601,6 +601,36 @@ wrappers, and on-disk hash-chained JSONL journal files remain byte-for-byte comp
 **What did not move.** `EffectJournal`'s stored record fields (`Append`, `Read`, `SurvivesRestart`), `JournalStore.file`
 on-disk `<hex64>\t<json>\n` line format and crash/tamper-recovery semantics, `Close`/`Release` semantics, the program
 wire, and every `.fst`.
+
+### Rides the draft: native claim-check digest-only `ReadRef` and `Reads.ReadByDigest` (Phase 3071)
+
+**Class: additive — rides `0.19.0`**, whose class is already breaking, so the slot does not advance. Adds `ReadRef`,
+`module ReadRef`, `RecordedRead`, additive `ReadRecord` digest-ref wire helpers, and `Reads.ReadByDigest` /
+`Reads.ReadBytesByDigest` on `Fuaran.Program.Server`; no existing record field, union case, or member signature moves,
+and `Fuaran.Program.Bounded` does not move. `DECISIONS.md` D98 records the design, compact journal measurements, and
+proof verification.
+
+**What a consumer gains.**
+
+- **`ReadRef = { Digest: string; ByteLength: int64; Locator: string }`** and **`module ReadRef`** (`ofBytes`, `ofText`,
+  `validate`, `MovedSinceReadCode`, `unavailableReason`, `movedSinceReadReason`) — a claim-check reference carrying a
+  strict `sha256:` content digest, exact non-negative byte length, and log-safe host locator.
+- **`RecordedRead`** (`Content | Unavailable | DigestRef of ReadRef`) and **`ReadRecord` additive members**
+  (`DigestRefMember = "digestRef"`, `encodeDigestRef`, `decodeDigestRef`, `encodeRecord`, `decodeRecord`) — journals
+  compact ~150-byte `{"digestRef":{"byteLength":"...","digest":"sha256:...","locator":"..."}}` entries instead of
+  inline multi-megabyte JSON-escaped payloads while decoding legacy inline `content` and `unavailable` records
+  unchanged.
+- **`Reads.ReadByDigest`** (both `ReadCodec<'T>` and one-pass `(read, resolve)` overloads) and
+  **`Reads.ReadBytesByDigest`** — compute and journal compact `DigestRef` records on live runs without JSON-escaping raw
+  payloads or pinning large strings in memory, and on resumed runs invoke the host resolver for `Locator`, verify the
+  returned content's SHA-256 and byte length match `Digest` / `ByteLength`, and refuse deterministically with
+  `Read.Unavailable` (`ReadCause.NotRead`, `"moved-since-read: ..."`) if missing or drifted.
+
+**What a consumer pays.** Nothing: existing inline `ReadCodec<'T>`, `ReadRecord.encode` / `decode`, `ReadCause`,
+`Reads.Read` / `Refreshing`, and inline `.journal` files remain 100% source-, binary-, and wire-compatible.
+
+**What did not move.** `ReadCause`, `ReadCodec<'T>`, `ReadRecord.encode` / `decode`, `Journal` wire framing,
+`JournalStore.file` hash-chain format, the program wire, and every `.fst`.
 
 ## 0.18.0 — the query-schema check asks the evaluator package's schema walk (fuaran#2878)
 
