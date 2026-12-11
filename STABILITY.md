@@ -50,11 +50,10 @@ first sweep.
 | `integer-only` | profile, **PROPOSED** | 1 | `toy` |
 <!-- /witness-coverage -->
 
-## 0.20.0 — DRAFT (untagged) — a durable session checks its declared invariants (Phase 3018), and what rode the draft (Phases 3072, 3089)
+## 0.20.0 — a durable session checks its declared invariants (Phase 3018), and what rode the draft (Phases 3072, 3089)
 
 **Class: breaking since Phase 3072** (below), which gives `PlanRecorders` a field; Phase 3018 opened the slot
-additive. `v0.19.0` is tagged, so the change opens 0.20.0; the slot is a DRAFT, and tagging `v0.20.0`
-is the release gesture, a separate recorded act. The change adds public members to `Fuaran.Program.Server` and
+additive. Released 2026-12-11 as `v0.20.0` (over `v0.19.0`). The change adds public members to `Fuaran.Program.Server` and
 nothing else: new entry points, no union case added to an existing union, no record field, no existing member
 retyped. `DECISIONS.md` D99 records the build; D85 and D90 the design it extends. The program wire specification
 does not move, and no model does: the durable session's check is recorded on the proof ladder as tested and not

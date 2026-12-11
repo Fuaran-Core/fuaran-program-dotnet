@@ -2,7 +2,7 @@
 
 Historical release and draft-slot notes moved from `Directory.Build.props` (Phase 3042, `DECISIONS.md` D96). For API stability policy and detailed consumer migration tables from `0.6.0` onward, see [STABILITY.md](STABILITY.md).
 
-## 0.20.0 — DRAFT (untagged)
+## 0.20.0 (`v0.20.0`)
 
 - **Phase 3018 (D99, additive):** A durable session checks its declared invariants through checked forms of its entry points (`Durable.armChecked` and `stepViaChecked`; `DurableControls.runWithChecked`, `armChecked` and `stepViaChecked`); the checked step's transport is handed the dispatch rather than an arm, and with nothing declared each checked form is its unchecked one.
 - **Phase 3072 (D100, breaking):** `Reads.ReadMany` reads several independent requests (`ReadRequest<'T>`) at once, up to a degree, and journals them byte for byte as the reads one after another; `PlanRecorders` gains `ReadMany` (`EntryBatchReader`), and a read the journal holds is served on a resume and never read.
