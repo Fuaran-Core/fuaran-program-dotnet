@@ -50,6 +50,45 @@ first sweep.
 | `integer-only` | profile, **PROPOSED** | 1 | `toy` |
 <!-- /witness-coverage -->
 
+## 0.20.0 — DRAFT (untagged) — a durable session checks its declared invariants (Phase 3018)
+
+**Class: additive.** `v0.19.0` is tagged, so the change opens 0.20.0; the slot is a DRAFT, and tagging `v0.20.0`
+is the release gesture, a separate recorded act. The change adds public members to `Fuaran.Program.Server` and
+nothing else: new entry points, no union case added to an existing union, no record field, no existing member
+retyped. `DECISIONS.md` D99 records the build; D85 and D90 the design it extends. The program wire specification
+does not move, and no model does: the durable session's check is recorded on the proof ladder as tested and not
+modelled. A later change riding this draft appends a `### Rides the draft:` section below and names its phase in
+this heading.
+
+### What a consumer gains
+
+- **Checked forms of the durable session's entry points**, each beside its unchanged unchecked form:
+  `Durable.armChecked` and `Durable.stepViaChecked`; under the operator controls
+  `DurableControls.runWithChecked`, `DurableControls.armChecked` and `DurableControls.stepViaChecked`.
+  A handler that would breach at its durable boundary performs nothing, journals no perform record and rolls
+  itself back; a session event that breaches a store form rolls its bindings back to the last checked state,
+  never past a committed handler, and emits no client effect. The steps return the breaches by unit beside
+  the step, as `ServerSession.dispatchChecked` does; the arms hand each handler's breaches to a sink, as
+  `DurableControls.arm` hands its control refusals.
+- **A stated order of refusals under the controls**: a suspended session refuses before anything is checked,
+  a throttle or a withdrawn host performer halts the plan before the boundary, and a breach at the boundary
+  comes before a withdrawn op performer's stage.
+
+### What a consumer pays
+
+Nothing: no existing member changes, and with nothing declared each checked form is its unchecked one. A
+transport that wants the checked step is written over the DISPATCH the step hands it (`session -> nodeId ->
+action -> step`) rather than over an arm, because the event's check reads the fold's final store and no arm
+sees it; `fun arm -> t (ServerSession.dispatchWith arm)` is the same transport's arm form, so one definition
+serves both steps.
+
+### What did not move
+
+`Durable.arm`, `Durable.stepVia`, `DurableControls.runWith`, `arm` and `stepVia`, `Durable.runChecked`,
+`ServerSession.dispatchChecked`, every outcome record, `ControlledOutcome`, `ControlledStep`, `ServerStepOutput`,
+the journal and its records, D93 and D94 (a replay of a completed run reaches no performer), the program wire,
+and every `.fst`.
+
 ## 0.19.0 — an indeterminate step can be reconciled by the host (Phase 2904), and what rode the draft (Phases 2905, 2906, 2829, 2830, 2831, 2832, 2834, 2579, 2852, 2853, 2924, 2970, 2973, 3039, 3042, 3070, 3071)
 
 **Class: breaking.** Released 2026-12-11 as `v0.19.0` (over `v0.18.0`). The surface guard over `Fuaran.Program.Server` reports one

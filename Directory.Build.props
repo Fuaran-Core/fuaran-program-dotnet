@@ -9,7 +9,7 @@
     <WarningsAsErrors>FS0025;$(WarningsAsErrors)</WarningsAsErrors>
     <!-- Single-sourced package version shared by all four packages.
          Historical release notes live in CHANGELOG.md and STABILITY.md. -->
-    <Version>0.19.0</Version>
+    <Version>0.20.0</Version>
     <!-- Public restore path (nuget.org); also enforced pre-build by tools/check-pins.ps1. -->
     <FuaranRestorePath>public</FuaranRestorePath>
     <Authors>Fuaran</Authors>

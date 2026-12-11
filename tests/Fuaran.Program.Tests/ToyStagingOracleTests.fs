@@ -4804,6 +4804,495 @@ let declaredInvariantTests =
           } ]
 
 // ═══════════════════════════════════════════════════════════════════════════
+//  Phase 3018 — a durable SESSION checks its declared invariants, at the toy.
+//
+//  The checked forms of the durable session's entry points: the arm a
+//  transport is handed (`Durable.armChecked`, `DurableControls.armChecked`),
+//  the step (`Durable.stepViaChecked`, `DurableControls.stepViaChecked`) and
+//  the controlled run (`DurableControls.runWithChecked`). Each is held to its
+//  unchecked form where the declaration holds or is empty, and to the plain
+//  session's `dispatchChecked` where it breaches; the journal is read for
+//  what a breach leaves in it, and the same invocation is replayed.
+// ═══════════════════════════════════════════════════════════════════════════
+
+type private ToySession = ServerSession<ToyNode, ToyAction, ToyExpr, ToyStore, ToyOp, ToyEffect>
+type private ToyStepOutput = ServerStepOutput<ToyNode, ToyOp, ToyEffect, string>
+
+/// A host call, then the edit the idle readout refuses: a handler whose
+/// breach would otherwise reach a performer.
+let private auditThenTouch: ToyHandler =
+    { Name = "audit-then-touch"
+      Stages =
+        [ Effect(ServerEffect.HostCall("audit", JStr "note", None))
+          Effect(ServerEffect.ApplyOps [ touch "readout" ]) ] }
+
+/// The session's host: the two edits above, and `/audit` behind a performer
+/// that logs each call it is handed.
+let private auditingServices (performed: Log) =
+    { sessionServices with
+        Effects =
+            ServerEffectRegistry.denyAll
+            |> ServerEffectRegistry.register "audit" (fun _ ->
+                performed.Add "audit"
+                Ok(JStr "noted"))
+            |> ServerEffectRegistry.permissive }
+    |> ServerServices.withHandler "/audit" auditThenTouch
+
+let private freshDurable () =
+    DurableServices.create |> DurableServices.withJournal (Journal.inMemory ())
+
+/// The toy transport in both shapes: the arm form `stepVia` takes, and the
+/// dispatch form the checked steps take. Neither has a gate of its own; a
+/// session that may not dispatch is rejected as a transport's G1 rejects it.
+let private overArm (action: ToyAction) =
+    fun arm (session: ToySession) ->
+        if session.Services.CanDispatch action then
+            ServerSession.dispatchWith arm session "call" action
+        else
+            session, ServerSession.rejected session (ServerReject.Gate "not dispatchable")
+
+let private overDispatch (action: ToyAction) =
+    fun (dispatch: ToySession -> string -> ToyAction -> ToySession * ToyStepOutput) (session: ToySession) ->
+        if session.Services.CanDispatch action then
+            dispatch session "call" action
+        else
+            session, ServerSession.rejected session (ServerReject.Gate "not dispatchable")
+
+/// Every record a step's FIRST handler invocation left, rendered.
+let private recordsOf (services: DurableServices) (invocation: string) =
+    services.Journal.Read(invocation + "/0") |> List.map Journal.render
+
+/// The records a performer's run leaves: everything but the invocation marker.
+let private performRecords (services: DurableServices) (invocation: string) =
+    services.Journal.Read(invocation + "/0")
+    |> List.filter (fun entry -> entry.Capability <> Journal.InvocationCapability)
+
+let private sameStep
+    (label: string)
+    ((checkedSession: ToySession), (checkedOutput: ToyStepOutput))
+    ((plainSession: ToySession), (plainOutput: ToyStepOutput))
+    =
+    Expect.equal checkedSession.Store plainSession.Store (label + ": the same bindings")
+    Expect.equal (render checkedSession.BaseTree) (render plainSession.BaseTree) (label + ": the same tree")
+    Expect.equal checkedOutput.Committed plainOutput.Committed (label + ": the same verdict")
+    Expect.equal checkedOutput.Ops plainOutput.Ops (label + ": the same diff")
+    Expect.equal checkedOutput.ClientEffects plainOutput.ClientEffects (label + ": the same client effects")
+    Expect.equal checkedOutput.Rejected plainOutput.Rejected (label + ": the same rejection")
+
+let private revokeAudit =
+    Controls.revoke (ControlActor.operator "ops") "withdrawn" "audit"
+
+let private revokeOps =
+    Controls.revoke (ControlActor.operator "ops") "withdrawn" OpPerformance.RegistrationKey
+
+let private suspendAll = Controls.suspend (ControlActor.operator "ops") "halt"
+
+let private controlsWith (requests: ControlRequest list) =
+    let controls =
+        ControlServices.create "session"
+        |> ControlServices.withJournal (Controls.inMemory ())
+
+    for request in requests do
+        DurableControls.record controls request |> ignore
+
+    controls
+
+[<Tests>]
+let durableSessionInvariantTests =
+    testList
+        "Phase 3018 - declared invariants at the durable session, at the toy witness"
+        [ test "a holding step is the durable step, journal and all; with nothing declared a breaching one is too" {
+              let session = openSession readoutStaysIdle Map.empty
+
+              for invariants, endpoint, label in
+                  [ readoutStaysIdle, "/refresh", "holding"; [], "/readout", "nothing declared" ] do
+                  let checkedServices = freshDurable ()
+                  let plainServices = freshDurable ()
+
+                  let checkedSession, checkedOutput, breaches =
+                      Durable.stepViaChecked (overDispatch (ring endpoint)) invariants checkedServices "ev" session
+
+                  let plain = Durable.stepVia (overArm (ring endpoint)) plainServices "ev" session
+
+                  Expect.isEmpty breaches (label + ": nothing breached")
+                  sameStep label (checkedSession, checkedOutput) plain
+
+                  Expect.equal
+                      (recordsOf checkedServices "ev")
+                      (recordsOf plainServices "ev")
+                      (label + ": the same journal")
+          }
+
+          test
+              "a handler that would breach performs nothing, journals no perform record, and a replay reaches the same breach" {
+              let performed = Log()
+
+              let session =
+                  match
+                      ServerSession.initChecked readoutStaysIdle (auditingServices performed) Map.empty durableTree
+                  with
+                  | Ok session -> session
+                  | Error breaches -> failtestf "the initial state breached: %A" breaches
+
+              let services = freshDurable ()
+
+              let step () =
+                  Durable.stepViaChecked (overDispatch (ring "/audit")) readoutStaysIdle services "ev" session
+
+              let session', output, breaches = step ()
+
+              Expect.isFalse output.Committed "the step reports the handler that rolled back"
+              Expect.equal (render session'.BaseTree) (render durableTree) "the session's tree is as it opened"
+              Expect.equal session'.Store session.Store "and its bindings"
+              Expect.isEmpty performed "the host call was never performed"
+              Expect.isEmpty (performRecords services "ev") "the journal holds no perform record"
+
+              match breaches with
+              | [ Some "audit-then-touch", [ { Invariant = "readout is idle" } ] ] -> ()
+              | other -> failtestf "expected the handler's breach by its name, got %A" other
+
+              // The same invocation again, against the same journal.
+              let journal = recordsOf services "ev"
+              let replayed, replayedOutput, again = step ()
+
+              Expect.equal again breaches "the replay reaches the same breach"
+              sameStep "the replay" (replayed, replayedOutput) (session', output)
+              Expect.isEmpty performed "and performs nothing"
+              Expect.equal (recordsOf services "ev") journal "and appends nothing"
+          }
+
+          test
+              "an event breach rolls back to the last checked state, behind a committed handler, as dispatchChecked does" {
+              let okay = [ storeInvariant "ok" (Read "ok") ]
+              let session = openSession okay (Map.ofList [ "ok", JBool true ])
+              let event = Seq [ ring "/refresh"; Put("ok", Some(JBool false), None) ]
+
+              let session', output, breaches =
+                  Durable.stepViaChecked (overDispatch event) okay (freshDurable ()) "ev" session
+
+              let plainSession, plainOutput, plainBreaches =
+                  ServerSession.dispatchChecked okay session "call" event
+
+              Expect.equal session'.Store (Map.ofList [ "ok", JBool true ]) "the bindings are the last checked ones"
+              Expect.isFalse output.Committed "the step reports itself uncommitted"
+              Expect.isEmpty output.ClientEffects "and emits nothing"
+
+              Expect.notEqual
+                  (render session'.BaseTree)
+                  (render durableTree)
+                  "the committed handler's edit stands: the rollback never passes a committed handler"
+
+              Expect.equal breaches plainBreaches "the breaches, by unit, are the plain session's"
+              sameStep "against dispatchChecked" (session', output) (plainSession, plainOutput)
+          }
+
+          test "the checked arm rolls a breaching handler back and names it; with nothing declared it is the arm" {
+              let session = openSession readoutStaysIdle Map.empty
+              let recorded = ResizeArray<string * InvariantBreach list>()
+
+              let host = session.Services
+
+              let session', output =
+                  ServerSession.dispatchWith
+                      (Durable.armChecked readoutStaysIdle recorded.Add (freshDurable ()) "ev" host)
+                      session
+                      "call"
+                      (ring "/readout")
+
+              Expect.isFalse output.Committed "the handler rolled back"
+              Expect.equal (render session'.BaseTree) (render durableTree) "its edit is gone"
+
+              match List.ofSeq recorded with
+              | [ "touch-readout", [ { Invariant = "readout is idle" } ] ] -> ()
+              | other -> failtestf "expected the handler's breach by its name, got %A" other
+
+              let none = ResizeArray<string * InvariantBreach list>()
+
+              let checkedStep =
+                  ServerSession.dispatchWith
+                      (Durable.armChecked [] none.Add (freshDurable ()) "ev" host)
+                      session
+                      "call"
+                      (ring "/readout")
+
+              let plainStep =
+                  ServerSession.dispatchWith (Durable.arm (freshDurable ()) "ev" host) session "call" (ring "/readout")
+
+              Expect.isEmpty none "nothing declared, nothing breached"
+              sameStep "nothing declared" checkedStep plainStep
+          }
+
+          test "a replay of a COMPLETED run answers the declaration now in force: the breach, with no performer reached" {
+              let performed = Log()
+              let session = ServerSession.init (auditingServices performed) Map.empty durableTree
+              let services = freshDurable ()
+
+              // The run commits and completes with nothing declared: the host
+              // call is performed once and the invocation is marked.
+              let _, first = Durable.stepVia (overArm (ring "/audit")) services "ev" session
+              Expect.isTrue first.Committed "the unchecked run committed"
+              Expect.equal (List.ofSeq performed) [ "audit" ] "and performed the host call"
+
+              let journal = recordsOf services "ev"
+              Expect.isTrue (Journal.isComplete (services.Journal.Read "ev/0")) "the run is complete"
+
+              // The same invocation, replayed under a declaration its plan breaches.
+              let session', output, breaches =
+                  Durable.stepViaChecked (overDispatch (ring "/audit")) readoutStaysIdle services "ev" session
+
+              Expect.equal (breaches |> List.map fst) [ Some "audit-then-touch" ] "the replay answers the breach"
+              Expect.isFalse output.Committed "and rolls the handler back"
+              Expect.equal (render session'.BaseTree) (render durableTree) "the session's tree is as it opened"
+              Expect.equal (List.ofSeq performed) [ "audit" ] "no performer was reached again"
+              Expect.equal (recordsOf services "ev") journal "and nothing was appended: the record stands as written"
+          }
+
+          test "controls: a suspended session refuses first, and nothing is checked" {
+              let session = openSession readoutStaysIdle Map.empty
+              let controls = controlsWith [ suspendAll ]
+
+              let step, breaches =
+                  DurableControls.stepViaChecked
+                      (overDispatch (ring "/readout"))
+                      readoutStaysIdle
+                      (freshDurable ())
+                      controls
+                      "ev"
+                      session
+
+              Expect.isSome step.Output.Rejected "the dispatch was refused at the gate"
+              Expect.isEmpty breaches "no handler ran, so nothing breached"
+              Expect.isTrue (obj.ReferenceEquals(step.Session, session)) "the session value is the caller's own"
+
+              match step.Refusals with
+              | [ ControlRefusal.Suspended _ ] -> ()
+              | other -> failtestf "expected the suspension, got %A" other
+
+              let plain =
+                  DurableControls.stepVia (overArm (ring "/readout")) (freshDurable ()) controls "ev" session
+
+              Expect.equal step.Refusals plain.Refusals "the same refusal as the unchecked step"
+              Expect.equal step.Output.Rejected plain.Output.Rejected "and the same rejection"
+          }
+
+          test
+              "controls: a withdrawn host performer refuses while planning, before the boundary; a breach comes before a withdrawn op stage" {
+              let performed = Log()
+              let opsPerformed = Log()
+
+              let opPerformance =
+                  OpPerformance.performedWithDetail (fun _ (Relabel(id, _)) ->
+                      opsPerformed.Add id
+                      Ok(JObj []))
+
+              let services =
+                  { auditingServices performed with
+                      OpPerformance = opPerformance }
+
+              let run invariants requests =
+                  DurableControls.runWithChecked
+                      guardedWitness
+                      invariants
+                      (freshDurable ())
+                      (controlsWith requests)
+                      "inv"
+                      services.Effects
+                      opPerformance
+                      Fuaran.Compute.DataFrame.noResolve
+                      "call"
+                      auditThenTouch
+                      durableStore
+
+              // The host performer withdrawn: the plan halts at the host call,
+              // so the boundary is never reached and nothing is checked.
+              let revoked, none = run readoutStaysIdle [ revokeAudit ]
+              Expect.isEmpty none "no boundary, no breach"
+              Expect.isFalse revoked.Durable.Outcome.Committed "the run halted"
+
+              match revoked.Refusals with
+              | [ ControlRefusal.Revoked("host:audit", _, _) ] -> ()
+              | other -> failtestf "expected the host performer's withdrawal, got %A" other
+
+              // The op performer withdrawn: the breach at the boundary comes
+              // first, and the op stage is never reached, so no control
+              // refusal is recorded.
+              let withdrawnOps, breaches = run readoutStaysIdle [ revokeOps ]
+              Expect.equal (breaches |> List.map _.Invariant) [ "readout is idle" ] "the boundary breached"
+              Expect.isEmpty withdrawnOps.Refusals "the op stage was never reached"
+              Expect.isEmpty performed "nothing was performed"
+              Expect.isEmpty opsPerformed "no op was performed"
+
+              // The same withdrawal with nothing declared: the stage IS reached
+              // and refused, which is what the breach pre-empted.
+              let unchecked, nothing = run [] [ revokeOps ]
+              Expect.isEmpty nothing "nothing declared, nothing breached"
+
+              match unchecked.Refusals with
+              | [ ControlRefusal.Revoked(key, _, _) ] when key = OpPerformance.RegistrationKey -> ()
+              | other -> failtestf "expected the op performer's withdrawal, got %A" other
+
+              let plain =
+                  DurableControls.runWith
+                      guardedWitness
+                      (freshDurable ())
+                      (controlsWith [ revokeOps ])
+                      "inv"
+                      services.Effects
+                      opPerformance
+                      Fuaran.Compute.DataFrame.noResolve
+                      "call"
+                      auditThenTouch
+                      durableStore
+
+              Expect.equal (projectionOf unchecked.Durable.Outcome) (projectionOf plain.Durable.Outcome) "is runWith"
+              Expect.equal unchecked.Refusals plain.Refusals "refusal for refusal"
+          }
+
+          test "controls: the checked step and arm check each handler, and with nothing declared are the unchecked ones" {
+              let performed = Log()
+
+              let session =
+                  match
+                      ServerSession.initChecked readoutStaysIdle (auditingServices performed) Map.empty durableTree
+                  with
+                  | Ok session -> session
+                  | Error breaches -> failtestf "the initial state breached: %A" breaches
+
+              let controls = controlsWith [ revokeOps ]
+              let services = freshDurable ()
+
+              let step, breaches =
+                  DurableControls.stepViaChecked
+                      (overDispatch (ring "/audit"))
+                      readoutStaysIdle
+                      services
+                      controls
+                      "ev"
+                      session
+
+              Expect.isFalse step.Output.Committed "the handler rolled back"
+              Expect.isEmpty performed "the host call was never performed"
+              Expect.isEmpty (performRecords services "ev") "the journal holds no perform record"
+              Expect.isEmpty step.Refusals "the breach came first: no control refusal beside it"
+
+              match breaches with
+              | [ Some "audit-then-touch", [ { Invariant = "readout is idle" } ] ] -> ()
+              | other -> failtestf "expected the handler's breach by its name, got %A" other
+
+              let refusals = ResizeArray<ControlRefusal>()
+              let recorded = ResizeArray<string * InvariantBreach list>()
+
+              let _, armOutput =
+                  ServerSession.dispatchWith
+                      (DurableControls.armChecked
+                          readoutStaysIdle
+                          (freshDurable ())
+                          controls
+                          "ev"
+                          refusals.Add
+                          recorded.Add
+                          session.Services)
+                      session
+                      "call"
+                      (ring "/audit")
+
+              Expect.isFalse armOutput.Committed "the checked arm rolled the handler back"
+              Expect.equal (List.ofSeq recorded |> List.map fst) [ "audit-then-touch" ] "and named it"
+              Expect.isEmpty performed "performing nothing"
+
+              // Nothing declared: the step and the arm are the unchecked ones.
+              let checkedStep, none =
+                  DurableControls.stepViaChecked
+                      (overDispatch (ring "/audit"))
+                      []
+                      (freshDurable ())
+                      controls
+                      "ev"
+                      session
+
+              let plainStep =
+                  DurableControls.stepVia (overArm (ring "/audit")) (freshDurable ()) controls "ev" session
+
+              Expect.isEmpty none "nothing declared, nothing breached"
+
+              sameStep
+                  "the step, nothing declared"
+                  (checkedStep.Session, checkedStep.Output)
+                  (plainStep.Session, plainStep.Output)
+
+              Expect.equal checkedStep.Refusals plainStep.Refusals "refusal for refusal"
+
+              let unchecked = ResizeArray<string * InvariantBreach list>()
+
+              let armStep =
+                  ServerSession.dispatchWith
+                      (DurableControls.armChecked
+                          []
+                          (freshDurable ())
+                          controls
+                          "ev"
+                          ignore
+                          unchecked.Add
+                          session.Services)
+                      session
+                      "call"
+                      (ring "/audit")
+
+              let plainArm =
+                  ServerSession.dispatchWith
+                      (DurableControls.arm (freshDurable ()) controls "ev" ignore session.Services)
+                      session
+                      "call"
+                      (ring "/audit")
+
+              Expect.isEmpty unchecked "nothing declared, nothing recorded"
+              sameStep "the arm, nothing declared" armStep plainArm
+          }
+
+          test
+              "controls: the checked run is runWith where the declaration holds, and performs nothing where it breaches" {
+              let performed = Log()
+              let services = auditingServices performed
+
+              let run invariants =
+                  DurableControls.runWithChecked
+                      guardedWitness
+                      invariants
+                      (freshDurable ())
+                      (controlsWith [])
+                      "inv"
+                      services.Effects
+                      OpPerformance.InMemory
+                      Fuaran.Compute.DataFrame.noResolve
+                      "call"
+
+              let holding, none = run readoutStaysIdle touchRefresh durableStore
+
+              let plain =
+                  DurableControls.runWith
+                      guardedWitness
+                      (freshDurable ())
+                      (controlsWith [])
+                      "inv"
+                      services.Effects
+                      OpPerformance.InMemory
+                      Fuaran.Compute.DataFrame.noResolve
+                      "call"
+                      touchRefresh
+                      durableStore
+
+              Expect.isEmpty none "nothing breached"
+              Expect.equal (projectionOf holding.Durable.Outcome) (projectionOf plain.Durable.Outcome) "is runWith"
+              Expect.equal holding.Durable.Invoked plain.Durable.Invoked "the same invocations"
+
+              let breached, breaches = run readoutStaysIdle auditThenTouch durableStore
+              Expect.isNonEmpty breaches "the planned state breaches"
+              Expect.isFalse breached.Durable.Outcome.Committed "the run rolled back"
+              Expect.isEmpty breached.Durable.Invoked "no performer was invoked"
+              Expect.isEmpty performed "the host call did not run"
+          } ]
+
+// ═══════════════════════════════════════════════════════════════════════════
 //  A halt at the server session: which store the session holds afterwards.
 //
 //  Two units can halt during one event, and they settle differently, each as

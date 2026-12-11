@@ -473,9 +473,10 @@ module ServerSession =
                     store)
             services
 
-    /// `directArm` over the way a handler is run: the plain run, or the run
-    /// checked at its phase boundary (Phase 2970).
-    and private armWith
+    /// `directArm` over the way a handler is run: the plain run, the run
+    /// checked at its phase boundary (Phase 2970), or the durable
+    /// interpreter's journalled run, checked or not (Phase 3018).
+    and internal armWith
         (runHandler:
             string -> Handler<'Action, 'Op> -> ServerStore<'Node, 'Store> -> HandlerOutcome<'Node, 'Store, 'Op, 'Effect>)
         (services: ServerServices<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect>)
@@ -654,7 +655,40 @@ module ServerSession =
     /// `(Some handler, breaches)` for a handler, by its registered name, and
     /// `(None, breaches)` for the event's own run. `ServerStepOutput` does not
     /// move.
-    let dispatchChecked
+    let rec dispatchChecked
+        (invariants: Invariant<'Expr, 'Op> list)
+        (session: ServerSession<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect>)
+        (nodeId: string)
+        (action: 'Action)
+        : ServerSession<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect> *
+          ServerStepOutput<'Node, 'Op, 'Effect, 'Reject> *
+          (string option * InvariantBreach list) list
+        =
+        let services = session.Services
+
+        dispatchCheckedVia
+            (Handler.runWithChecked
+                services.Witness
+                invariants
+                (ServerServices.effects services)
+                services.OpPerformance
+                services.Sources)
+            invariants
+            session
+            nodeId
+            action
+
+    /// `dispatchChecked` over the way each handler is run and checked at its
+    /// own phase boundary (Phase 3018): the plain checked handler run above,
+    /// or the durable interpreter's (`Durable.stepViaChecked`). The event's
+    /// own check, its rollback to the last checked state and the breach
+    /// record are this function's, whichever run answers the handlers.
+    and internal dispatchCheckedVia
+        (runChecked:
+            string
+                -> Handler<'Action, 'Op>
+                -> ServerStore<'Node, 'Store>
+                -> HandlerOutcome<'Node, 'Store, 'Op, 'Effect> * InvariantBreach list)
         (invariants: Invariant<'Expr, 'Op> list)
         (session: ServerSession<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect>)
         (nodeId: string)
@@ -672,16 +706,7 @@ module ServerSession =
         let arm =
             armWith
                 (fun nodeId handler store ->
-                    let outcome, breaches =
-                        Handler.runWithChecked
-                            services.Witness
-                            invariants
-                            (ServerServices.effects services)
-                            services.OpPerformance
-                            services.Sources
-                            nodeId
-                            handler
-                            store
+                    let outcome, breaches = runChecked nodeId handler store
 
                     if not (List.isEmpty breaches) then
                         recorded.Add(Some handler.Name, breaches)

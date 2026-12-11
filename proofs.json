@@ -2962,6 +2962,39 @@
         "runner": "run.ps1 (the Fuaran.Program.Tests project)",
         "note": "production compositions of the checked handler run; not modelled. Breaking the session's event rollback, the handler's boundary halt and the undo's state-form filter each made a case here fail"
       }
+    },
+    {
+      "id": "declared-invariants-at-the-durable-session",
+      "level": "tested",
+      "phase": "Phase 3018",
+      "claim": "At the toy witness, a session stepped through the durable interpreter checks its declared invariants as the direct session does: a holding step, and any step with nothing declared, is the unchecked durable step, journal record for journal record; a handler that would breach performs nothing, journals no perform record, rolls itself back and is named, and a replay of the invocation reaches the same breach and appends nothing; an event breach rolls back to the last checked state behind a committed handler, exactly as ServerSession.dispatchChecked does; the checked arm checks the handlers it answers; a replay of a completed run under a declaration its plan breaches answers the breach, reaches no performer and appends nothing; and under the operator controls a suspension refuses before anything is checked, a withdrawn host performer halts the plan before the boundary, and a breach comes before a withdrawn op performer's stage.",
+      "evidence": {
+        "family": "Phase 3018 - declared invariants at the durable session, at the toy witness",
+        "host": "tests/Fuaran.Program.Tests/ToyStagingOracleTests.fs",
+        "cases": [
+          "a holding step is the durable step, journal and all; with nothing declared a breaching one is too",
+          "a handler that would breach performs nothing, journals no perform record, and a replay reaches the same breach",
+          "an event breach rolls back to the last checked state, behind a committed handler, as dispatchChecked does",
+          "the checked arm rolls a breaching handler back and names it; with nothing declared it is the arm",
+          "a replay of a COMPLETED run answers the declaration now in force: the breach, with no performer reached",
+          "controls: a suspended session refuses first, and nothing is checked",
+          "controls: a withdrawn host performer refuses while planning, before the boundary; a breach comes before a withdrawn op stage",
+          "controls: the checked step and arm check each handler, and with nothing declared are the unchecked ones",
+          "controls: the checked run is runWith where the declaration holds, and performs nothing where it breaches"
+        ],
+        "runner": "run.ps1 (the Fuaran.Program.Tests project)",
+        "note": "production compositions of the checked durable handler run and the session's event check; not modelled. One mutant set (the durable step asking nothing at the boundary and journalling under another name, the arms and the controlled run asking nothing, the event check withdrawn, a suspended step dispatching on the open session) made every case here fail"
+      }
+    },
+    {
+      "id": "durable-session-check-not-modelled",
+      "level": "policy",
+      "phase": "Phase 3018",
+      "claim": "The durable session's check is NOT modelled (DECISIONS.md D99): no theorem states that Durable.stepViaChecked, Durable.armChecked or the DurableControls checked forms roll back, perform nothing or replay to the same breach, nor the order in which a control refusal and a breach meet.",
+      "evidence": {
+        "document": "DECISIONS.md"
+      },
+      "reason": "each checked form is a composition of what is already modelled or already tested: the durable boundary is the staging model's phase boundary (breach_performs_nothing) reached through the journalled run, as Durable.runChecked reaches it; the event's check and rollback are ServerSession.dispatchChecked's, which D90 records as tested and not modelled; and the controls are the registry and the op stage's refusal, asked where they always were. The staging model carries no session, no invocation marker and no control stream, so the order of refusals is production's, held by the declared-invariants-at-the-durable-session cases with a falsifier. No theorem statement moves and no .fst changes."
     }
   ]
 }

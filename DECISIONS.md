@@ -7827,3 +7827,68 @@ and left multi-megabyte orphan journals on crash.
 **Class.** Additive (`ReadRef` + `module ReadRef`, `RecordedRead`, `ReadRecord` digest-ref members, and
 `Reads.ReadByDigest` / `Reads.ReadBytesByDigest`; no existing types, union cases, record fields, or wire encodings
 changed). Rides the open draft slot `0.19.0`; `<Version>` does not move.
+
+## D99 — A durable SESSION checks its declared invariants: checked forms of the durable session's entry points (`Durable.armChecked` / `stepViaChecked`; `DurableControls.runWithChecked` / `armChecked` / `stepViaChecked`), composed from D90's boundary and `dispatchChecked`'s event check and rollback; the checked step's transport is handed the DISPATCH, not an arm; a replay of a completed run answers the declaration in force and reaches no performer; under the controls a suspension and a planning-time refusal come before the boundary, a breach before a withdrawn op stage; with nothing declared each is its unchecked form; tested, not modelled; extends D90 (2026-12-11)
+
+**2026-12-11. Phase 3018.**
+
+**Context.** D90 gave the durable interpreter a checked run (`Durable.runChecked`) and the direct session a
+checked step (`ServerSession.dispatchChecked`), and left the durable SESSION unchecked: a host that steps a
+session through `Durable.stepVia`, `Durable.arm` or the controlled forms had no way to have the program's
+declarations checked. This entry records the checked forms of those entry points.
+
+**Premises checked first.** Held: `Durable.runChecked` and `ServerSession.dispatchChecked` exist and are the
+pieces to compose; `Durable.arm` / `stepVia` and `DurableControls.runWith` / `arm` / `stepVia` had no checked
+form; nothing in this repository steps a durable session through them yet. Held after the split of D96: the
+durable entry points are still in `Durable.fs`, and none of the files split out of it moves. Sharpened: the
+shard named a checked `stepVia` composed from the existing transport shape, and that shape cannot carry the
+event check (§2).
+
+**1. The handler.** Each checked form runs every handler an event reaches as `Durable.runChecked` does: the
+planned state is checked at the durable phase boundary, and a breach halts the plan there, so nothing is
+performed, no perform record is journaled and the handler rolls itself back. The check reads only the plan,
+so a replay of the same invocation re-makes the same plan from the journal and reaches the same breach. The
+invocation marker is written as it is for any plan-phase halt; it is not a perform record.
+
+**2. The step, and why its transport is handed the dispatch.** An unchecked durable step is
+`transport arm session`, where the transport (a host's K8 step) calls `ServerSession.dispatchWith arm`. The
+event's check reads the fold's FINAL store, which only the dispatch sees: an arm answers one handler at a time
+and never sees where the fold ends. So `Durable.stepViaChecked` hands its transport the dispatch,
+`session -> nodeId -> action -> step`, built from `ServerSession.dispatchChecked`'s event check and rollback
+over the durable handler run, and returns the breaches by unit (`Some handler`, or `None` for the event) beside
+the step. A transport written over the dispatch is the same transport for both steps: its arm form is
+`fun arm -> t (ServerSession.dispatchWith arm)`. Considered and refused: checking the event's store inside the
+arm (it is not the final store when the fold answers a second handler); and a second transport parameter that
+returns the final store (it changes nothing a host writes, and adds a way to pass a store that was not the
+fold's). `Durable.armChecked` remains for a host that keeps an arm-taking transport: it checks the handlers it
+answers and hands each one's breaches to a sink, and checks no event store.
+
+**3. A replay of a COMPLETED run.** The check is a function of the plan and the declaration in force when it
+runs. A completed run replayed under the declaration it was made under answers its own verdict. Replayed under a
+declaration its plan now breaches, it answers the breach and rolls the handler back; its plan acts are served
+from the journal, it reaches no performer and it appends nothing, since a completed invocation writes no second
+marker. The journal still says what the run did: the record is the journal, never the replay. D93 and D94 stand
+unchanged: no completed run reaches a performer.
+
+**4. The controls, and the order of refusals.** `DurableControls.runWithChecked`, `armChecked` and
+`stepViaChecked` add the boundary to the controlled forms; each control is asked where it always was, so the
+order is a consequence and not a new rule. A suspended session refuses the dispatch at its gate before any
+handler runs, so nothing is checked, and the step answers the suspension. A throttle or a withdrawn HOST
+performer refuses at the registry while the plan is made, so the plan halts before the boundary and no breach
+is recorded. A withdrawn OP performer refuses at the op stage, in the perform phase: a breach at the boundary
+comes first, the stage is never reached, and no control refusal is recorded beside the breach. Where the
+declaration holds, the stage is reached and refuses as before.
+
+**5. Tidy.** The durable arm reuses the session's own arm (`ServerSession.armWith`, made internal) rather than
+repeating its body; the event check and rollback are `dispatchChecked`'s, factored into an internal form that
+takes the handler run; and the controlled run, arm and step share one composition each with their unchecked
+forms.
+
+**Not claimed.** A theorem for any of it: the staging model carries no session, no invocation marker and no
+control stream, and each checked form composes what is already modelled (`breach_performs_nothing`) with what
+D90 records as tested, so the composition is tested at the toy witness with a go-red, and the proof ladder says
+so. That an invariant holds of what the perform phase lands after the boundary (D90). A checked step at the UI
+tier, whose adapter is written over an arm.
+
+**Class.** Additive. The surface guard reports added members only. `v0.19.0` is tagged, so the change opens the
+`0.20.0` draft.

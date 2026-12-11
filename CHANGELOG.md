@@ -2,6 +2,10 @@
 
 Historical release and draft-slot notes moved from `Directory.Build.props` (Phase 3042, `DECISIONS.md` D96). For API stability policy and detailed consumer migration tables from `0.6.0` onward, see [STABILITY.md](STABILITY.md).
 
+## 0.20.0 — DRAFT (untagged)
+
+- **Phase 3018 (D99, additive):** A durable session checks its declared invariants through checked forms of its entry points (`Durable.armChecked` and `stepViaChecked`; `DurableControls.runWithChecked`, `armChecked` and `stepViaChecked`); the checked step's transport is handed the dispatch rather than an arm, and with nothing declared each checked form is its unchecked one.
+
 ## 0.19.0 — DRAFT (untagged)
 
 - **Phase 2904 (D76, breaking):** `JournalPhase` gains `Reconciled`, an indeterminate step the host reconciles through `Journal.reconcile`, and a run that stops on an undecided step writes no invocation marker, so it stays resumable; `Reconciliation`, `Journal.indeterminate` and the four refusal codes are additive.

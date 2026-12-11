@@ -287,6 +287,19 @@ after the boundary is not re-checked, and a durable plan act performed while pla
 a plan-phase halt. `proofs/Staging.fst` proves the boundary (`breach_performs_nothing`,
 `checked_commit_held_at_the_boundary`).
 
+A session stepped through the durable interpreter is checked the same way (Phase 3018, `DECISIONS.md` D99).
+`Durable.stepViaChecked` runs each handler an event reaches as `Durable.runChecked` does and checks the
+event's final store before the commit, with `dispatchChecked`'s rollback and breach record; its transport is
+handed the DISPATCH (`session -> nodeId -> action -> step`) rather than an arm, because the event's check reads
+the fold's final store and no arm sees it, so a transport written over the dispatch serves both steps
+(`fun arm -> t (ServerSession.dispatchWith arm)` is its arm form). `Durable.armChecked` checks the handlers
+alone, and hands each one's breaches to a sink. Under the operator controls, `DurableControls.runWithChecked`,
+`armChecked` and `stepViaChecked` add the check to the controlled forms, and the refusals meet in a fixed
+order: a suspended session refuses before anything runs, a throttle or a withdrawn host performer halts the
+plan before the boundary, and a breach at the boundary comes before a withdrawn op performer's stage. A replay
+of a completed run answers the declaration in force at the replay, reaching no performer and appending
+nothing. The composition is tested, not modelled.
+
 The question the note left open — **idempotency on replay** — is answered by the second interpreter
 below, and answered with its boundary attached rather than in general. The note itself
 ([`docs/server-handler-atomicity.md`](../../docs/server-handler-atomicity.md)) remains the record of

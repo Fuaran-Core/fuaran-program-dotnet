@@ -1172,6 +1172,16 @@ module Durable =
             store
         |> fst
 
+    /// The phase boundary a declaration asks: every invariant, both forms,
+    /// against the planned state (D85 §4, D90). With nothing declared it
+    /// answers nothing, so the run is the unchecked one.
+    let internal boundaryOf
+        (invariants: Invariant<'Expr, 'Op> list)
+        (witness: ProgramWitness<'Node, 'Op, 'Walk, #IDispatchPosition<'Action, 'Expr, 'Store, 'Effect>>)
+        (planned: ServerStore<'Node, 'Store>)
+        : InvariantBreach list =
+        Invariants.breaches witness invariants planned.Tree planned.Bindings
+
     /// **`runWith`, with the program's declared invariants checked at the
     /// durable boundary** (Phase 2970, D85 §4, D90): every invariant, both
     /// forms, against the planned state at the handler's phase boundary — the
@@ -1194,7 +1204,7 @@ module Durable =
         (store: ServerStore<'Node, 'Store>)
         : DurableOutcome<'Node, 'Store, 'Op, 'Effect> * InvariantBreach list =
         runGuardedAt
-            (fun witness planned -> Invariants.breaches witness invariants planned.Tree planned.Bindings)
+            (boundaryOf invariants)
             (fun _ -> witness)
             services
             invocation
@@ -1350,75 +1360,93 @@ module Durable =
         : DurableOutcome<'Node, 'Store, 'Op, 'Effect> =
         runWith witness services invocation registry OpPerformance.InMemory resolve nodeId handler store
 
-    /// This interpreter's answer to a call action the shared fold recognised —
-    /// the direct placement's arm, with the durable interpreter behind it.
+    /// The durable handler run an arm answers with, checked at the phase
+    /// boundary `boundary` asks (Phase 3018; `fun _ _ -> []` asks nothing).
     ///
     /// One EVENT may reach several call actions, and each is its own invocation:
     /// they are numbered in fold order under the event's id, which is
     /// deterministic for the same reason the step ordinals are. A caller
     /// resuming an event therefore resumes each of its handlers against its own
     /// journal, rather than against a shared one where the second handler's
-    /// steps would be read as the first's.
+    /// steps would be read as the first's. The numbering is this value's, so
+    /// one is built per step.
     ///
-    /// `opRefusal` is `runGuarded`'s, asked for every handler this arm answers
-    /// (Phase 1983); `arm` passes the refusal that never refuses.
+    /// The host's own op performance rides into the run (Phase 1980), so a
+    /// session whose ops reach the world is covered by the journal exactly as
+    /// its host calls are. `opRefusal` is `runGuarded`'s, asked for every
+    /// handler this run answers (Phase 1983).
+    let private handlerRunAt
+        (boundary:
+            FullWitness<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect>
+                -> ServerStore<'Node, 'Store>
+                -> InvariantBreach list)
+        (services: DurableServices)
+        (invocation: string)
+        (opRefusal: unit -> string option)
+        (host: ServerServices<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect>)
+        : string
+              -> Handler<'Action, 'Op>
+              -> ServerStore<'Node, 'Store>
+              -> HandlerOutcome<'Node, 'Store, 'Op, 'Effect> * InvariantBreach list
+        =
+        let mutable index = 0
+
+        fun nodeId handler store ->
+            let ordinal = index
+            index <- ordinal + 1
+
+            let durable, breaches =
+                runGuardedAt
+                    boundary
+                    (fun _ -> host.Witness)
+                    services
+                    (sprintf "%s/%d" invocation ordinal)
+                    (ServerServices.effects host)
+                    host.OpPerformance
+                    opRefusal
+                    host.Sources
+                    nodeId
+                    handler
+                    store
+
+            durable.Outcome, breaches
+
+    /// This interpreter's answer to a call action the shared fold recognised —
+    /// the direct placement's arm (`ServerSession.armWith`), with the durable
+    /// run behind it, checked at `boundary`. `record` is handed each handler's
+    /// breaches by its registered name, when it has any.
+    let internal armGuardedAt
+        (boundary:
+            FullWitness<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect>
+                -> ServerStore<'Node, 'Store>
+                -> InvariantBreach list)
+        (record: string * InvariantBreach list -> unit)
+        (services: DurableServices)
+        (invocation: string)
+        (opRefusal: unit -> string option)
+        (host: ServerServices<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect>)
+        : HandlerArm<'Store, 'Effect, HandlerTally<'Node, 'Op>> =
+        let run = handlerRunAt boundary services invocation opRefusal host
+
+        ServerSession.armWith
+            (fun nodeId handler store ->
+                let outcome, breaches = run nodeId handler store
+
+                if not (List.isEmpty breaches) then
+                    record (handler.Name, breaches)
+
+                outcome)
+            host
+
+    /// `armGuardedAt` asking nothing at the boundary: the arm every durable
+    /// session stepped through before Phase 3018.
     let internal armGuarded
         (services: DurableServices)
         (invocation: string)
         (opRefusal: unit -> string option)
         (host: ServerServices<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect>)
         : HandlerArm<'Store, 'Effect, HandlerTally<'Node, 'Op>> =
-        let mutable index = 0
-
-        { ReadExtent = ExtentReader.live
-          Answer =
-            fun nodeId endpoint bindings tally ->
-                match Map.tryFind endpoint host.Handlers with
-                | None ->
-                    Some
-                        { Store = bindings
-                          Effects = []
-                          Diagnostics = []
-                          Placement =
-                            { tally with
-                                Diagnostics = tally.Diagnostics @ [ ServerDiagnostic.HandlerUnregistered ] } }
-                | Some handler ->
-                    let ordinal = index
-                    index <- ordinal + 1
-
-                    // The host's own op performance rides into the run (Phase
-                    // 1980), so a session whose ops reach the world is covered
-                    // by the journal exactly as its host calls are.
-                    let durable =
-                        runGuarded
-                            (fun _ -> host.Witness)
-                            services
-                            (sprintf "%s/%d" invocation ordinal)
-                            (ServerServices.effects host)
-                            host.OpPerformance
-                            opRefusal
-                            host.Sources
-                            nodeId
-                            handler
-                            { Tree = tally.Tree
-                              Bindings = bindings }
-
-                    let outcome = durable.Outcome
-
-                    Some
-                        { Store = outcome.Store.Bindings
-                          Effects = outcome.ClientEffects
-                          Diagnostics = []
-                          Placement =
-                            { Tree = outcome.Store.Tree
-                              Committed = tally.Committed && outcome.Committed
-                              Performed = tally.Performed @ outcome.Performed
-                              Patches = tally.Patches @ outcome.Patches
-                              Notifications = tally.Notifications @ outcome.Notifications
-                              Flow = tally.Flow @ outcome.Flow
-                              Receipts = tally.Receipts @ outcome.Receipts
-                              Findings = tally.Findings @ outcome.Findings
-                              Diagnostics = tally.Diagnostics @ outcome.Diagnostics } } }
+        armGuardedAt (fun _ _ -> []) ignore services invocation opRefusal host
 
     /// This interpreter's answer to a call action the shared fold recognised —
     /// `armGuarded` with no control in force.
@@ -1428,6 +1456,24 @@ module Durable =
         (host: ServerServices<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect>)
         : HandlerArm<'Store, 'Effect, HandlerTally<'Node, 'Op>> =
         armGuarded services invocation (fun () -> None) host
+
+    /// **`arm`, with the program's declared invariants checked at each
+    /// handler's durable boundary** (Phase 3018, D99): every handler a call
+    /// reaches is run as `runChecked` runs it, so one that would breach
+    /// performs nothing, journals no perform record and rolls itself back
+    /// while the fold carries on, and `record` is handed its breaches by its
+    /// registered name. An arm answers HANDLERS: the store the event's own
+    /// fold leaves is not its to check, which is why the checked session step
+    /// is `stepViaChecked` and not `stepVia` over this arm. With nothing
+    /// declared it is `arm`.
+    let armChecked
+        (invariants: Invariant<'Expr, 'Op> list)
+        (record: string * InvariantBreach list -> unit)
+        (services: DurableServices)
+        (invocation: string)
+        (host: ServerServices<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect>)
+        : HandlerArm<'Store, 'Effect, HandlerTally<'Node, 'Op>> =
+        armGuardedAt (boundaryOf invariants) record services invocation (fun () -> None) host
 
     /// Step a server session with this interpreter behind its call actions,
     /// through a TRANSPORT's step (K8): `transport arm session` runs that
@@ -1448,6 +1494,81 @@ module Durable =
         (session: ServerSession<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect>)
         : ServerSession<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect> * ServerStepOutput<'Node, 'Op, 'Effect, 'Reject> =
         transport (arm services invocation session.Services) session
+
+    /// `stepViaChecked`, its handlers run against `host` under `opRefusal` —
+    /// the half `DurableControls.stepViaChecked` shares.
+    let internal stepViaCheckedAt
+        (opRefusal: unit -> string option)
+        (host: ServerServices<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect>)
+        (transport:
+            (ServerSession<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect>
+                -> string
+                -> 'Action
+                -> ServerSession<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect> *
+                ServerStepOutput<'Node, 'Op, 'Effect, 'Reject>)
+                -> ServerSession<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect>
+                -> ServerSession<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect> *
+                ServerStepOutput<'Node, 'Op, 'Effect, 'Reject>)
+        (invariants: Invariant<'Expr, 'Op> list)
+        (services: DurableServices)
+        (invocation: string)
+        (session: ServerSession<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect>)
+        : ServerSession<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect> *
+          ServerStepOutput<'Node, 'Op, 'Effect, 'Reject> *
+          (string option * InvariantBreach list) list
+        =
+        let run = handlerRunAt (boundaryOf invariants) services invocation opRefusal host
+
+        let recorded = ResizeArray<string option * InvariantBreach list>()
+
+        let dispatch session nodeId action =
+            let next, output, breaches =
+                ServerSession.dispatchCheckedVia run invariants session nodeId action
+
+            recorded.AddRange breaches
+            next, output
+
+        let next, output = transport dispatch session
+        next, output, List.ofSeq recorded
+
+    /// **`stepVia`, with the program's declared invariants checked as
+    /// `ServerSession.dispatchChecked` checks them** (Phase 3018, D99): each
+    /// handler the event reaches at its durable boundary, as `armChecked`
+    /// runs it, and the store the event's fold leaves, store forms, before
+    /// the commit. An event breach rolls the bindings back to the LAST
+    /// CHECKED STATE — the store the last committed handler left, or the
+    /// entry store — never past a handler that committed, and the step
+    /// reports itself uncommitted with no client effect.
+    ///
+    /// The transport is handed the DISPATCH rather than an arm: `transport
+    /// dispatch session` runs its own validate and hands the chosen action to
+    /// `dispatch`, where `stepVia`'s transport calls `ServerSession.dispatchWith
+    /// arm`. That is the one difference, and it is forced: the event's check
+    /// reads the fold's final store, which no arm sees. A transport written
+    /// over the dispatch serves both steps — `fun arm -> t
+    /// (ServerSession.dispatchWith arm)` is its arm form.
+    ///
+    /// Beside the step, every breach by unit, as `dispatchChecked` returns
+    /// them. With nothing declared it is `stepVia` over the same transport.
+    let stepViaChecked
+        (transport:
+            (ServerSession<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect>
+                -> string
+                -> 'Action
+                -> ServerSession<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect> *
+                ServerStepOutput<'Node, 'Op, 'Effect, 'Reject>)
+                -> ServerSession<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect>
+                -> ServerSession<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect> *
+                ServerStepOutput<'Node, 'Op, 'Effect, 'Reject>)
+        (invariants: Invariant<'Expr, 'Op> list)
+        (services: DurableServices)
+        (invocation: string)
+        (session: ServerSession<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect>)
+        : ServerSession<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect> *
+          ServerStepOutput<'Node, 'Op, 'Effect, 'Reject> *
+          (string option * InvariantBreach list) list
+        =
+        stepViaCheckedAt (fun () -> None) session.Services transport invariants services invocation session
 
     // ─── the placement declaration ───────────────────────────────────────────
 
@@ -1589,6 +1710,47 @@ type ControlledStep<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect, 'Reject> =
 
 module DurableControls =
 
+    /// `runWith`, its run checked at the phase boundary `boundary` asks.
+    let private runWithAt
+        (boundary: ProgramWitness<'Node, 'Op, 'Walk, 'Position> -> ServerStore<'Node, 'Store> -> InvariantBreach list)
+        (witness: ProgramWitness<'Node, 'Op, 'Walk, 'Position>)
+        (services: DurableServices)
+        (controls: ControlServices)
+        (invocation: string)
+        (registry: ServerEffectRegistry)
+        (performance: OpPerformance<'Node, 'Op>)
+        (resolve: string -> Result<Fuaran.Core.Table, Fuaran.Compute.EvalError>)
+        (nodeId: string)
+        (handler: Handler<'Action, 'Op>)
+        (store: ServerStore<'Node, 'Store>)
+        : ControlledOutcome<'Node, 'Store, 'Op, 'Effect> * InvariantBreach list
+              when 'Position :> IDispatchPosition<'Action, 'Expr, 'Store, 'Effect>
+        =
+        let state = Controls.stateOf controls.Journal controls.Scope
+        let refusals = ResizeArray<ControlRefusal>()
+        let controlled = Controls.apply refusals.Add state registry
+
+        let opRefusal = Controls.opStageRefusal refusals.Add state
+
+        let durable, breaches =
+            Durable.runGuardedAt
+                boundary
+                (fun _ -> witness)
+                services
+                invocation
+                controlled
+                performance
+                opRefusal
+                resolve
+                nodeId
+                handler
+                store
+
+        { Durable = durable
+          Controls = state
+          Refusals = List.ofSeq refusals },
+        breaches
+
     /// **Run one handler under deterministic replay, with the operator controls
     /// in force.**
     ///
@@ -1615,26 +1777,43 @@ module DurableControls =
         (handler: Handler<'Action, 'Op>)
         (store: ServerStore<'Node, 'Store>)
         : ControlledOutcome<'Node, 'Store, 'Op, 'Effect> =
-        let state = Controls.stateOf controls.Journal controls.Scope
-        let refusals = ResizeArray<ControlRefusal>()
-        let controlled = Controls.apply refusals.Add state registry
+        runWithAt (fun _ _ -> []) witness services controls invocation registry performance resolve nodeId handler store
+        |> fst
 
-        let opRefusal = Controls.opStageRefusal refusals.Add state
-
-        { Durable =
-            Durable.runGuarded
-                (fun _ -> witness)
-                services
-                invocation
-                controlled
-                performance
-                opRefusal
-                resolve
-                nodeId
-                handler
-                store
-          Controls = state
-          Refusals = List.ofSeq refusals }
+    /// **`runWith`, with the program's declared invariants checked at the
+    /// durable boundary** (Phase 3018, D99), as `Durable.runChecked` checks
+    /// them. The two refusals meet in a fixed order, because each is asked
+    /// where it always was: a suspension, a throttle or a withdrawn HOST
+    /// performer refuses while the plan is made, so the plan halts before the
+    /// boundary and nothing is checked; a withdrawn OP performer refuses at
+    /// the op stage, in the perform phase, so a breach at the boundary comes
+    /// first and the stage is never reached, and no control refusal is
+    /// recorded. With nothing declared it is `runWith`.
+    let runWithChecked
+        (witness: ProgramWitness<'Node, 'Op, 'Walk, #IDispatchPosition<'Action, 'Expr, 'Store, 'Effect>>)
+        (invariants: Invariant<'Expr, 'Op> list)
+        (services: DurableServices)
+        (controls: ControlServices)
+        (invocation: string)
+        (registry: ServerEffectRegistry)
+        (performance: OpPerformance<'Node, 'Op>)
+        (resolve: string -> Result<Fuaran.Core.Table, Fuaran.Compute.EvalError>)
+        (nodeId: string)
+        (handler: Handler<'Action, 'Op>)
+        (store: ServerStore<'Node, 'Store>)
+        : ControlledOutcome<'Node, 'Store, 'Op, 'Effect> * InvariantBreach list =
+        runWithAt
+            (Durable.boundaryOf invariants)
+            witness
+            services
+            controls
+            invocation
+            registry
+            performance
+            resolve
+            nodeId
+            handler
+            store
 
     /// `runWith` at `OpPerformance.InMemory` — the signature every caller had.
     let run
@@ -1650,6 +1829,20 @@ module DurableControls =
         : ControlledOutcome<'Node, 'Store, 'Op, 'Effect> =
         runWith witness services controls invocation registry OpPerformance.InMemory resolve nodeId handler store
 
+    /// The host's handlers run with the controls in force: the op stage's
+    /// refusal (Phase 1983) and the registry `Controls.apply` has wrapped,
+    /// each reporting to `record`.
+    let private underControls
+        (record: ControlRefusal -> unit)
+        (controls: ControlServices)
+        (host: ServerServices<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect>)
+        : (unit -> string option) * ServerServices<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect> =
+        let state = Controls.stateOf controls.Journal controls.Scope
+
+        Controls.opStageRefusal record state,
+        { host with
+            Effects = Controls.apply record state host.Effects }
+
     /// This interpreter's answer to a call action, with the controls in force.
     ///
     /// `record` receives every control refusal the handlers this arm answers
@@ -1663,14 +1856,26 @@ module DurableControls =
         (record: ControlRefusal -> unit)
         (host: ServerServices<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect>)
         : HandlerArm<'Store, 'Effect, HandlerTally<'Node, 'Op>> =
-        let state = Controls.stateOf controls.Journal controls.Scope
+        let opRefusal, controlled = underControls record controls host
+        Durable.armGuarded services invocation opRefusal controlled
 
-        Durable.armGuarded
-            services
-            invocation
-            (Controls.opStageRefusal record state)
-            { host with
-                Effects = Controls.apply record state host.Effects }
+    /// **`arm`, with the program's declared invariants checked at each
+    /// handler's durable boundary** (Phase 3018, D99): `Durable.armChecked`
+    /// with the controls in force. `record` receives every control refusal,
+    /// as `arm`'s does, and `breached` each handler's breaches by its
+    /// registered name; the two refusals meet in `runWithChecked`'s order.
+    /// With nothing declared it is `arm`.
+    let armChecked
+        (invariants: Invariant<'Expr, 'Op> list)
+        (services: DurableServices)
+        (controls: ControlServices)
+        (invocation: string)
+        (record: ControlRefusal -> unit)
+        (breached: string * InvariantBreach list -> unit)
+        (host: ServerServices<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect>)
+        : HandlerArm<'Store, 'Effect, HandlerTally<'Node, 'Op>> =
+        let opRefusal, controlled = underControls record controls host
+        Durable.armGuardedAt (Durable.boundaryOf invariants) breached services invocation opRefusal controlled
 
     /// **Step a server session with the controls in force.**
     ///
@@ -1723,6 +1928,75 @@ module DurableControls =
               Output = output
               Controls = state
               Refusals = List.ofSeq refusals }
+
+    /// **`stepVia`, with the program's declared invariants checked as
+    /// `Durable.stepViaChecked` checks them** (Phase 3018, D99), the transport
+    /// handed the dispatch for the same reason.
+    ///
+    /// The refusals meet in a fixed order. A SUSPENDED session refuses the
+    /// dispatch at its own G1 gate, before any handler or fold runs, so
+    /// nothing is checked, no breach is returned, and the session value is
+    /// the caller's own, as `stepVia` leaves it. Under a session that is not
+    /// suspended, each handler meets the two in `runWithChecked`'s order: a
+    /// throttle or a withdrawn host performer halts its plan before the
+    /// boundary, so it is not checked; a breach at the boundary comes before
+    /// a withdrawn op performer's stage, which it never reaches. The event's
+    /// own check follows the fold, after every handler has answered.
+    ///
+    /// Beside the controlled step, every breach by unit. With nothing
+    /// declared it is `stepVia` over the same transport.
+    let stepViaChecked
+        (transport:
+            (ServerSession<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect>
+                -> string
+                -> 'Action
+                -> ServerSession<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect> *
+                ServerStepOutput<'Node, 'Op, 'Effect, 'Reject>)
+                -> ServerSession<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect>
+                -> ServerSession<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect> *
+                ServerStepOutput<'Node, 'Op, 'Effect, 'Reject>)
+        (invariants: Invariant<'Expr, 'Op> list)
+        (services: DurableServices)
+        (controls: ControlServices)
+        (invocation: string)
+        (session: ServerSession<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect>)
+        : ControlledStep<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect, 'Reject> *
+          (string option * InvariantBreach list) list
+        =
+        let state = Controls.stateOf controls.Journal controls.Scope
+
+        match state.Suspended with
+        | Some(actor, reason) ->
+            // The G1 gate, closed, exactly as `stepVia` closes it.
+            let closed =
+                { session with
+                    Services =
+                        { session.Services with
+                            CanDispatch = fun _ -> false } }
+
+            let _, output, breaches =
+                Durable.stepViaChecked transport invariants services invocation closed
+
+            { Session = session
+              Output = output
+              Controls = state
+              Refusals =
+                match output.Rejected with
+                | Some _ -> [ ControlRefusal.Suspended(ControlCode.DispatchCapability, actor, reason) ]
+                | None -> [] },
+            breaches
+        | None ->
+            let refusals = ResizeArray<ControlRefusal>()
+            let opRefusal, controlled = underControls refusals.Add controls session.Services
+
+            let next, output, breaches =
+                Durable.stepViaCheckedAt opRefusal controlled transport invariants services invocation session
+
+            { Session = next
+              Output = output
+              Controls = state
+              Refusals = List.ofSeq refusals },
+            breaches
 
     /// The controls in force on a session, without running anything.
     let stateOf (controls: ControlServices) : ControlState =

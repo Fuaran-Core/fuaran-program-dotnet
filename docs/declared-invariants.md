@@ -1,6 +1,6 @@
 # Declared invariants — where one lives, what it reads, and what a breach is
 
-**Status:** design note, Phase 2969 (2026-12-06), brought to what was built by Phase 2970 (2026-12-06).
+**Status:** design note, Phase 2969 (2026-12-06), brought to what was built by Phase 2970 (2026-12-06) and by Phase 3018, the durable session (2026-12-11).
 Records the decisions in `DECISIONS.md` D85; D90 records the build. No wire member moves. The question this
 note left open, the PLACEMENT of the vocabulary (section 8), is ruled: the placement is ruled to Program
 (option A). Section 9 says what each of Phases 2970 to 2973 takes from it, and what 2970 built.
@@ -126,9 +126,10 @@ tree, or whose handler is a verb, has no store at all. One form for both would h
 the other kind of domain does not have, which is exactly the defect D20 §3 removed from the guard.
 
 - **The store form** is checked where the store moves: at the end of every run of the fold (a client
-  event's handler) and at the end of every server handler's plan.
-- **The state form** is checked where the state moves: at the end of every server handler's plan, and
-  at the end of an undo run. A client event moves no state on this axis (the client fold writes the
+  event's handler, and a server session's event, under either interpreter) and at the end of every
+  server handler's plan.
+- **The state form** is checked where the state moves: at the end of every server handler's plan, under
+  either interpreter, and at the end of an undo run. A client event moves no state on this axis (the client fold writes the
   store, and the tree is re-resolved from it), so the client placement never checks the state form.
 
 The type carries the rule for a composition that fills fewer axes: at a state-only composition the
@@ -193,7 +194,8 @@ invariant and the unit. The fold never checks and never rolls back.**
 | The program starts | every invariant, against the initial state | when the host opens the session or the loop, before any event is accepted (`Invariants.breaches`; `ServerSession.initChecked`) |
 | A client event's run ends | every store-form invariant, against the run's final store | around the fold's run, after the run has settled (`BoundedActions.runChecked`); at the server session, the event's final store before the commit (`ServerSession.dispatchChecked`) |
 | A server handler's plan completes | every invariant, against the planned state (store and tree) | at the phase boundary, after the plan and before the perform phase (`Handler.runPlannedChecked`, `runWithChecked`; each handler a session event reaches) |
-| The same, under the durable interpreter | the same | at its own phase boundary, before the first perform (`Durable.runChecked`) |
+| The same, under the durable interpreter | the same | at its own phase boundary, before the first perform (`Durable.runChecked`; under the operator controls `DurableControls.runWithChecked`) |
+| A server session's event, under the durable interpreter | each handler as above, then every store-form invariant against the event's final store | the session's two checks, with the durable run behind each handler (`Durable.stepViaChecked`, `DurableControls.stepViaChecked`); the arm alone checks the handlers (`Durable.armChecked`, `DurableControls.armChecked`) |
 | An undo run ends | every state-form invariant, against the restored state | at the inverse handler's phase boundary (`Undo.runChecked`); the bindings an undo restores are restored after it, which is why only the state forms are read |
 
 Every invariant is checked at each moment, in declaration order, and every breach is reported, not
@@ -267,6 +269,23 @@ from the journal reaches the same verdict; nothing new is journaled for it. A br
 so nothing is performed and no invocation marker is written as committed. A state-form guard whose
 `Apply` reads the world reads it through the run's entry reader (D39), as every plan-phase read does, and
 the durable interpreter journals that read as it journals the plan's own.
+
+**The durable session (Phase 3018, D99).** A session stepped through the durable interpreter is checked as
+`ServerSession.dispatchChecked` checks the direct one: each handler an event reaches at its durable boundary,
+and the event's final store before the commit, rolling back to the last checked state. The checked step's
+transport is handed the DISPATCH, not an arm, because the event's check reads the fold's final store, which
+no arm sees; an arm checks the handlers it answers and nothing else. A breach journals no perform record,
+and a replay of the invocation reaches the same breach.
+
+A replay of a COMPLETED run answers the declaration in force when it is replayed. Under the declaration the
+run was made under, that is the run's own verdict. Under one its plan now breaches, the replay answers the
+breach and rolls the handler back, while the run's invocation marker still says what the run did; it reaches
+no performer and appends nothing, so D93 and D94 stand. The record is the journal, never the replay.
+
+Under the operator controls the refusals meet in a fixed order, each asked where it always was. A suspended
+session refuses the dispatch at its gate, so nothing is checked. A throttle or a withdrawn host performer
+refuses while the plan is made, so the plan halts before the boundary. A breach at the boundary comes before
+a withdrawn op performer's stage, which it never reaches, so no control refusal is recorded beside it.
 
 ## 7. The UI witness
 
@@ -350,6 +369,11 @@ policy library is a separate, later question, and A does not foreclose it.
   was accepted at its boundary, and its committed store is the planned one where nothing staged lands in a
   slot, since a host call's result lands after the boundary and is not re-checked. The original framing
   follows.
+- **3018 (the durable session), as built** (D99). A session stepped through the durable interpreter is checked
+  as the direct one is: `Durable.armChecked` and `stepViaChecked`, and under the operator controls
+  `DurableControls.runWithChecked`, `armChecked` and `stepViaChecked`, each beside its unchanged unchecked form.
+  The checked step's transport is handed the dispatch rather than an arm (section 6, "The durable
+  interpreter"). No model moves; the composition is tested and not modelled.
 - **2970 (the run-time check)** implements sections 3 to 6, and its declared files are not enough. The
   server handler's phase boundary is in `src/Fuaran.Program.Server/Handler.fs`; the session that holds
   an initial state is `src/Fuaran.Program.Server/ServerSession.fs`; the durable interpreter's boundary is
