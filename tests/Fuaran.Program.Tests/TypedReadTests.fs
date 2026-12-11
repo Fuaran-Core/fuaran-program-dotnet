@@ -527,8 +527,667 @@ let private memo =
                   "the resumed run decoded the journaled content once"
           } ]
 
+// ─── claim-check digest-only reads (Phase 3071, D98) ─────────────────────────
+
+let private digestWitness (store: Store) (seen: ResizeArray<Read<string>>) (reads: Reads) =
+    { witness with
+        State =
+            { witness.State with
+                Stream =
+                    { witness.State.Stream with
+                        Apply =
+                            fun op tree ->
+                                match op with
+                                | Relabel(id, label) when label = commitMarker ->
+                                    match reads.Refusal() with
+                                    | Some refusal -> Error refusal
+                                    | None -> Ok(relabel id "Committed" tree)
+                                | Relabel(id, label) when label.StartsWith readMarker ->
+                                    let key = label.Substring readMarker.Length
+
+                                    match
+                                        reads.ReadByDigest(
+                                            recordCodec,
+                                            key,
+                                            "store/" + key,
+                                            fun loc ->
+                                                let suffix = loc.Substring "store/".Length
+                                                store.Read suffix
+                                        )
+                                    with
+                                    | Error tier -> Error tier
+                                    | Ok read ->
+                                        seen.Add read
+
+                                        match read with
+                                        | Read.Available node -> Ok(relabel id node tree)
+                                        | Read.Unavailable _ -> Ok tree
+                                | Relabel(id, label) -> Ok(relabel id label tree) } } }
+
+let private overByDigest (store: Store) (seen: ResizeArray<Read<string>>) (last: Reads option ref) =
+    fun (reader: EntryReader) ->
+        let reads = Reads.Over reader
+        last.Value <- Some reads
+        digestWitness store seen reads
+
+let private largeRecord (node: string) (padBytes: int) =
+    // Includes escaped characters (quotes + newlines) to confirm raw payload
+    // never enters the journal JSON under ReadByDigest.
+    let pad = System.String('x', padBytes)
+    sprintf "{\"node\":\"%s\",\"note\":null,\"blob\":\"%s\"}" node pad
+
+let private digestRefTests =
+    testList
+        "Phase 3071 - claim-check ReadRef and Reads.ReadByDigest journal digests instead of raw payloads"
+        [ test
+              "ReadRef.ofBytes / ofText and ReadRecord.encodeDigestRef / decodeDigestRef round-trip, including 0-byte and large int64" {
+              let empty = ReadRef.ofBytes "empty.bin" Array.empty
+              Expect.equal empty.ByteLength 0L "0-byte length"
+
+              Expect.equal
+                  empty.Digest
+                  "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                  "empty SHA-256"
+
+              let encodedEmpty =
+                  match ReadRecord.encodeDigestRef empty with
+                  | Ok v -> v
+                  | Error e -> failtestf "unexpected encode error: %s" e
+
+              Expect.equal (ReadRecord.decodeDigestRef encodedEmpty) (Ok empty) "0-byte round-trip"
+              Expect.equal (ReadRecord.decodeRecord encodedEmpty) (Ok(RecordedRead.DigestRef empty)) "decodeRecord"
+
+              Expect.equal
+                  (ReadRecord.decode encodedEmpty)
+                  (Error ReadRecord.Malformed)
+                  "legacy decode stays inline-only"
+
+              let maxLenRef =
+                  { Digest = empty.Digest
+                    ByteLength = System.Int64.MaxValue
+                    Locator = "store/huge" }
+
+              let encodedMax =
+                  match ReadRecord.encodeDigestRef maxLenRef with
+                  | Ok v -> v
+                  | Error e -> failtestf "unexpected encode error: %s" e
+
+              Expect.equal
+                  (ReadRecord.decodeDigestRef encodedMax)
+                  (Ok maxLenRef)
+                  "full int64 ByteLength round-trips via canonical decimal string"
+
+              let textRef = ReadRef.ofText "docs/bundle.json" recordOne
+
+              Expect.equal
+                  textRef.ByteLength
+                  (int64 (System.Text.UTF8Encoding(false).GetByteCount recordOne))
+                  "UTF-8 byte length"
+
+              let encodedText =
+                  match ReadRecord.encodeRecord (RecordedRead.DigestRef textRef) with
+                  | Ok v -> v
+                  | Error e -> failtestf "unexpected encode error: %s" e
+
+              let rendered = ProgramWire.render encodedText
+
+              Expect.isLessThan
+                  rendered.Length
+                  200
+                  (sprintf "compact digestRef JSON (~150 B), got %d bytes: %s" rendered.Length rendered)
+
+              Expect.equal (ReadRecord.decodeRecord encodedText) (Ok(RecordedRead.DigestRef textRef)) "round-trip"
+          }
+
+          test
+              "ReadRef.validate and ReadRecord.decodeDigestRef fail closed on malformed digest, length, locator or members" {
+              let validDigest = (ContentDigest.ofText "ok").Text
+
+              Expect.isError
+                  (ReadRef.validate
+                      { Digest = validDigest
+                        ByteLength = 2L
+                        Locator = "" })
+                  "empty locator refused"
+
+              Expect.isError
+                  (ReadRef.validate
+                      { Digest = validDigest
+                        ByteLength = -1L
+                        Locator = "a" })
+                  "negative byteLength refused"
+
+              Expect.isError
+                  (ReadRef.validate
+                      { Digest = "md5:1234"
+                        ByteLength = 2L
+                        Locator = "a" })
+                  "non-sha256 digest refused"
+
+              Expect.isError
+                  (ReadRef.validate
+                      { Digest = validDigest.ToUpperInvariant()
+                        ByteLength = 2L
+                        Locator = "a" })
+                  "uppercase hex digest refused"
+
+              let badRecords =
+                  [ JObj [ ReadRecord.DigestRefMember, JStr "not-an-object" ]
+                    JObj [ ReadRecord.DigestRefMember, JObj [ "digest", JStr validDigest; "byteLength", JStr "2" ] ]
+                    JObj
+                        [ ReadRecord.DigestRefMember,
+                          JObj
+                              [ "digest", JStr validDigest
+                                "byteLength", JStr "2"
+                                "locator", JStr "a"
+                                "extra", JStr "nope" ] ]
+                    JObj
+                        [ ReadRecord.DigestRefMember,
+                          JObj [ "digest", JStr validDigest; "digest", JStr validDigest; "locator", JStr "a" ] ]
+                    JObj
+                        [ ReadRecord.DigestRefMember,
+                          JObj [ "digest", JStr validDigest; "byteLength", JStr "02"; "locator", JStr "a" ] ]
+                    JObj
+                        [ ReadRecord.DigestRefMember,
+                          JObj [ "digest", JStr validDigest; "byteLength", JStr "-1"; "locator", JStr "a" ] ]
+                    JObj
+                        [ ReadRecord.DigestRefMember,
+                          JObj
+                              [ "digest", JStr validDigest
+                                "byteLength", JStr "9223372036854775808"
+                                "locator", JStr "a" ] ]
+                    JObj
+                        [ ReadRecord.DigestRefMember,
+                          JObj [ "digest", JStr validDigest; "byteLength", JInt 2; "locator", JStr "a" ] ]
+                    JObj
+                        [ ReadRecord.DigestRefMember,
+                          JObj [ "digest", JStr validDigest; "byteLength", JStr "2"; "locator", JStr "" ] ] ]
+
+              for bad in badRecords do
+                  Expect.equal (ReadRecord.decodeDigestRef bad) (Error ReadRecord.Malformed) (sprintf "refused: %A" bad)
+
+                  Expect.equal
+                      (ReadRecord.decodeRecord bad)
+                      (Error ReadRecord.Malformed)
+                      (sprintf "decodeRecord refused: %A" bad)
+          }
+
+          test "ReadRecord.decodeRecord stays 100% backwards-compatible with inline content and unavailable records" {
+              let inlineOk = ReadRecord.encode (Ok recordOne)
+              let inlineErr = ReadRecord.encode (Error "offline")
+
+              Expect.equal (ReadRecord.decode inlineOk) (Ok(Ok recordOne)) "legacy decode content"
+              Expect.equal (ReadRecord.decode inlineErr) (Ok(Error "offline")) "legacy decode unavailable"
+
+              Expect.equal
+                  (ReadRecord.decodeRecord inlineOk)
+                  (Ok(RecordedRead.Content recordOne))
+                  "decodeRecord content"
+
+              Expect.equal
+                  (ReadRecord.decodeRecord inlineErr)
+                  (Ok(RecordedRead.Unavailable "offline"))
+                  "decodeRecord unavailable"
+          }
+
+          test
+              "Reads.ReadByDigest journals compact DigestRef instead of large payload, resolves once live, and memoises by digest" {
+              let payload = largeRecord "n-big" 262144
+              let journal = freshJournal ()
+              let resolveCalls = ref 0
+              let store = Store()
+              store.Write("bundle", payload)
+
+              let outcome =
+                  run
+                      (fun reader ->
+                          let reads = Reads.Over reader
+
+                          { witness with
+                              State =
+                                  { witness.State with
+                                      Stream =
+                                          { witness.State.Stream with
+                                              Apply =
+                                                  fun op tree ->
+                                                      match op with
+                                                      | Relabel(id, label) when label = commitMarker ->
+                                                          match reads.Refusal() with
+                                                          | Some r -> Error r
+                                                          | None -> Ok(relabel id "Committed" tree)
+                                                      | Relabel(id, label) when label.StartsWith readMarker ->
+                                                          let key = label.Substring readMarker.Length
+
+                                                          let r1 =
+                                                              reads.ReadByDigest(
+                                                                  recordCodec,
+                                                                  key,
+                                                                  "store/" + key,
+                                                                  fun _ ->
+                                                                      resolveCalls.Value <- resolveCalls.Value + 1
+                                                                      store.Read key
+                                                              )
+
+                                                          let r2 =
+                                                              reads.ReadByDigest(
+                                                                  recordCodec,
+                                                                  key,
+                                                                  "store/" + key,
+                                                                  fun _ ->
+                                                                      resolveCalls.Value <- resolveCalls.Value + 1
+                                                                      store.Read key
+                                                              )
+
+                                                          Expect.equal r1 r2 "both reads agree"
+                                                          Expect.equal reads.Decodes 1 "digest-keyed memo decoded once"
+
+                                                          match r1 with
+                                                          | Error tier -> Error tier
+                                                          | Ok(Read.Available node) -> Ok(relabel id node tree)
+                                                          | Ok(Read.Unavailable _) -> Ok tree
+                                                      | Relabel(id, label) -> Ok(relabel id label tree) } } })
+                      journal
+                      "inv"
+                      (ref 0)
+                      (performing (ref 0) ignore)
+
+              Expect.isTrue outcome.Outcome.Committed "run committed"
+              Expect.equal (labelOf "title" outcome.Outcome.Store.Tree) (Some "n-big") "decoded large record"
+              Expect.equal resolveCalls.Value 2 "each ReadByDigest called live resolver once (never twice per read)"
+
+              let completedRead =
+                  journal.Read "inv"
+                  |> List.pick (fun e ->
+                      match e.Step, e.Phase with
+                      | 0, JournalPhase.Completed v -> Some(e, v)
+                      | _ -> None)
+
+              let rendered = Journal.render (fst completedRead)
+
+              Expect.isLessThan
+                  rendered.Length
+                  400
+                  (sprintf "journaled entry is compact (<400 B vs >262 KB payload), got %d B" rendered.Length)
+
+              Expect.isFalse (rendered.Contains "xxxx") "raw payload never enters journal JSON"
+
+              Expect.equal
+                  (ReadRecord.decodeDigestRef (snd completedRead))
+                  (Ok(ReadRef.ofText "store/bundle" payload))
+                  "journal holds exact DigestRef"
+          }
+
+          test "Reads.ReadByDigest resumes cleanly when source at Locator matches Digest" {
+              let payload = largeRecord "n-1" 65536
+              let store = Store()
+              store.Write("bundle", payload)
+              let journal = freshJournal ()
+              let performed = ref 0
+
+              let died =
+                  crashing (fun () ->
+                      run
+                          (overByDigest store (ResizeArray()) (ref None))
+                          (dyingBeforeAttempting 3 journal)
+                          "inv"
+                          (ref 0)
+                          (performing performed ignore))
+
+              Expect.isTrue died "killed before host call"
+              Expect.equal performed.Value 2 "both ops performed before death"
+
+              let audits = ref 0
+              let seen = ResizeArray()
+              let last = ref None
+
+              let resumed =
+                  run (overByDigest store seen last) journal "inv" audits (performing (ref 0) ignore)
+
+              Expect.isTrue resumed.Outcome.Committed "resumed run committed"
+              Expect.equal resumed.Replayed [ 0; 1; 2 ] "read and both op stages replayed"
+              Expect.equal resumed.Invoked [ 3 ] "only host call invoked"
+              Expect.equal audits.Value 1 "audit ran once"
+              Expect.equal (List.ofSeq seen) [ Read.Available "n-1" ] "resolved and verified exact content"
+              Expect.equal (labelOf "title" resumed.Outcome.Store.Tree) (Some "n-1") "exact plan state"
+              Expect.equal (last.Value |> Option.map _.Decodes) (Some 1) "decoded once on resume"
+          }
+
+          test
+              "Reads.ReadByDigest refuses deterministically with Unavailable on same-length tampered source during resume" {
+              let original = largeRecord "n-1" 4096
+              let tampered = largeRecord "n-2" 4096
+              Expect.equal original.Length tampered.Length "premise: identical length, 1-byte content mutation"
+
+              let store = Store()
+              store.Write("bundle", original)
+              let journal = freshJournal ()
+
+              let died =
+                  crashing (fun () ->
+                      run
+                          (overByDigest store (ResizeArray()) (ref None))
+                          (dyingBeforeAttempting 3 journal)
+                          "inv"
+                          (ref 0)
+                          (performing (ref 0) (fun () -> store.Write("bundle", tampered))))
+
+              Expect.isTrue died "killed after source mutated in place"
+
+              let audits = ref 0
+              let seen = ResizeArray()
+              let last = ref None
+
+              let resumed =
+                  run (overByDigest store seen last) journal "inv" audits (performing (ref 0) ignore)
+
+              Expect.isFalse resumed.Outcome.Committed "mutated source must NOT silently commit"
+              Expect.equal audits.Value 0 "host call never ran"
+              Expect.equal (last.Value |> Option.map _.Decodes) (Some 0) "codec NEVER ran on drifted bytes"
+
+              match List.ofSeq seen with
+              | [ Read.Unavailable { Subject = "bundle"
+                                     Cause = ReadCause.NotRead reason } ] ->
+                  Expect.stringStarts reason ReadRef.MovedSinceReadCode "reason carries moved-since-read prefix"
+                  Expect.stringContains reason (ReadRef.ofText "store/bundle" original).Digest "names expected digest"
+                  Expect.stringContains reason (ReadRef.ofText "store/bundle" tampered).Digest "names actual digest"
+              | other -> failtestf "expected Unavailable(NotRead moved-since-read), got %A" other
+          }
+
+          test "Reads.ReadByDigest refuses deterministically with Unavailable when Locator vanishes before resume" {
+              let store = Store()
+              store.Write("bundle", largeRecord "n-1" 4096)
+              let journal = freshJournal ()
+
+              let died =
+                  crashing (fun () ->
+                      run
+                          (overByDigest store (ResizeArray()) (ref None))
+                          (dyingBeforeAttempting 3 journal)
+                          "inv"
+                          (ref 0)
+                          (performing (ref 0) (fun () -> store.Unreachable())))
+
+              Expect.isTrue died "killed after source vanished"
+
+              let audits = ref 0
+              let seen = ResizeArray()
+              let last = ref None
+
+              let resumed =
+                  run (overByDigest store seen last) journal "inv" audits (performing (ref 0) ignore)
+
+              Expect.isFalse resumed.Outcome.Committed "missing source must NOT commit"
+              Expect.equal audits.Value 0 "host call never ran"
+              Expect.equal (last.Value |> Option.map _.Decodes) (Some 0) "codec never ran"
+
+              match List.ofSeq seen with
+              | [ Read.Unavailable { Subject = "bundle"
+                                     Cause = ReadCause.NotRead reason } ] ->
+                  Expect.stringContains reason "the store is unreachable" "names host resolver error"
+              | other -> failtestf "expected Unavailable(NotRead), got %A" other
+          }
+
+          test "Reads.ReadByDigest replays legacy inline content and unavailable journal records unchanged" {
+              let store = Store()
+              store.Write("bundle", recordOne)
+              let journal = freshJournal ()
+
+              // Live run uses legacy inline Reads.Read, then crashes before host call.
+              let died =
+                  crashing (fun () ->
+                      run
+                          (over store (ResizeArray()) (ref None))
+                          (dyingBeforeAttempting 3 journal)
+                          "inv"
+                          (ref 0)
+                          (performing (ref 0) (fun () -> store.Write("bundle", recordTwo))))
+
+              Expect.isTrue died "killed after inline journal write"
+
+              // Resume uses Reads.ReadByDigest: inline record is decoded without
+              // touching the now-mutated live store.
+              let audits = ref 0
+              let seen = ResizeArray()
+
+              let resumed =
+                  run (overByDigest store seen (ref None)) journal "inv" audits (performing (ref 0) ignore)
+
+              Expect.isTrue resumed.Outcome.Committed "resumed inline record via ReadByDigest"
+              Expect.equal audits.Value 1 "audit ran once"
+              Expect.equal (List.ofSeq seen) [ Read.Available "n-1" ] "served inline n-1, ignoring moved live n-2"
+          }
+
+          test "Reads.ReadBytesByDigest hashes raw bytes directly, replays on match, and refuses 1-byte tamper" {
+              let raw = System.Text.UTF8Encoding(false).GetBytes(largeRecord "n-bytes" 32768)
+
+              let decodeBytes (bs: byte[]) =
+                  recordCodec.Decode(System.Text.UTF8Encoding(false).GetString bs)
+
+              let witnessFor (bytesNow: byte[]) (seen: ResizeArray<Read<string>>) (last: Reads option ref) =
+                  fun (reader: EntryReader) ->
+                      let reads = Reads.Over reader
+                      last.Value <- Some reads
+
+                      { witness with
+                          State =
+                              { witness.State with
+                                  Stream =
+                                      { witness.State.Stream with
+                                          Apply =
+                                              fun op tree ->
+                                                  match op with
+                                                  | Relabel(id, label) when label = commitMarker ->
+                                                      match reads.Refusal() with
+                                                      | Some r -> Error r
+                                                      | None -> Ok(relabel id "Committed" tree)
+                                                  | Relabel(id, label) when label.StartsWith readMarker ->
+                                                      match
+                                                          reads.ReadBytesByDigest(
+                                                              "bytes-v1",
+                                                              decodeBytes,
+                                                              "bundle",
+                                                              "blob/bundle",
+                                                              fun _ -> Ok bytesNow
+                                                          )
+                                                      with
+                                                      | Error e -> Error e
+                                                      | Ok r ->
+                                                          seen.Add r
+
+                                                          match r with
+                                                          | Read.Available n -> Ok(relabel id n tree)
+                                                          | Read.Unavailable _ -> Ok tree
+                                                  | Relabel(id, label) -> Ok(relabel id label tree) } } }
+
+              // 1. Crash then resume on tampered bytes (same length, 1-byte flip): refused deterministically.
+              let tamperedJournal = freshJournal ()
+
+              let died1 =
+                  crashing (fun () ->
+                      run
+                          (witnessFor raw (ResizeArray()) (ref None))
+                          (dyingBeforeAttempting 3 tamperedJournal)
+                          "inv"
+                          (ref 0)
+                          (performing (ref 0) ignore))
+
+              Expect.isTrue died1 "killed before host call (tamper case)"
+
+              let tampered = Array.copy raw
+              tampered[tampered.Length - 3] <- byte 'y'
+              let badSeen = ResizeArray()
+              let badReads = ref None
+
+              let badOutcome =
+                  run (witnessFor tampered badSeen badReads) tamperedJournal "inv" (ref 0) (performing (ref 0) ignore)
+
+              Expect.isFalse badOutcome.Outcome.Committed "tampered byte refused"
+              Expect.equal (badReads.Value |> Option.map _.Decodes) (Some 0) "byte decoder never ran on tampered bytes"
+
+              match List.ofSeq badSeen with
+              | [ Read.Unavailable { Cause = ReadCause.NotRead reason } ] ->
+                  Expect.stringStarts reason ReadRef.MovedSinceReadCode "moved-since-read prefix"
+              | other -> failtestf "expected moved-since-read, got %A" other
+
+              // 2. Crash then resume on matching bytes: commits and replays cleanly.
+              let matchJournal = freshJournal ()
+
+              let died2 =
+                  crashing (fun () ->
+                      run
+                          (witnessFor raw (ResizeArray()) (ref None))
+                          (dyingBeforeAttempting 3 matchJournal)
+                          "inv"
+                          (ref 0)
+                          (performing (ref 0) ignore))
+
+              Expect.isTrue died2 "killed before host call (match case)"
+
+              let okSeen = ResizeArray()
+              let okReads = ref None
+              let audits = ref 0
+
+              let okOutcome =
+                  run (witnessFor (Array.copy raw) okSeen okReads) matchJournal "inv" audits (performing (ref 0) ignore)
+
+              Expect.isTrue okOutcome.Outcome.Committed "matching raw bytes resumed and committed"
+              Expect.equal audits.Value 1 "audit ran once"
+              Expect.equal (List.ofSeq okSeen) [ Read.Available "n-bytes" ] "decoded matching raw bytes"
+              Expect.equal (okReads.Value |> Option.map _.Decodes) (Some 1) "decoded once on resume"
+          }
+
+          test
+              "Reads.ReadByDigest one-pass (read, resolve) overload computes once live, verifies on resume, and rejects malformed ReadRef" {
+              let liveCalls = ref 0
+              let resolveCalls = ref 0
+              let expectedRef = ReadRef.ofText "store/side" "side-snapshot-v1"
+              let journal = freshJournal ()
+
+              // 1. Live run via durable EntryReader (journaled once, resolve never called).
+              let died =
+                  crashing (fun () ->
+                      run
+                          (fun reader ->
+                              let reads = Reads.Over reader
+
+                              { witness with
+                                  State =
+                                      { witness.State with
+                                          Stream =
+                                              { witness.State.Stream with
+                                                  Apply =
+                                                      fun op tree ->
+                                                          match op with
+                                                          | Relabel(id, label) when label = commitMarker ->
+                                                              match reads.Refusal() with
+                                                              | Some r -> Error r
+                                                              | None -> Ok(relabel id "Committed" tree)
+                                                          | Relabel(id, label) when label.StartsWith readMarker ->
+                                                              match
+                                                                  reads.ReadByDigest(
+                                                                      "side",
+                                                                      (fun () ->
+                                                                          liveCalls.Value <- liveCalls.Value + 1
+                                                                          Ok("v1", expectedRef)),
+                                                                      (fun _ ->
+                                                                          resolveCalls.Value <-
+                                                                              resolveCalls.Value + 1
+
+                                                                          Error "must not resolve live")
+                                                                  )
+                                                              with
+                                                              | Error e -> Error e
+                                                              | Ok(Read.Available v) -> Ok(relabel id v tree)
+                                                              | Ok(Read.Unavailable _) -> Ok tree
+                                                          | Relabel(id, label) -> Ok(relabel id label tree) } } })
+                          (dyingBeforeAttempting 3 journal)
+                          "inv"
+                          (ref 0)
+                          (performing (ref 0) ignore))
+
+              Expect.isTrue died "killed before host call"
+              Expect.equal liveCalls.Value 1 "live producer ran once"
+              Expect.equal resolveCalls.Value 0 "resolver not called on live run"
+
+              // 2. Resumed run from content-addressed cache (same digest+len, cache locator).
+              let cachedRef =
+                  { expectedRef with
+                      Locator = "cache/" + expectedRef.Digest }
+
+              let resumed =
+                  run
+                      (fun reader ->
+                          let reads = Reads.Over reader
+
+                          { witness with
+                              State =
+                                  { witness.State with
+                                      Stream =
+                                          { witness.State.Stream with
+                                              Apply =
+                                                  fun op tree ->
+                                                      match op with
+                                                      | Relabel(id, label) when label = commitMarker ->
+                                                          match reads.Refusal() with
+                                                          | Some r -> Error r
+                                                          | None -> Ok(relabel id "Committed" tree)
+                                                      | Relabel(id, label) when label.StartsWith readMarker ->
+                                                          match
+                                                              reads.ReadByDigest(
+                                                                  "side",
+                                                                  (fun () ->
+                                                                      liveCalls.Value <- liveCalls.Value + 1
+                                                                      Error "must not re-run live"),
+                                                                  (fun r ->
+                                                                      resolveCalls.Value <- resolveCalls.Value + 1
+
+                                                                      Expect.equal
+                                                                          r
+                                                                          expectedRef
+                                                                          "handed recorded ReadRef"
+
+                                                                      Ok("v1", cachedRef))
+                                                              )
+                                                          with
+                                                          | Error e -> Error e
+                                                          | Ok(Read.Available v) -> Ok(relabel id v tree)
+                                                          | Ok(Read.Unavailable _) -> Ok tree
+                                                      | Relabel(id, label) -> Ok(relabel id label tree) } } })
+                      journal
+                      "inv"
+                      (ref 0)
+                      (performing (ref 0) ignore)
+
+              Expect.isTrue resumed.Outcome.Committed "resumed one-pass read committed"
+              Expect.equal liveCalls.Value 1 "live producer was not re-called"
+              Expect.equal resolveCalls.Value 1 "resolver called once on resume"
+              Expect.equal (labelOf "title" resumed.Outcome.Store.Tree) (Some "v1") "exact state replayed"
+
+              // 3. Invalid ReadRef returned by live producer fails closed (never journals corrupt Completed).
+              let badReads = Reads.Over EntryReader.live
+
+              let bad =
+                  badReads.ReadByDigest(
+                      "side",
+                      (fun () ->
+                          Ok(
+                              "v1",
+                              { Digest = "not-a-digest"
+                                ByteLength = 1L
+                                Locator = "x" }
+                          )),
+                      (fun _ -> Error "unused")
+                  )
+
+              Expect.isError bad "malformed ReadRef fails closed"
+
+              Expect.isError
+                  (badReads.ReadByDigest(recordCodec, "side", "", fun _ -> Ok recordOne))
+                  "empty locator refused"
+          } ]
+
 [<Tests>]
 let tests =
     testList
         "Phase 2175 - a read is typed Unavailable, decoded by the store's codec, memoised by content, and visible to the commit step"
-        [ codec; degraded; memo ]
+        [ codec; degraded; memo; digestRefTests ]

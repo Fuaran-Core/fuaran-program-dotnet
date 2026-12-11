@@ -1139,6 +1139,377 @@ let private family =
 
     testList "the kill-and-resume-toy family (PROGRAM_WIRE.md §10.9)" ([ present ] @ each @ [ goRed ])
 
+// ─── Phase 3071: file-backed DigestRef replay & compact journal size ─────────
+
+let private digestRefReplay =
+    let fileCodec: ReadCodec<string> =
+        { Name = "payload-v1"
+          Decode =
+            fun text ->
+                let marker = "NODE:"
+
+                if text.StartsWith(marker, System.StringComparison.Ordinal) then
+                    let nl = text.IndexOf('\n')
+
+                    if nl > marker.Length then
+                        Ok(text.Substring(marker.Length, nl - marker.Length))
+                    else
+                        Error "missing newline after NODE header"
+                else
+                    Error "missing NODE header" }
+
+    let readAndCommitHandler: Handler<ToyAction, ToyOp> =
+        { Name = "read-and-commit"
+          Stages =
+            [ Effect(ServerEffect.ApplyOps [ Relabel("title", "@read-file") ])
+              Effect(ServerEffect.ApplyOps [ Relabel("footer", "@commit") ])
+              Effect(ServerEffect.HostCall("audit", JStr "committed", None)) ] }
+
+    let buildWitness
+        (useDigest: bool)
+        (directory: string)
+        (locator: string)
+        (seen: ResizeArray<Read<string>>)
+        (reader: EntryReader)
+        =
+        let reads = Reads.Over reader
+
+        let readFile (loc: string) =
+            let fullPath = System.IO.Path.Combine(directory, loc)
+
+            if System.IO.File.Exists fullPath then
+                Ok(System.IO.File.ReadAllText(fullPath, System.Text.UTF8Encoding(false)))
+            else
+                Error("file missing: " + loc)
+
+        { witness with
+            State =
+                { witness.State with
+                    Stream =
+                        { witness.State.Stream with
+                            Apply =
+                                fun op tree ->
+                                    match op with
+                                    | Relabel(id, "@commit") ->
+                                        match reads.Refusal() with
+                                        | Some r -> Error r
+                                        | None -> witness.State.Stream.Apply (Relabel(id, "Committed")) tree
+                                    | Relabel(id, "@read-file") ->
+                                        let answer =
+                                            if useDigest then
+                                                reads.ReadByDigest(fileCodec, "large-input", locator, readFile)
+                                            else
+                                                reads.Read(fileCodec, "large-input", fun () -> readFile locator)
+
+                                        match answer with
+                                        | Error tier -> Error tier
+                                        | Ok r ->
+                                            seen.Add r
+
+                                            match r with
+                                            | Read.Available node -> witness.State.Stream.Apply (Relabel(id, node)) tree
+                                            | Read.Unavailable _ -> Ok tree
+                                    | other -> witness.State.Stream.Apply other tree } } }
+
+    let runFileRead useDigest directory locator journal invocation audits log seen =
+        Durable.runReading
+            (buildWitness useDigest directory locator seen)
+            (DurableServices.create |> DurableServices.withJournal journal)
+            invocation
+            (auditRegistry audits)
+            (performing log)
+            Fuaran.Compute.DataFrame.noResolve
+            "node"
+            readAndCommitHandler
+            emptyStore
+
+    let makeLargePayload (node: string) (approxBytes: int) =
+        let header = "NODE:" + node + "\n"
+        // Include quotes and newlines so inline mode pays JSON escaping too.
+        let line = "\"payload-segment-with-quotes-and-text-0123456789abcdef\"\n"
+        let sb = System.Text.StringBuilder(approxBytes + 128)
+        sb.Append(header) |> ignore
+
+        while sb.Length < approxBytes do
+            sb.Append(line) |> ignore
+
+        sb.ToString()
+
+    testList
+        "Phase 3071 - file-backed JournalStore claim-check DigestRef replay, compact size, drift refusal and AppendBatch"
+        [ test
+              "2 MB read journals <2 KB on disk under ReadByDigest vs >2 MB inline, with zero raw payload bytes in .journal" {
+              withDirectory (fun directory ->
+                  System.IO.Directory.CreateDirectory directory |> ignore
+                  let locator = "large-input.txt"
+                  let payloadPath = System.IO.Path.Combine(directory, locator)
+                  let payload = makeLargePayload "v1" (2 * 1024 * 1024)
+                  System.IO.File.WriteAllText(payloadPath, payload, System.Text.UTF8Encoding(false))
+
+                  // 1. Inline Reads.Read run (stopped before close so .journal stays on disk to measure).
+                  let inlineDir = System.IO.Path.Combine(directory, "inline-journal")
+                  let inlineStore = JournalStore.file inlineDir
+
+                  let inlineOutcome =
+                      runFileRead
+                          false
+                          directory
+                          locator
+                          inlineStore.Journal
+                          "inv-inline"
+                          (Counter())
+                          (OpLog())
+                          (ResizeArray())
+
+                  Expect.isTrue inlineOutcome.Outcome.Committed "inline run committed"
+
+                  let inlineSize =
+                      (System.IO.FileInfo(JournalStore.fileOf inlineDir "inv-inline")).Length
+
+                  // 2. DigestRef Reads.ReadByDigest run over the EXACT same 2 MB file.
+                  let digestDir = System.IO.Path.Combine(directory, "digest-journal")
+                  let digestStore = JournalStore.file digestDir
+
+                  let digestOutcome =
+                      runFileRead
+                          true
+                          directory
+                          locator
+                          digestStore.Journal
+                          "inv-digest"
+                          (Counter())
+                          (OpLog())
+                          (ResizeArray())
+
+                  Expect.isTrue digestOutcome.Outcome.Committed "digest run committed"
+                  let digestJournalFile = JournalStore.fileOf digestDir "inv-digest"
+                  let digestSize = (System.IO.FileInfo(digestJournalFile)).Length
+                  let digestJournalText = System.IO.File.ReadAllText(digestJournalFile)
+
+                  let completedReadValue =
+                      digestStore.Journal.Read "inv-digest"
+                      |> List.pick (fun e ->
+                          match e.Step, e.Phase with
+                          | 0, JournalPhase.Completed v -> Some v
+                          | _ -> None)
+
+                  let recordValueBytes =
+                      (Fuaran.Program.Bounded.ProgramWire.render completedReadValue).Length
+
+                  Expect.isLessThan
+                      recordValueBytes
+                      180
+                      (sprintf "DigestRef ReadRecord value is ~150 B, got %d B" recordValueBytes)
+
+                  Expect.isGreaterThan inlineSize (2L * 1024L * 1024L) "premise: inline .journal exceeds 2 MB"
+
+                  Expect.isLessThan
+                      digestSize
+                      2048L
+                      (sprintf
+                          "DigestRef .journal stays compact (<2 KB vs %d B inline), got %d B"
+                          inlineSize
+                          digestSize)
+
+                  Expect.isFalse
+                      (digestJournalText.Contains "payload-segment-with-quotes")
+                      "raw payload bytes never enter the hash-chained .journal file"
+
+                  Expect.isTrue
+                      (digestJournalText.Contains "\"digestRef\"")
+                      ".journal carries the compact digestRef record")
+          }
+
+          test "file-backed crash-resume succeeds across a fresh JournalStore.file when source matches Digest" {
+              withDirectory (fun directory ->
+                  System.IO.Directory.CreateDirectory directory |> ignore
+                  let locator = "input.txt"
+                  let payloadPath = System.IO.Path.Combine(directory, locator)
+                  let payload = makeLargePayload "n-alpha" (1024 * 1024)
+                  System.IO.File.WriteAllText(payloadPath, payload, System.Text.UTF8Encoding(false))
+
+                  let journalDir = System.IO.Path.Combine(directory, "journal")
+                  let log = OpLog()
+                  let audits = Counter()
+
+                  let died =
+                      crashing (fun () ->
+                          runFileRead
+                              true
+                              directory
+                              locator
+                              (dyingBeforeAttempting 3 (JournalStore.file journalDir).Journal)
+                              "inv-ok"
+                              audits
+                              log
+                              (ResizeArray())
+                          |> ignore)
+
+                  Expect.isTrue died "crashed before host call"
+                  Expect.equal audits.Count 0 "host call did not run before crash"
+                  Expect.equal log.Performed.Length 2 "both op stages performed before crash"
+
+                  let freshStore = JournalStore.file journalDir
+                  let seen = ResizeArray()
+
+                  let resumed =
+                      runFileRead true directory locator freshStore.Journal "inv-ok" audits log seen
+
+                  Expect.isTrue resumed.Outcome.Committed "fresh store resumed and committed"
+                  Expect.equal resumed.Replayed [ 0; 1; 2 ] "read and both op stages replayed"
+                  Expect.equal resumed.Invoked [ 3 ] "only host call invoked on resume"
+                  Expect.equal audits.Count 1 "host call ran once"
+                  Expect.equal (List.ofSeq seen) [ Read.Available "n-alpha" ] "exact digest verified"
+                  Expect.equal (freshStore.Close "inv-ok") (Ok()) "completed run closes cleanly")
+          }
+
+          test "file-backed crash-resume refuses deterministically when source file is tampered in place or deleted" {
+              withDirectory (fun directory ->
+                  System.IO.Directory.CreateDirectory directory |> ignore
+                  let locator = "input.txt"
+                  let payloadPath = System.IO.Path.Combine(directory, locator)
+                  let original = makeLargePayload "n-1" 65536
+                  let tampered = makeLargePayload "n-2" 65536
+                  Expect.equal original.Length tampered.Length "premise: same byte length"
+                  System.IO.File.WriteAllText(payloadPath, original, System.Text.UTF8Encoding(false))
+
+                  let journalDir = System.IO.Path.Combine(directory, "journal")
+
+                  let died =
+                      crashing (fun () ->
+                          runFileRead
+                              true
+                              directory
+                              locator
+                              (dyingBeforeAttempting 3 (JournalStore.file journalDir).Journal)
+                              "inv-drift"
+                              (Counter())
+                              (OpLog())
+                              (ResizeArray())
+                          |> ignore)
+
+                  Expect.isTrue died "crashed before host call"
+
+                  // 1. Same-length tamper on disk -> refused with moved-since-read.
+                  System.IO.File.WriteAllText(payloadPath, tampered, System.Text.UTF8Encoding(false))
+                  let audits1 = Counter()
+                  let seen1 = ResizeArray()
+
+                  let tamperedResume =
+                      runFileRead
+                          true
+                          directory
+                          locator
+                          (JournalStore.file journalDir).Journal
+                          "inv-drift"
+                          audits1
+                          (OpLog())
+                          seen1
+
+                  Expect.isFalse tamperedResume.Outcome.Committed "tampered file refused"
+                  Expect.equal audits1.Count 0 "host call never ran"
+
+                  match List.ofSeq seen1 with
+                  | [ Read.Unavailable { Cause = ReadCause.NotRead reason } ] ->
+                      Expect.stringStarts reason ReadRef.MovedSinceReadCode "moved-since-read refusal"
+                  | other -> failtestf "expected moved-since-read, got %A" other
+
+                  // 2. Deleted file on disk -> refused with missing-file Unavailable.
+                  let journalDir2 = System.IO.Path.Combine(directory, "journal2")
+                  System.IO.File.WriteAllText(payloadPath, original, System.Text.UTF8Encoding(false))
+
+                  let died2 =
+                      crashing (fun () ->
+                          runFileRead
+                              true
+                              directory
+                              locator
+                              (dyingBeforeAttempting 3 (JournalStore.file journalDir2).Journal)
+                              "inv-gone"
+                              (Counter())
+                              (OpLog())
+                              (ResizeArray())
+                          |> ignore)
+
+                  Expect.isTrue died2 "crashed before host call (delete case)"
+                  System.IO.File.Delete(payloadPath)
+
+                  let audits2 = Counter()
+                  let seen2 = ResizeArray()
+
+                  let goneResume =
+                      runFileRead
+                          true
+                          directory
+                          locator
+                          (JournalStore.file journalDir2).Journal
+                          "inv-gone"
+                          audits2
+                          (OpLog())
+                          seen2
+
+                  Expect.isFalse goneResume.Outcome.Committed "deleted file refused"
+                  Expect.equal audits2.Count 0 "host call never ran"
+
+                  match List.ofSeq seen2 with
+                  | [ Read.Unavailable { Cause = ReadCause.NotRead reason } ] ->
+                      Expect.stringContains reason "file missing" "names missing locator"
+                  | other -> failtestf "expected missing-file Unavailable, got %A" other)
+          }
+
+          test
+              "DigestRef entries round-trip through JournalStore.file AppendBatch + SHA-256 hash chain alongside inline records" {
+              withDirectory (fun directory ->
+                  let store = JournalStore.file directory
+                  let readRef = ReadRef.ofText "docs/phases.md" (makeLargePayload "batch" 4096)
+
+                  let digestVal =
+                      match ReadRecord.encodeDigestRef readRef with
+                      | Ok v -> v
+                      | Error e -> failtestf "encode failed: %s" e
+
+                  let entries =
+                      [ { Invocation = "batch-run"
+                          Step = 0
+                          Capability = EntryReader.Capability
+                          Subject = Some "large"
+                          Phase = JournalPhase.Attempted }
+                        { Invocation = "batch-run"
+                          Step = 0
+                          Capability = EntryReader.Capability
+                          Subject = Some "large"
+                          Phase = JournalPhase.Completed digestVal }
+                        { Invocation = "batch-run"
+                          Step = 1
+                          Capability = EntryReader.Capability
+                          Subject = Some "legacy-inline"
+                          Phase = JournalPhase.Attempted }
+                        { Invocation = "batch-run"
+                          Step = 1
+                          Capability = EntryReader.Capability
+                          Subject = Some "legacy-inline"
+                          Phase = JournalPhase.Completed(ReadRecord.encode (Ok "NODE:inline\n")) } ]
+
+                  store.Journal.AppendBatch entries
+
+                  let reloaded = (JournalStore.file directory).Journal.Read "batch-run"
+                  Expect.equal reloaded entries "hash-chained AppendBatch round-trip matches byte for byte"
+
+                  match reloaded[1].Phase, reloaded[3].Phase with
+                  | JournalPhase.Completed d, JournalPhase.Completed i ->
+                      Expect.equal (ReadRecord.decodeRecord d) (Ok(RecordedRead.DigestRef readRef)) "DigestRef decoded"
+
+                      Expect.equal
+                          (ReadRecord.decodeRecord i)
+                          (Ok(RecordedRead.Content "NODE:inline\n"))
+                          "inline decoded"
+
+                      Expect.equal (ReadRecord.decode i) (Ok(Ok "NODE:inline\n")) "legacy ReadRecord.decode unchanged"
+                  | other -> failtestf "unexpected phases: %A" other)
+          } ]
+
 [<Tests>]
 let storeTests =
-    testList "Phase 2589 - a restart-surviving journal store, and the kill-and-resume family" [ storeUnits; family ]
+    testList
+        "Phase 2589 - a restart-surviving journal store, and the kill-and-resume family"
+        [ storeUnits; family; digestRefReplay ]
