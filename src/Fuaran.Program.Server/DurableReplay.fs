@@ -104,7 +104,7 @@ type EntryBatchReader =
 
 /// What a live read left, run ahead of its turn.
 [<RequireQualifiedAccess>]
-type private Fetched =
+type internal Fetched =
     | Answered of Result<Fuaran.Core.JVal, string>
     | Threw of System.Runtime.ExceptionServices.ExceptionDispatchInfo
 
@@ -115,7 +115,7 @@ module EntryBatchReader =
     /// thread is one of the workers, so a degree of one starts no task; each
     /// worker takes the next read in declared order. Nothing a read throws
     /// escapes here: it is held, so no read's failure loses another's answer.
-    let private fetch
+    let internal fetch
         (maxDegree: int)
         (reads: (unit -> Result<Fuaran.Core.JVal, string>) array)
         (live: bool array)
@@ -153,16 +153,25 @@ module EntryBatchReader =
 
     /// The batch over `reader`, where `performs` answers, for the reads'
     /// names in declared order, which reads the run would perform rather than
-    /// serve. A read it wrongly says is served is read on the calling thread
-    /// when its turn comes, as a read on its own is; the journal is the
-    /// reader's either way.
-    let internal ahead (performs: string list -> bool list) (reader: EntryReader) : EntryBatchReader =
+    /// serve, and `fetching` runs those reads ahead of their turns — `fetch`
+    /// under the synchronous runner, and the async runner's own, which awaits
+    /// them together rather than blocking on them (Phase 3089, D101). A read
+    /// it wrongly says is served is read on the calling thread when its turn
+    /// comes, as a read on its own is; the journal is the reader's either way.
+    let internal aheadWith
+        (fetching: int -> (unit -> Result<Fuaran.Core.JVal, string>) array -> bool array -> Fetched option array)
+        (performs: string list -> bool list)
+        (reader: EntryReader)
+        : EntryBatchReader =
         fun maxDegree reads ->
             let reads = Array.ofList reads
             let live = performs (reads |> Array.map fst |> List.ofArray) |> Array.ofList
 
             let fetched =
-                fetch maxDegree (reads |> Array.map snd) (Array.init reads.Length (fun i -> i < live.Length && live[i]))
+                fetching
+                    maxDegree
+                    (reads |> Array.map snd)
+                    (Array.init reads.Length (fun i -> i < live.Length && live[i]))
 
             let answers = ResizeArray<Result<Fuaran.Core.JVal, string>>()
             let mutable i = 0
@@ -184,6 +193,11 @@ module EntryBatchReader =
                 i <- if Result.isError answer then reads.Length else i + 1
 
             List.ofSeq answers
+
+    /// `aheadWith` over `fetch`: the live reads run ahead on the calling
+    /// thread and up to `maxDegree - 1` tasks.
+    let internal ahead (performs: string list -> bool list) (reader: EntryReader) : EntryBatchReader =
+        aheadWith fetch performs reader
 
     /// The batch outside a durable run: every read is live, so all of them
     /// run ahead, up to the degree at once.
@@ -1397,8 +1411,36 @@ module internal DurableReplay =
         | Attempt of beforeInvoking: (unit -> unit)
         | Undecided
 
+    /// Where an awaited answer belongs (Phase 3089, D101): the step, the part
+    /// of it that awaited — `0` its standing check, `1` its performance — and
+    /// the how-many-th await of that part, so a refresh's two awaits, or a
+    /// check and then a re-performance, are kept apart.
+    type AwaitKey = (struct (int * int * int))
+
+    /// Work the async runner must await before a pass of the run can go on
+    /// (Phase 3089, D101), raised where the pass reaches an awaited seam whose
+    /// answer it does not hold. Only the async runner catches it: it appends
+    /// what the pass recorded, awaits the work — up to `Degree` items at once —
+    /// and replays the pass with the answers held.
+    [<Sealed>]
+    type DurableSuspension(work: (AwaitKey * Async<obj>) list, degree: int) =
+        inherit
+            System.Exception(
+                "durable-suspended: an awaited seam was reached inside a pass of the async durable runner, which performs it and replays the pass"
+            )
+
+        member _.Work = work
+        member _.Degree = degree
+
     /// Per-invocation replay session holding the O(E) journal index, cursor and
     /// outcome collectors.
+    ///
+    /// `stepwise` is the async runner's session (Phase 3089, D101): one session
+    /// across every pass of a run, which remembers each step it DECIDED and
+    /// answers it again, unchanged and recording nothing, when a later pass
+    /// reaches it; a step whose performer suspended is finished, not
+    /// re-attempted, when the pass that holds its answer reaches it. The
+    /// synchronous runner's session is not stepwise and remembers nothing.
     [<Sealed>]
     type ReplaySession
         (
@@ -1406,7 +1448,8 @@ module internal DurableReplay =
             invocation: string,
             reinvokeIndeterminate: bool,
             retryableClassifier: StepRefusal -> bool,
-            standing: Map<string * string, StandingCondition>
+            standing: Map<string * string, StandingCondition>,
+            stepwise: bool
         ) =
         let recorded = journal.Read invocation
         let index = Journal.JournalIndex recorded
@@ -1454,7 +1497,49 @@ module internal DurableReplay =
                   Subject = subject
                   Phase = phase }
 
-        let invoke
+        // The stepwise session's memory across passes (Phase 3089, D101): what
+        // each step decided, the steps whose `Attempted` record this run wrote
+        // and whose performer suspended, and the answers the async runner
+        // awaited, by where they belong.
+        let decided =
+            System.Collections.Generic.Dictionary<
+                int,
+                struct (string * string option * Result<Fuaran.Core.JVal, string * Fuaran.Core.JVal option>)
+             >()
+
+        let pending = System.Collections.Generic.HashSet<int>()
+
+        let answers =
+            System.Collections.Generic.Dictionary<
+                AwaitKey,
+                Choice<obj, System.Runtime.ExceptionServices.ExceptionDispatchInfo>
+             >()
+
+        let mutable within: struct (int * int) voption = ValueNone
+        let mutable awaited = 0
+        let mutable suspended = false
+
+        // Run `body` as part `part` of `step`, where an await inside it is
+        // keyed; the synchronous session keys nothing.
+        let inside (step: int) (part: int) (body: unit -> 'T) : 'T =
+            if stepwise then
+                let outer, count = within, awaited
+                within <- ValueSome(struct (step, part))
+                awaited <- 0
+
+                try
+                    body ()
+                finally
+                    within <- outer
+                    awaited <- count
+            else
+                body ()
+
+        // A step's performance once its `Attempted` record is written: the
+        // performer, then the record of what it answered. A performer that
+        // suspends leaves the step PENDING, to be finished here by the pass
+        // that holds its answer, never attempted again.
+        let perform
             (step: int)
             (capability: string)
             (subject: string option)
@@ -1462,8 +1547,14 @@ module internal DurableReplay =
             (performer: Fuaran.Core.JVal -> Result<Fuaran.Core.JVal, string * Fuaran.Core.JVal option>)
             (args: Fuaran.Core.JVal)
             : Result<Fuaran.Core.JVal, string * Fuaran.Core.JVal option> =
-            append step capability subject JournalPhase.Attempted
-            let result = performer args
+            let result =
+                try
+                    inside step 1 (fun () -> performer args)
+                with :? DurableSuspension ->
+                    pending.Add step |> ignore
+                    reraise ()
+
+            pending.Remove step |> ignore
             invoked.Add step
 
             let retrySafe (reason: string) (partial: Fuaran.Core.JVal option) =
@@ -1485,6 +1576,17 @@ module internal DurableReplay =
                  | Error(reason, partial) -> JournalPhase.Refused(reason, partial))
 
             result
+
+        let invoke
+            (step: int)
+            (capability: string)
+            (subject: string option)
+            (declared: IdempotencyFacet)
+            (performer: Fuaran.Core.JVal -> Result<Fuaran.Core.JVal, string * Fuaran.Core.JVal option>)
+            (args: Fuaran.Core.JVal)
+            : Result<Fuaran.Core.JVal, string * Fuaran.Core.JVal option> =
+            append step capability subject JournalPhase.Attempted
+            perform step capability subject declared performer args
 
         let pinned (step: int) : bool = maxPinningStep > step
 
@@ -1517,38 +1619,10 @@ module internal DurableReplay =
                               Idempotency = declared })
                 | JournaledStep.Indeterminate _ -> StepRoute.Undecided
 
-        member _.Cursor
-            with get () = cursor
-            and set value = cursor <- value
-
-        member _.Complete = complete
-        member _.Compensating = compensating
-
-        member _.Declaring
-            with get () = declaring
-            and set value = declaring <- value
-
-        member _.Exiting
-            with get () = exiting
-            and set value = exiting <- value
-
-        member _.Replayed = replayed
-        member _.Invoked = invoked
-        member _.Indeterminate = indeterminate
-        member _.Overrides = overrides
-        member _.Retried = retried
-        member _.Retryable = retryable
-        member _.Remade = remade
-        member _.Compensated = compensated
-        member _.Uncompensated = uncompensated
-        member _.ExitSteps = exitSteps
-
-        member _.Append(step: int, capability: string, subject: string option, phase: JournalPhase) =
-            append step capability subject phase
-
-        /// ONE wrapper for every performer the perform phase reaches — O(1) per
-        /// step against the prebuilt `Journal.JournalIndex`.
-        member _.WrapAtWith
+        // Where the wrapper takes `step`, and what it answers: the decision
+        // every step of a pass is put to once.
+        let decide
+            (step: int)
             (capability: string)
             (subject: string option)
             (declared: IdempotencyFacet)
@@ -1556,9 +1630,6 @@ module internal DurableReplay =
             (performer: Fuaran.Core.JVal -> Result<Fuaran.Core.JVal, string * Fuaran.Core.JVal option>)
             (args: Fuaran.Core.JVal)
             : Result<Fuaran.Core.JVal, string * Fuaran.Core.JVal option> =
-            let step = cursor
-            cursor <- step + 1
-
             let attempt (beforeInvoking: unit -> unit) =
                 match refusal () with
                 | Some reason -> Error(reason, None)
@@ -1596,7 +1667,7 @@ module internal DurableReplay =
                 let stands =
                     match standingOf standing capability subject with
                     | Some condition when not complete && not compensating && not (pinned step) ->
-                        let stands = condition.Stands value
+                        let stands = inside step 0 (fun () -> condition.Stands value)
 
                         write
                             { Invocation = invocation
@@ -1626,6 +1697,71 @@ module internal DurableReplay =
             | StepRoute.Undecided ->
                 indeterminate.Add step
                 Error(DurableCode.IndeterminateStep, None)
+
+        member _.Cursor
+            with get () = cursor
+            and set value = cursor <- value
+
+        member _.Complete = complete
+        member _.Compensating = compensating
+
+        member _.Declaring
+            with get () = declaring
+            and set value = declaring <- value
+
+        member _.Exiting
+            with get () = exiting
+            and set value = exiting <- value
+
+        member _.Replayed = replayed
+        member _.Invoked = invoked
+        member _.Indeterminate = indeterminate
+        member _.Overrides = overrides
+        member _.Retried = retried
+        member _.Retryable = retryable
+        member _.Remade = remade
+        member _.Compensated = compensated
+        member _.Uncompensated = uncompensated
+        member _.ExitSteps = exitSteps
+
+        member _.Append(step: int, capability: string, subject: string option, phase: JournalPhase) =
+            append step capability subject phase
+
+        /// ONE wrapper for every performer the perform phase reaches — O(1) per
+        /// step against the prebuilt `Journal.JournalIndex`. A stepwise session
+        /// (Phase 3089, D101) answers a step a pass already DECIDED as it was
+        /// decided, recording nothing, and finishes a PENDING step's performance
+        /// without attempting it again; a later pass reaching a decided step
+        /// under another capability or subject is a divergence.
+        member _.WrapAtWith
+            (capability: string)
+            (subject: string option)
+            (declared: IdempotencyFacet)
+            (refusal: unit -> string option)
+            (performer: Fuaran.Core.JVal -> Result<Fuaran.Core.JVal, string * Fuaran.Core.JVal option>)
+            (args: Fuaran.Core.JVal)
+            : Result<Fuaran.Core.JVal, string * Fuaran.Core.JVal option> =
+            let step = cursor
+            cursor <- step + 1
+
+            if not stepwise then
+                decide step capability subject declared refusal performer args
+            else
+                match decided.TryGetValue step with
+                | true, struct (held, heldSubject, answer) ->
+                    if held = capability && heldSubject = subject then
+                        answer
+                    else
+                        Error(DurableCode.ReplayDivergence, None)
+                | false, _ ->
+                    let answer =
+                        if pending.Contains step then
+                            perform step capability subject declared performer args
+                        else
+                            decide step capability subject declared refusal performer args
+
+                    decided[step] <- struct (capability, subject, answer)
+                    answer
 
         /// Which of the next steps, one per name in `subjects` in the order the
         /// run will reach them, the wrapper would PERFORM under `capability`
@@ -1662,6 +1798,99 @@ module internal DurableReplay =
 
                     if batch.Count > 0 then
                         journal.AppendBatch(List.ofSeq batch)
+
+        /// The answer an awaited seam gave, reached inside a step (Phase 3089,
+        /// D101): where the async runner holds it, it is answered — a value, or
+        /// the exception the work threw, thrown here as the synchronous seam
+        /// would have thrown it — and where it does not, the pass SUSPENDS with
+        /// the work. Reached outside a step there is no ordinal to key it by:
+        /// the seam was handed to something the run does not journal.
+        member _.Await(work: unit -> Async<'T>) : 'T =
+            match within with
+            | ValueNone ->
+                invalidOp
+                    "an awaited seam was reached outside a journaled step: hand it to the run's registry, op performance, recorders, standing conditions or compensators"
+            | ValueSome(struct (step, part)) ->
+                let key: AwaitKey = struct (step, part, awaited)
+                awaited <- awaited + 1
+
+                match answers.TryGetValue key with
+                | true, Choice1Of2 answer -> unbox<'T> answer
+                | true, Choice2Of2 thrown ->
+                    thrown.Throw()
+                    Unchecked.defaultof<'T>
+                | false, _ ->
+                    suspended <- true
+
+                    raise (
+                        DurableSuspension(
+                            [ key,
+                              async {
+                                  let! answer = work ()
+                                  return box answer
+                              } ],
+                            1
+                        )
+                    )
+
+        /// The batch fetch of this session (Phase 3089, D101): `fetch` where it
+        /// is not stepwise. Stepwise, each read the batch would perform and no
+        /// pass has decided is run here once at the step it will take, so a
+        /// read that awaits names its work, and the work of every such read
+        /// is awaited together, up to the batch's degree at once, in ONE
+        /// suspension; the pass that holds the answers runs the reads again and
+        /// each answers here, ahead of its turn, as under `fetch`.
+        member _.Fetch: int -> (unit -> Result<Fuaran.Core.JVal, string>) array -> bool array -> Fetched option array =
+            if not stepwise then
+                EntryBatchReader.fetch
+            else
+                fun maxDegree reads live ->
+                    let fetched: Fetched option array = Array.zeroCreate reads.Length
+                    let work = ResizeArray<AwaitKey * Async<obj>>()
+
+                    for i in 0 .. reads.Length - 1 do
+                        let step = cursor + i
+
+                        if live[i] && not (decided.ContainsKey step) then
+                            try
+                                fetched[i] <- Some(Fetched.Answered(inside step 1 reads[i]))
+                            with
+                            | :? DurableSuspension as suspension -> work.AddRange suspension.Work
+                            | error ->
+                                fetched[i] <-
+                                    Some(
+                                        Fetched.Threw(
+                                            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture error
+                                        )
+                                    )
+
+                    if work.Count > 0 then
+                        suspended <- true
+                        raise (DurableSuspension(List.ofSeq work, maxDegree))
+
+                    fetched
+
+        /// Begin a pass of a stepwise run: the cursor at the first step, and
+        /// the exit's own bookkeeping, which every exit recomputes, emptied.
+        member _.BeginPass() =
+            cursor <- 0
+            exiting <- false
+            compensated.Clear()
+            uncompensated.Clear()
+            exitSteps.Clear()
+
+        /// Whether the pass raised a suspension the async runner has not taken:
+        /// after a pass ended any other way, one the plan caught and dropped.
+        member _.Suspended = suspended
+
+        /// Take the pass's suspension, holding what its work answered.
+        member _.Resume
+            (answered: (AwaitKey * Choice<obj, System.Runtime.ExceptionServices.ExceptionDispatchInfo>) list)
+            =
+            suspended <- false
+
+            for key, answer in answered do
+                answers[key] <- answer
 
         member this.WrapAt
             (capability: string)

@@ -822,6 +822,64 @@ module Journal =
                 |> Result.map (fun actor -> JournalPhase.Reconciled(actor, Reconciliation.NotCommitted)))
         | Some other -> ProgramWire.refuse RefusalClass.UnknownEffectArm ("'" + other + "' is not a journal phase")
 
+/// The durability port of the ASYNC durable runner (Phase 3089, D101): the
+/// shape `EffectJournal` has, with every act a host's storage performs
+/// awaited rather than blocked on, and the batch append a field of its own.
+///
+/// The async runner reads the invocation's records ONCE, at entry, and writes
+/// through `AppendBatch` alone: every record a step of the run leaves is held
+/// until the run is about to reach outside or has ended, and is then appended
+/// in the order written, before anything outside is performed. So the
+/// `Attempted` record of a step is durable before its performer is reached,
+/// as under the synchronous runner, and the journal holds the same records in
+/// the same order; only the number of appends that carry them differs.
+type AsyncEffectJournal =
+    {
+        /// Append one record, awaited.
+        Append: JournalEntry -> Async<unit>
+        /// Append records in order, awaited. Observationally the same as
+        /// `Append` on each in order, and nothing on `[]`.
+        AppendBatch: JournalEntry list -> Async<unit>
+        /// Every record for one invocation, in append order, awaited.
+        Read: string -> Async<JournalEntry list>
+        /// The host's restart claim, as `EffectJournal.SurvivesRestart`.
+        SurvivesRestart: bool
+    }
+
+module AsyncEffectJournal =
+
+    /// A journal whose storage is a synchronous `EffectJournal`: each act is
+    /// the synchronous one, run when the returned computation runs, with the
+    /// journal's own batch writer (`EffectJournal.AppendBatch`) behind
+    /// `AppendBatch`. A store that blocks still blocks here; one that answers
+    /// from memory never waits.
+    let ofSync (journal: EffectJournal) : AsyncEffectJournal =
+        { Append = fun entry -> async { journal.Append entry }
+          AppendBatch = fun entries -> async { journal.AppendBatch entries }
+          Read = fun invocation -> async { return journal.Read invocation }
+          SurvivesRestart = journal.SurvivesRestart }
+
+    /// A journal over a host's own awaited storage, from its single append and
+    /// its read: the batch appends each record in order, awaiting each. A
+    /// store with a native batch sets `AppendBatch` on the result.
+    let create
+        (append: JournalEntry -> Async<unit>)
+        (read: string -> Async<JournalEntry list>)
+        (survivesRestart: bool)
+        : AsyncEffectJournal =
+        { Append = append
+          AppendBatch =
+            fun entries ->
+                async {
+                    for entry in entries do
+                        do! append entry
+                }
+          Read = read
+          SurvivesRestart = survivesRestart }
+
+    /// The journal that records nothing: `Journal.none`, awaited.
+    let none: AsyncEffectJournal = ofSync Journal.none
+
 
 // ============================================================================
 //  OPERATOR CONTROLS — suspend, throttle, revoke and resume, as RECORDED OPS.

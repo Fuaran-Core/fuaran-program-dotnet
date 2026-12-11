@@ -1875,3 +1875,698 @@ let storeTests =
     testList
         "Phase 2589 - a restart-surviving journal store, and the kill-and-resume family"
         [ storeUnits; family; digestRefReplay; readManyReplay ]
+
+// ─── Phase 3089 - the async runner, against the synchronous one ─────────────
+//
+// One world, every act of it awaited, and two runners over it: the
+// synchronous one, handed each act run to completion on the calling thread,
+// and the async one, handed the same acts through its `DurableAwait`. Each
+// scenario runs the same plan through both, over journals of their own, and
+// requires the same outcome, the same journal records in the same order and
+// the same acts performed. Where an order matters it is forced by the gates
+// the acts wait on, never by time.
+
+/// The world both runners act on: a value per key, the acts each name
+/// performed, and the answers a host function gives, in turn.
+type private AsyncWorld(values: Map<string, string>) =
+    let mutable values = values
+    let performed = System.Collections.Concurrent.ConcurrentDictionary<string, int>()
+
+    let scripted =
+        System.Collections.Generic.Dictionary<string, Result<JVal, string> list>()
+
+    let dying = System.Collections.Generic.HashSet<string>()
+    let refusing = System.Collections.Generic.Dictionary<string, string list>()
+
+    let bump (act: string) =
+        performed.AddOrUpdate(act, 1, (fun _ count -> count + 1)) |> ignore
+
+    member _.Count(act: string) =
+        match performed.TryGetValue act with
+        | true, count -> count
+        | _ -> 0
+
+    member _.Counts = performed |> Seq.map (fun kv -> kv.Key, kv.Value) |> Map.ofSeq
+    member _.Set(key: string, value: string) = values <- Map.add key value values
+    member _.Value(key: string) = Map.tryFind key values
+
+    /// The host function `fn` answers these, in turn, then `"ok"`.
+    member _.Answering(fn: string, answers: Result<JVal, string> list) = scripted[fn] <- answers
+
+    /// The op relabelling `id` kills the process inside its performer.
+    member _.DyingAt(id: string) = dying.Add id |> ignore
+
+    /// No op kills the process any more.
+    member _.Heal() = dying.Clear()
+
+    /// The op relabelling `id` refuses with these reasons, in turn, then
+    /// performs.
+    member _.RefusingOp(id: string, reasons: string list) = refusing[id] <- reasons
+
+    member _.Read(key: string) : unit -> Async<Result<JVal, string>> =
+        fun () ->
+            async {
+                bump ("read:" + key)
+
+                return
+                    match Map.tryFind key values with
+                    | Some value -> Ok(JStr value)
+                    | None -> Error("no " + key)
+            }
+
+    member _.Act(name: string) : unit -> Async<Result<JVal, string>> =
+        fun () ->
+            async {
+                bump ("act:" + name)
+                values <- Map.add name "held" values
+                return Ok(JStr(name + "-ticket"))
+            }
+
+    member _.Host(fn: string) : JVal -> Async<Result<JVal, string>> =
+        fun _ ->
+            async {
+                bump ("host:" + fn)
+
+                match scripted.TryGetValue fn with
+                | true, next :: rest ->
+                    scripted[fn] <- rest
+                    return next
+                | _ -> return Ok(JStr "ok")
+            }
+
+    member _.Release: JVal -> Async<Result<JVal, string>> =
+        fun _ ->
+            async {
+                bump "release"
+                values <- Map.remove "claim" values
+                return Ok(JStr "released")
+            }
+
+    member _.Op(op: ToyOp) : Async<Result<OpReceipt, OpFailure>> =
+        async {
+            let (Relabel(id, _)) = op
+            bump ("op:" + id)
+
+            if dying.Contains id then
+                return raise (ProcessDied("inside the op on " + id))
+            else
+                match refusing.TryGetValue id with
+                | true, reason :: rest ->
+                    refusing[id] <- rest
+                    return Error(OpFailure.plain reason)
+                | _ -> return Ok OpReceipt.none
+        }
+
+/// How a runner reaches the world's awaited acts.
+type private Seams =
+    { Perform: (JVal -> Async<Result<JVal, string>>) -> (JVal -> Result<JVal, string>)
+      Read: (unit -> Async<Result<JVal, string>>) -> (unit -> Result<JVal, string>)
+      Condition: string -> (JVal -> Async<bool>) -> StandingCondition
+      Ops: (ToyOp -> Async<Result<OpReceipt, OpFailure>>) -> OpPerformance<ToyNode, ToyOp> }
+
+/// The synchronous runner's seams: each act run to completion where it is
+/// reached.
+let private completing: Seams =
+    { Perform = fun act args -> Async.RunSynchronously(act args)
+      Read = fun read () -> Async.RunSynchronously(read ())
+      Condition =
+        fun name stands ->
+            { Name = name
+              Stands = fun recorded -> Async.RunSynchronously(stands recorded) }
+      Ops = fun perform -> OpPerformance.Performed(fun _ _ op -> Async.RunSynchronously(perform op)) }
+
+/// The async runner's seams, through its `DurableAwait`.
+let private awaitedBy (awaiting: DurableAwait) : Seams =
+    { Perform = fun act -> awaiting.Perform act
+      Read = fun read -> awaiting.Read read
+      Condition = fun name stands -> awaiting.Condition(name, stands)
+      Ops = fun perform -> awaiting.Performed(fun _ _ op -> perform op) }
+
+let private reading = "@read:"
+let private acting = "@act:"
+let private batching = "@many:"
+
+let private textOf (value: JVal) =
+    match value with
+    | JStr text -> text
+    | other -> string other
+
+/// The toy witness whose `Apply` reads, acts and reads in a batch through the
+/// run's recorders, by the marker the relabel carries; an act declares the
+/// compensation that releases what it took.
+let private scenarioWitness (seams: Seams) (world: AsyncWorld) (plan: PlanRecorders) =
+    let apply op tree = witness.State.Stream.Apply op tree
+
+    { witness with
+        State =
+            { witness.State with
+                Stream =
+                    { witness.State.Stream with
+                        Apply =
+                            fun op tree ->
+                                match op with
+                                | Relabel(id, label) when label.StartsWith reading ->
+                                    let key = label.Substring reading.Length
+
+                                    plan.Read key (seams.Read(world.Read key))
+                                    |> Result.bind (fun value -> apply (Relabel(id, textOf value)) tree)
+                                | Relabel(id, label) when label.StartsWith acting ->
+                                    let name = label.Substring acting.Length
+
+                                    plan.Act name (seams.Read(world.Act name))
+                                    |> Result.bind (fun ticket ->
+                                        plan.Compensate
+                                            { Name = "release-" + name
+                                              Argument = ticket
+                                              Until = Discharge.hostCall "release" }
+                                        |> Result.map (fun () -> ticket))
+                                    |> Result.bind (fun ticket -> apply (Relabel(id, textOf ticket)) tree)
+                                | Relabel(id, label) when label.StartsWith batching ->
+                                    let keys = label.Substring(batching.Length).Split ',' |> List.ofArray
+
+                                    plan.ReadMany 4 [ for key in keys -> key, seams.Read(world.Read key) ]
+                                    |> List.fold
+                                        (fun texts answer ->
+                                            texts
+                                            |> Result.bind (fun texts ->
+                                                answer |> Result.map (fun value -> textOf value :: texts)))
+                                        (Ok [])
+                                    |> Result.bind (fun texts ->
+                                        apply (Relabel(id, texts |> List.rev |> String.concat ",")) tree)
+                                | other -> apply other tree } } }
+
+let private scenarioRegistry (seams: Seams) (world: AsyncWorld) =
+    registryOf
+        [ "audit", seams.Perform(world.Host "audit")
+          "verify", seams.Perform(world.Host "verify")
+          "release", seams.Perform world.Release ]
+
+/// What a scenario adds to the services, over the runner's seams.
+type private Configure = Seams -> AsyncWorld -> DurableServices -> DurableServices
+
+let private plainly: Configure = fun _ _ services -> services
+
+[<RequireQualifiedAccess>]
+type private Runner =
+    | Synchronous
+    | Awaited
+
+/// One run of `handler` over `journal` through `runner`.
+let private runThrough
+    (runner: Runner)
+    (journal: EffectJournal)
+    (world: AsyncWorld)
+    (configure: Configure)
+    (handler: Handler<ToyAction, ToyOp>)
+    =
+    match runner with
+    | Runner.Synchronous ->
+        let seams = completing
+
+        Durable.runPlanning
+            (scenarioWitness seams world)
+            (DurableServices.create
+             |> DurableServices.withJournal journal
+             |> configure seams world)
+            "inv"
+            (scenarioRegistry seams world)
+            (seams.Ops world.Op)
+            Fuaran.Compute.DataFrame.noResolve
+            "node"
+            handler
+            emptyStore
+    | Runner.Awaited ->
+        let awaiting = DurableAwait()
+        let seams = awaitedBy awaiting
+
+        Durable.runGuardedAsync
+            awaiting
+            (AsyncEffectJournal.ofSync journal)
+            (scenarioWitness seams world)
+            (DurableServices.create |> configure seams world)
+            "inv"
+            (scenarioRegistry seams world)
+            (seams.Ops world.Op)
+            Fuaran.Compute.DataFrame.noResolve
+            "node"
+            handler
+            emptyStore
+        |> Async.RunSynchronously
+
+let private stagesOf (name: string) (ops: ToyOp list) (calls: string list) : Handler<ToyAction, ToyOp> =
+    { Name = name
+      Stages =
+        Effect(ServerEffect.ApplyOps ops)
+        :: [ for fn in calls -> Effect(ServerEffect.HostCall(fn, JStr fn, None)) ] }
+
+/// A read, an op, and the audit: the plan reads, the perform phase performs
+/// two op stages and a host call.
+let private readEditAudit =
+    stagesOf "read-edit-audit" [ Relabel("title", reading + "bundle"); relabelFooter ] [ "audit" ]
+
+/// A claim taken by a plan act, a verify under it, and the planned release.
+let private claimVerifyRelease =
+    stagesOf "claim-verify-release" [ Relabel("title", acting + "claim") ] [ "verify"; "release" ]
+
+let private seed () =
+    AsyncWorld(Map.ofList [ "bundle", "v1"; "alpha", "a"; "beta", "b"; "gamma", "c" ])
+
+/// A scenario: the runs it makes, in order, over ONE journal and ONE world.
+/// Each run answers its outcome, or the exception it ended with.
+let private scenario
+    (runner: Runner)
+    (prepare: AsyncWorld -> unit)
+    (runs:
+        (Runner -> EffectJournal -> AsyncWorld -> Result<DurableOutcome<ToyNode, ToyStore, ToyOp, ToyEffect>, string>) list)
+    =
+    let world = seed ()
+    prepare world
+    let journal = freshJournal ()
+    let outcomes = [ for run in runs -> run runner journal world ]
+    outcomes, journal.Read "inv", world.Counts
+
+let private ending (run: unit -> DurableOutcome<ToyNode, ToyStore, ToyOp, ToyEffect>) =
+    try
+        Ok(run ())
+    with ProcessDied why ->
+        Error why
+
+let private once configure handler : Runner -> EffectJournal -> AsyncWorld -> _ =
+    fun runner journal world -> ending (fun () -> runThrough runner journal world configure handler)
+
+/// An outcome in a form that compares: the toy's nodes carry closures, so
+/// they are compared by their printed form, which names each closure's code.
+let private shapeOf (outcome: Result<DurableOutcome<ToyNode, ToyStore, ToyOp, ToyEffect>, string>) =
+    sprintf "%A" outcome
+
+/// The two runners over one scenario agree on every outcome, on the journal,
+/// record for record, and on the acts the world saw performed.
+let private agree (label: string) prepare runs =
+    let synchronous = scenario Runner.Synchronous prepare runs
+    let awaited = scenario Runner.Awaited prepare runs
+    let outcomes, journal, counts = synchronous
+    let awaitedOutcomes, awaitedJournal, awaitedCounts = awaited
+
+    Expect.equal
+        (List.map shapeOf awaitedOutcomes)
+        (List.map shapeOf outcomes)
+        (label + ": the same outcome from every run")
+
+    Expect.equal awaitedJournal journal (label + ": the same journal, record for record")
+    Expect.equal awaitedCounts counts (label + ": the same acts performed")
+    synchronous
+
+let private retryBusy: Configure =
+    fun _ _ services ->
+        services
+        |> DurableServices.classingRetryable (fun refusal -> refusal.Reason = "busy")
+
+let private standingBundle: Configure =
+    fun seams world services ->
+        services
+        |> DurableServices.classingRetryable (fun refusal -> refusal.Reason = "busy")
+        |> DurableServices.standingRead
+            "bundle"
+            (seams.Condition "bundle-unmoved" (fun recorded ->
+                async { return Some(textOf recorded) = world.Value "bundle" }))
+
+let private releasingClaim: Configure =
+    fun seams world services ->
+        services
+        |> DurableServices.compensating "release-claim" IdempotencyFacet.NonIdempotent (seams.Perform world.Release)
+
+let private asyncParity =
+    testList
+        "Phase 3089 - the async runner journals what the synchronous one does"
+        [ test "live execution: the same outcome, the same journal and the same acts" {
+              let outcomes, journal, _ = agree "live" ignore [ once plainly readEditAudit ]
+
+              match outcomes with
+              | [ Ok outcome ] ->
+                  Expect.isTrue outcome.Outcome.Committed "premise: the run commits"
+                  Expect.equal outcome.Invoked [ 0; 1; 2; 3 ] "premise: the read, two op stages and the audit"
+              | other -> failtestf "premise: one committed run, got %A" other
+
+              Expect.equal
+                  (journal |> List.map (fun e -> e.Step, JournalPhase.tag e.Phase))
+                  [ for step in 0..3 do
+                        yield step, "attempted"
+                        yield step, "completed"
+                    yield Journal.InvocationStep, "completed" ]
+                  "premise: every step attempted then answered, and the marker"
+          }
+
+          test "a crash inside an op: both runs end on it, leave the same attempt alone, and resume alike" {
+              let outcomes, journal, _ =
+                  agree
+                      "crash"
+                      (fun world -> world.DyingAt "footer")
+                      [ once plainly readEditAudit
+                        fun runner journal world ->
+                            world.Heal()
+                            ending (fun () -> runThrough runner journal world plainly readEditAudit) ]
+
+              match outcomes with
+              | [ Error _; Ok resumed ] ->
+                  Expect.equal resumed.Indeterminate [ 2 ] "the op the process died inside is undecided"
+                  Expect.equal resumed.Replayed [ 0; 1 ] "the read and the first op are served"
+                  Expect.isFalse resumed.Outcome.Committed "an undecided op is not performed again"
+              | other -> failtestf "premise: a run that dies and a resume, got %A" other
+
+              Expect.equal
+                  (journal
+                   |> List.filter (fun e -> e.Step = 2)
+                   |> List.map (fun e -> JournalPhase.tag e.Phase))
+                  [ "attempted" ]
+                  "the op's attempt stands alone"
+          }
+
+          test "a retryable refusal: recorded as retryable, and performed again by the resume" {
+              let verifyThenAudit = stagesOf "verify-audit" [ relabelTitle ] [ "verify"; "audit" ]
+
+              let outcomes, journal, counts =
+                  agree
+                      "retry"
+                      (fun world -> world.Answering("verify", [ Error "busy" ]))
+                      [ once retryBusy verifyThenAudit; once retryBusy verifyThenAudit ]
+
+              match outcomes with
+              | [ Ok first; Ok resumed ] ->
+                  Expect.equal first.Retryable [ 1 ] "the verify refused retryably, so the run is resumable"
+                  Expect.isFalse first.Outcome.Committed "and did not commit"
+                  Expect.equal resumed.Retried [ 1 ] "the resume performs the verify again"
+                  Expect.isTrue resumed.Outcome.Committed "and commits"
+              | other -> failtestf "premise: a resumable run and its resume, got %A" other
+
+              Expect.equal (Map.find "host:verify" counts) 2 "the verify was performed once per run"
+
+              Expect.equal
+                  (journal
+                   |> List.filter (fun e -> e.Step = 1)
+                   |> List.map (fun e -> JournalPhase.tag e.Phase))
+                  [ "attempted"; "refused-retryable"; "attempted"; "completed" ]
+                  "the refusal is recorded as retryable, then the retry's answer"
+          }
+
+          test "a standing condition that fell: the resume reads again and re-makes the plan" {
+              let readThenAudit =
+                  stagesOf "read-audit" [ Relabel("title", reading + "bundle") ] [ "audit" ]
+
+              let outcomes, journal, counts =
+                  agree
+                      "standing"
+                      (fun world -> world.RefusingOp("title", [ "busy" ]))
+                      [ once standingBundle readThenAudit
+                        fun runner journal world ->
+                            world.Set("bundle", "v2")
+                            ending (fun () -> runThrough runner journal world standingBundle readThenAudit) ]
+
+              match outcomes with
+              | [ Ok first; Ok resumed ] ->
+                  Expect.equal first.Retryable [ 1 ] "premise: the op refused retryably, so the run is resumable"
+                  Expect.equal resumed.Remade [ 0 ] "the read whose condition fell is read again"
+                  Expect.isTrue resumed.Outcome.Committed "and the re-made plan commits"
+                  Expect.equal (labelIn "title" resumed.Outcome.Store.Tree) (Some "v2") "on the new answer"
+              | other -> failtestf "premise: a resumable run and its resume, got %A" other
+
+              Expect.equal (Map.find "read:bundle" counts) 2 "the bundle was read twice, once per run"
+
+              Expect.isTrue
+                  (journal
+                   |> List.exists (fun e -> e.Phase = JournalPhase.Checked("bundle-unmoved", false)))
+                  "the fallen check is journaled"
+          }
+
+          test "a compensation: the exit releases the claim the plan act took" {
+              let outcomes, _, counts =
+                  agree
+                      "compensation"
+                      (fun world -> world.Answering("verify", [ Error "verify-red" ]))
+                      [ once releasingClaim claimVerifyRelease ]
+
+              match outcomes with
+              | [ Ok outcome ] ->
+                  Expect.isFalse outcome.Outcome.Committed "premise: the verify refused"
+                  Expect.equal outcome.Compensated [ 4 ] "the release was performed past every planned step"
+                  Expect.isEmpty outcome.Uncompensated "nothing is left owed"
+              | other -> failtestf "premise: one halted run, got %A" other
+
+              Expect.equal (Map.find "release" counts) 1 "the claim was released once"
+          }
+
+          test "a batch of reads: the same journal as the synchronous batch" {
+              let outcomes, journal, counts =
+                  agree
+                      "batch"
+                      ignore
+                      [ once plainly (stagesOf "batch" [ Relabel("title", batching + "alpha,beta,gamma") ] [ "audit" ]) ]
+
+              match outcomes with
+              | [ Ok outcome ] ->
+                  Expect.equal
+                      (labelIn "title" outcome.Outcome.Store.Tree)
+                      (Some "a,b,c")
+                      "premise: the batch answered every read, in order"
+              | other -> failtestf "premise: one committed run, got %A" other
+
+              Expect.equal
+                  (journal
+                   |> List.filter (fun e -> e.Capability = Durable.EntryReadCapability)
+                   |> List.map (fun e -> e.Step, JournalPhase.tag e.Phase))
+                  [ for step in 0..2 do
+                        yield step, "attempted"
+                        yield step, "completed" ]
+                  "each read at its own ordinal, attempted before answered"
+
+              Expect.equal (Map.find "read:beta" counts) 1 "each read performed once"
+          }
+
+          test "the checked boundary: a breach performs nothing, under either runner" {
+              let breached: Fuaran.Program.Bounded.Invariant<ToyExpr, ToyOp> list =
+                  [ { Name = "never"
+                      Condition = Fuaran.Program.Bounded.InvariantCondition.OverStore(Const(JBool false)) } ]
+
+              let checkedRun (runner: Runner) =
+                  let world = seed ()
+                  let journal = freshJournal ()
+
+                  let outcome, breaches =
+                      match runner with
+                      | Runner.Synchronous ->
+                          Durable.runChecked
+                              witness
+                              breached
+                              (DurableServices.create |> DurableServices.withJournal journal)
+                              "inv"
+                              (scenarioRegistry completing world)
+                              (completing.Ops world.Op)
+                              Fuaran.Compute.DataFrame.noResolve
+                              "node"
+                              readEditAudit
+                              emptyStore
+                      | Runner.Awaited ->
+                          let awaiting = DurableAwait()
+                          let seams = awaitedBy awaiting
+
+                          Durable.runCheckedAsync
+                              awaiting
+                              (AsyncEffectJournal.ofSync journal)
+                              (fun _ -> witness)
+                              breached
+                              DurableServices.create
+                              "inv"
+                              (scenarioRegistry seams world)
+                              (seams.Ops world.Op)
+                              Fuaran.Compute.DataFrame.noResolve
+                              "node"
+                              readEditAudit
+                              emptyStore
+                          |> Async.RunSynchronously
+
+                  outcome, breaches, journal.Read "inv", world.Counts
+
+              let syncOutcome, syncBreaches, syncJournal, syncCounts =
+                  checkedRun Runner.Synchronous
+
+              let outcome, breaches, journal, counts = checkedRun Runner.Awaited
+
+              Expect.equal
+                  (List.map (fun (b: Fuaran.Program.Bounded.InvariantBreach) -> b.Invariant) breaches)
+                  [ "never" ]
+                  "the breach is named"
+
+              Expect.equal breaches syncBreaches "the same breach"
+              Expect.equal (shapeOf (Ok outcome)) (shapeOf (Ok syncOutcome)) "the same outcome"
+              Expect.equal journal syncJournal "the same journal"
+              Expect.isEmpty counts "nothing outside was performed"
+              Expect.equal counts syncCounts "under either runner"
+          }
+
+          test "a denial is delivered once, after the run, whatever the passes" {
+              let denied = ResizeArray<ServerEffectDenial>()
+
+              let runDenied (runner: Runner) =
+                  denied.Clear()
+                  let world = seed ()
+                  let journal = freshJournal ()
+
+                  // The claim's release is awaited on the exit the denial takes,
+                  // so a pass after the denial suspends and the plan is replayed.
+                  let handler =
+                      stagesOf "denied" [ Relabel("title", acting + "claim") ] [ "unregistered" ]
+
+                  let registry seams =
+                      { scenarioRegistry seams world with
+                          OnDenied = denied.Add }
+
+                  match runner with
+                  | Runner.Synchronous ->
+                      Durable.runPlanning
+                          (scenarioWitness completing world)
+                          (DurableServices.create
+                           |> DurableServices.withJournal journal
+                           |> releasingClaim completing world)
+                          "inv"
+                          (registry completing)
+                          (completing.Ops world.Op)
+                          Fuaran.Compute.DataFrame.noResolve
+                          "node"
+                          handler
+                          emptyStore
+                  | Runner.Awaited ->
+                      let awaiting = DurableAwait()
+                      let seams = awaitedBy awaiting
+
+                      Durable.runGuardedAsync
+                          awaiting
+                          (AsyncEffectJournal.ofSync journal)
+                          (scenarioWitness seams world)
+                          (DurableServices.create |> releasingClaim seams world)
+                          "inv"
+                          (registry seams)
+                          (seams.Ops world.Op)
+                          Fuaran.Compute.DataFrame.noResolve
+                          "node"
+                          handler
+                          emptyStore
+                      |> Async.RunSynchronously
+                  |> ignore
+
+                  List.ofSeq denied
+
+              let synchronous = runDenied Runner.Synchronous
+              Expect.equal synchronous.Length 1 "premise: the unregistered call is denied"
+              Expect.equal (runDenied Runner.Awaited) synchronous "the same denials, each once"
+          }
+
+          test "an awaited seam reached outside an async run refuses rather than blocks" {
+              let awaiting = DurableAwait()
+              let read = awaiting.Read(fun () -> async { return Ok(JStr "never") })
+              Expect.throwsT<System.InvalidOperationException> (read >> ignore) "no run holds the seam"
+          }
+
+          test "the async runner refuses a services journal, which it would bypass" {
+              Expect.throwsT<System.ArgumentException>
+                  (fun () ->
+                      Durable.runGuardedAsync
+                          (DurableAwait())
+                          AsyncEffectJournal.none
+                          (fun _ -> witness)
+                          (DurableServices.create |> DurableServices.withJournal (freshJournal ()))
+                          "inv"
+                          (registryOf [])
+                          OpPerformance.InMemory
+                          Fuaran.Compute.DataFrame.noResolve
+                          "node"
+                          readEditAudit
+                          emptyStore
+                      |> Async.RunSynchronously
+                      |> ignore)
+                  "services.Journal must be Journal.none"
+          }
+
+          test "an attempt is on the journal before its act is awaited" {
+              let journal = freshJournal ()
+              let world = seed ()
+              let awaiting = DurableAwait()
+              let seen = ResizeArray<string list>()
+
+              let audit =
+                  awaiting.Perform(fun _ ->
+                      async {
+                          seen.Add(
+                              journal.Read "inv"
+                              |> List.filter (fun e -> e.Step = 3)
+                              |> List.map (fun e -> JournalPhase.tag e.Phase)
+                          )
+
+                          return Ok(JStr "audited")
+                      })
+
+              let outcome =
+                  Durable.runGuardedAsync
+                      awaiting
+                      (AsyncEffectJournal.ofSync journal)
+                      (scenarioWitness (awaitedBy awaiting) world)
+                      DurableServices.create
+                      "inv"
+                      (registryOf [ "audit", audit ])
+                      ((awaitedBy awaiting).Ops world.Op)
+                      Fuaran.Compute.DataFrame.noResolve
+                      "node"
+                      readEditAudit
+                      emptyStore
+                  |> Async.RunSynchronously
+
+              Expect.isTrue outcome.Outcome.Committed "premise: the run commits"
+              Expect.equal (List.ofSeq seen) [ [ "attempted" ] ] "the audit's attempt was durable when it ran"
+          }
+
+          test "a cancellation ends the run where it stands, nothing compensated" {
+              use cancel = new System.Threading.CancellationTokenSource()
+              use entered = new System.Threading.ManualResetEventSlim(false)
+              let journal = freshJournal ()
+              let world = seed ()
+              let awaiting = DurableAwait()
+              let seams = awaitedBy awaiting
+
+              let verify =
+                  awaiting.Perform(fun _ ->
+                      async {
+                          entered.Set()
+                          do! Async.Sleep System.Threading.Timeout.Infinite
+                          return Ok(JStr "never")
+                      })
+
+              let running =
+                  Durable.runGuardedTask
+                      awaiting
+                      (AsyncEffectJournal.ofSync journal)
+                      (scenarioWitness seams world)
+                      (DurableServices.create |> releasingClaim seams world)
+                      "inv"
+                      (registryOf [ "verify", verify; "release", seams.Perform world.Release ])
+                      (seams.Ops world.Op)
+                      Fuaran.Compute.DataFrame.noResolve
+                      "node"
+                      claimVerifyRelease
+                      emptyStore
+                      cancel.Token
+
+              entered.Wait()
+              cancel.Cancel()
+
+              Expect.throwsT<System.AggregateException> (fun () -> running.Wait()) "the run ended on the cancellation"
+              Expect.isTrue running.IsCanceled "as cancelled"
+              Expect.equal (world.Count "release") 0 "nothing was given back"
+
+              Expect.equal
+                  (journal.Read "inv"
+                   |> List.filter (fun e -> e.Step = 3)
+                   |> List.map (fun e -> JournalPhase.tag e.Phase))
+                  [ "attempted" ]
+                  "the interrupted verify reads as attempted"
+          } ]
+
+[<Tests>]
+let asyncRunnerTests = asyncParity

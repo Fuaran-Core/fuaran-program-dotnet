@@ -453,6 +453,68 @@ module DurableServices =
         { services with
             ReinvokeIndeterminate = true }
 
+/// **The awaited seams of an async durable run** (Phase 3089, D101): one per
+/// run, handed to `Durable.runGuardedAsync` and used to build the run's seams.
+///
+/// Each member turns a host's AWAITED act into the synchronous seam the
+/// durable interpreter already takes — a host function, an op performance, an
+/// entry read or a plan act, a refresh, a standing condition, a compensator —
+/// so the registry, the witness and the services are built exactly as for the
+/// synchronous runner, with every combinator that composes onto them. Reached
+/// inside a pass of the async runner, such a seam answers what its act
+/// answered when the runner holds it, and otherwise SUSPENDS the pass: the
+/// runner appends what the pass recorded, awaits the act on no blocked
+/// thread, and replays the pass with the answer held. Reached anywhere else —
+/// under the synchronous runner, or after the run — it refuses with an
+/// `InvalidOperationException`, because the only alternative is to block.
+[<Sealed>]
+type DurableAwait() =
+    let mutable run: DurableReplay.ReplaySession option = None
+
+    member internal _.Bind(session: DurableReplay.ReplaySession) =
+        match run with
+        | Some _ -> invalidOp "this DurableAwait serves a run in progress: one DurableAwait serves one run at a time"
+        | None -> run <- Some session
+
+    member internal _.Unbind() = run <- None
+
+    /// The awaited act's answer inside the run's current step, or the pass's
+    /// suspension until the runner holds it.
+    member _.Await(work: unit -> Async<'T>) : 'T =
+        match run with
+        | Some session -> session.Await work
+        | None ->
+            invalidOp
+                "an awaited seam was reached outside an async durable run: only Durable.runGuardedAsync and its forms answer it"
+
+    /// A host function, or a compensator's performance
+    /// (`DurableServices.compensating`), whose answer is awaited.
+    member this.Perform
+        (performer: Fuaran.Core.JVal -> Async<Result<Fuaran.Core.JVal, string>>)
+        : Fuaran.Core.JVal -> Result<Fuaran.Core.JVal, string> =
+        fun args -> this.Await(fun () -> performer args)
+
+    /// A plan-phase read or act whose answer is awaited — handed to the run's
+    /// recorders (`PlanRecorders.Read`, `Act`, `Refresh`, `ReadMany`) or to
+    /// `Reads`, as the synchronous live read would be.
+    member this.Read(read: unit -> Async<Result<'T, string>>) : unit -> Result<'T, string> = fun () -> this.Await read
+
+    /// A refresh whose performance is awaited.
+    member this.Refresh(target: string, perform: unit -> Async<Result<unit, string>>) : Refresh =
+        { Target = target
+          Perform = fun () -> this.Await perform }
+
+    /// A standing condition whose check is awaited.
+    member this.Condition(name: string, stands: Fuaran.Core.JVal -> Async<bool>) : StandingCondition =
+        { Name = name
+          Stands = fun recorded -> this.Await(fun () -> stands recorded) }
+
+    /// An op performance whose performer is awaited.
+    member this.Performed
+        (perform: OpPrefix<'Node> -> 'Node -> 'Op -> Async<Result<OpReceipt, OpFailure>>)
+        : OpPerformance<'Node, 'Op> =
+        OpPerformance.Performed(fun prefix state op -> this.Await(fun () -> perform prefix state op))
+
 module Durable =
 
     /// The discipline these services amount to — the value the facet derivation
@@ -652,7 +714,13 @@ module Durable =
     /// over the witness this run built and the planned store: its breaches
     /// halt the plan there, so the run performs nothing and rolls back, and
     /// they are returned beside the outcome. `runGuarded` asks nothing.
-    let internal runGuardedAt
+    ///
+    /// The run is one PASS over `session` (Phase 3089, D101): the synchronous
+    /// runner makes one, over a session of its own (`runGuardedAt`); the async
+    /// runner makes as many as its awaited seams suspend, over one stepwise
+    /// session, and every pass is this function.
+    let private runGuardedIn
+        (session: DurableReplay.ReplaySession)
         (boundary: ProgramWitness<'Node, 'Op, 'Walk, 'Position> -> ServerStore<'Node, 'Store> -> InvariantBreach list)
         (witnessOf: PlanRecorders -> ProgramWitness<'Node, 'Op, 'Walk, 'Position>)
         (services: DurableServices)
@@ -667,15 +735,6 @@ module Durable =
         : DurableOutcome<'Node, 'Store, 'Op, 'Effect> * InvariantBreach list
               when 'Position :> IDispatchPosition<'Action, 'Expr, 'Store, 'Effect>
         =
-        let session =
-            DurableReplay.ReplaySession(
-                services.Journal,
-                invocation,
-                services.ReinvokeIndeterminate,
-                services.Retryable,
-                services.Standing
-            )
-
         let wrapAtWith = session.WrapAtWith
         let wrapAt = session.WrapAt
 
@@ -749,7 +808,8 @@ module Durable =
         let journalEntries: EntryBatchReader =
             fun maxDegree reads ->
                 session.Batched(fun () ->
-                    EntryBatchReader.ahead
+                    EntryBatchReader.aheadWith
+                        session.Fetch
                         (session.PerformsAhead EntryReadCapability IdempotencyFacet.Idempotent)
                         journalEntry
                         maxDegree
@@ -1082,7 +1142,9 @@ module Durable =
                     Handler.runPlannedAt (boundary witness) witness journalling performing resolve nodeId handler store
 
                 outcome, breaches
-            with _ ->
+            with
+            | :? DurableReplay.DurableSuspension -> reraise ()
+            | _ ->
                 let owed = compensateOnExit ()
 
                 if owed > 0 && session.Compensated.Count = owed && not session.Complete then
@@ -1157,6 +1219,46 @@ module Durable =
           Compensated = List.ofSeq session.Compensated
           Uncompensated = List.ofSeq session.Uncompensated },
         breaches
+
+    /// The synchronous run: ONE pass over a session of its own.
+    let internal runGuardedAt
+        (boundary: ProgramWitness<'Node, 'Op, 'Walk, 'Position> -> ServerStore<'Node, 'Store> -> InvariantBreach list)
+        (witnessOf: PlanRecorders -> ProgramWitness<'Node, 'Op, 'Walk, 'Position>)
+        (services: DurableServices)
+        (invocation: string)
+        (registry: ServerEffectRegistry)
+        (performance: OpPerformance<'Node, 'Op>)
+        (opRefusal: unit -> string option)
+        (resolve: string -> Result<Fuaran.Core.Table, Fuaran.Compute.EvalError>)
+        (nodeId: string)
+        (handler: Handler<'Action, 'Op>)
+        (store: ServerStore<'Node, 'Store>)
+        : DurableOutcome<'Node, 'Store, 'Op, 'Effect> * InvariantBreach list
+              when 'Position :> IDispatchPosition<'Action, 'Expr, 'Store, 'Effect>
+        =
+        let session =
+            DurableReplay.ReplaySession(
+                services.Journal,
+                invocation,
+                services.ReinvokeIndeterminate,
+                services.Retryable,
+                services.Standing,
+                false
+            )
+
+        runGuardedIn
+            session
+            boundary
+            witnessOf
+            services
+            invocation
+            registry
+            performance
+            opRefusal
+            resolve
+            nodeId
+            handler
+            store
 
     /// `runGuardedAt` with nothing asked at the phase boundary: the run every
     /// durable entry point made before Phase 2970, unchanged.
@@ -1375,6 +1477,328 @@ module Durable =
         (store: ServerStore<'Node, 'Store>)
         : DurableOutcome<'Node, 'Store, 'Op, 'Effect> =
         runWith witness services invocation registry OpPerformance.InMemory resolve nodeId handler store
+
+    /// What every work item of one suspension answered, awaited together, up
+    /// to the suspension's degree at once, in the order the work was named. An
+    /// exception the work threw is its answer, thrown where the seam is reached
+    /// again; a cancellation is not an answer and ends the run where it stands.
+    let private awaitAll
+        (suspension: DurableReplay.DurableSuspension)
+        : Async<(DurableReplay.AwaitKey * Choice<obj, System.Runtime.ExceptionServices.ExceptionDispatchInfo>) list> =
+        let answering (key: DurableReplay.AwaitKey, work: Async<obj>) =
+            async {
+                try
+                    let! answer = work
+                    return key, Choice1Of2 answer
+                with error when not (error :? System.OperationCanceledException) ->
+                    return key, Choice2Of2(System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture error)
+            }
+
+        match suspension.Work with
+        | [ one ] ->
+            async {
+                let! answered = answering one
+                return [ answered ]
+            }
+        | work ->
+            async {
+                let! answered = Async.Parallel(work |> List.map answering, max 1 suspension.Degree)
+                return List.ofArray answered
+            }
+
+    /// **The async run** (Phase 3089, D101): `runGuardedAt`, PASS by pass,
+    /// over one stepwise session, with every record a pass writes appended
+    /// through `journal` before anything outside is awaited.
+    ///
+    /// A pass is the synchronous run — the same plan, gate, staging, ordering,
+    /// replay wrapper and exit — reaching its seams through `awaiting`. Where
+    /// one suspends, the pass's records are appended (so the step's
+    /// `Attempted` record is durable first), the work is awaited, and the next
+    /// pass replays: every step a pass decided answers as decided and records
+    /// nothing, and the suspended step is finished, never attempted again. So
+    /// the journal holds the records, in the order, the synchronous run over
+    /// the same answers writes. The denials a pass fires are held and the last
+    /// pass's delivered when the run ends, so each is delivered once.
+    let internal runGuardedAsyncAt
+        (boundary: ProgramWitness<'Node, 'Op, 'Walk, 'Position> -> ServerStore<'Node, 'Store> -> InvariantBreach list)
+        (awaiting: DurableAwait)
+        (journal: AsyncEffectJournal)
+        (witnessOf: PlanRecorders -> ProgramWitness<'Node, 'Op, 'Walk, 'Position>)
+        (services: DurableServices)
+        (invocation: string)
+        (registry: ServerEffectRegistry)
+        (performance: OpPerformance<'Node, 'Op>)
+        (opRefusal: unit -> string option)
+        (resolve: string -> Result<Fuaran.Core.Table, Fuaran.Compute.EvalError>)
+        (nodeId: string)
+        (handler: Handler<'Action, 'Op>)
+        (store: ServerStore<'Node, 'Store>)
+        : Async<DurableOutcome<'Node, 'Store, 'Op, 'Effect> * InvariantBreach list>
+              when 'Position :> IDispatchPosition<'Action, 'Expr, 'Store, 'Effect>
+        =
+        async {
+            if not (obj.ReferenceEquals(services.Journal, Journal.none)) then
+                invalidArg
+                    (nameof services)
+                    "the async durable runner journals through its AsyncEffectJournal: services.Journal must be Journal.none"
+
+            let! recorded = journal.Read invocation
+            let appended = ResizeArray<JournalEntry>(recorded)
+            let written = ResizeArray<JournalEntry>()
+
+            let passJournal: EffectJournal =
+                { EffectJournal.Append = written.Add
+                  Read =
+                    fun asked ->
+                        if asked = invocation then
+                            List.ofSeq (Seq.append appended written)
+                        else
+                            []
+                  SurvivesRestart = journal.SurvivesRestart }
+                |> Journal.withAppendBatch written.AddRange
+
+            let flush () =
+                async {
+                    if written.Count > 0 then
+                        let entries = List.ofSeq written
+                        do! journal.AppendBatch entries
+                        appended.AddRange entries
+                        written.Clear()
+                }
+
+            let denials = ResizeArray<ServerEffectDenial>()
+
+            let deliver () =
+                for denial in denials do
+                    registry.OnDenied denial
+
+            let passServices = { services with Journal = passJournal }
+            let passRegistry = { registry with OnDenied = denials.Add }
+
+            let session =
+                DurableReplay.ReplaySession(
+                    passJournal,
+                    invocation,
+                    services.ReinvokeIndeterminate,
+                    services.Retryable,
+                    services.Standing,
+                    true
+                )
+
+            awaiting.Bind session
+
+            try
+                let rec pass () =
+                    async {
+                        session.BeginPass()
+                        denials.Clear()
+
+                        let ended =
+                            try
+                                Choice1Of3(
+                                    runGuardedIn
+                                        session
+                                        boundary
+                                        witnessOf
+                                        passServices
+                                        invocation
+                                        passRegistry
+                                        performance
+                                        opRefusal
+                                        resolve
+                                        nodeId
+                                        handler
+                                        store
+                                )
+                            with
+                            | :? DurableReplay.DurableSuspension as suspension -> Choice2Of3 suspension
+                            | error -> Choice3Of3(System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture error)
+
+                        match ended with
+                        | Choice2Of3 suspension ->
+                            do! flush ()
+                            let! answered = awaitAll suspension
+                            session.Resume answered
+                            return! pass ()
+                        | _ when session.Suspended ->
+                            return
+                                invalidOp
+                                    "an awaited seam's suspension was caught inside the plan: a witness or performer must let it pass"
+                        | Choice1Of3 ran ->
+                            do! flush ()
+                            deliver ()
+                            return ran
+                        | Choice3Of3 thrown ->
+                            do! flush ()
+                            deliver ()
+                            thrown.Throw()
+                            return Unchecked.defaultof<_>
+                    }
+
+                return! pass ()
+            finally
+                awaiting.Unbind()
+        }
+
+    /// **Run one handler under deterministic replay, awaiting its seams**
+    /// (Phase 3089, D101) — `runPlanning`'s run for a host bound by an
+    /// `Async` or `Task` boundary. `journal` is the run's journal, read once
+    /// at entry and appended to before every awaited act, so `services.Journal`
+    /// is left `Journal.none` (any other is refused); `awaiting` is the run's
+    /// own, and every seam that reaches outside — the registry's host
+    /// functions, the op performance, the plan's reads, acts and refreshes,
+    /// the standing conditions and the compensators — may be built over it.
+    /// A seam built without it is called as the synchronous runner calls it.
+    ///
+    /// The run is the synchronous one, pass by pass: the outcome, and the
+    /// journal's records in their order, are what `runPlanning` produces from
+    /// the same answers — the parity is structural, not maintained twice. Each
+    /// awaited answer costs a replay of the plan up to it, which is the price
+    /// of not forking the fold. `witnessOf` is called once per pass, so a
+    /// witness reads the world only through the recorders it is handed. A batch
+    /// read (`PlanRecorders.ReadMany`) awaits the reads it performs together,
+    /// up to its degree at once, and blocks no thread.
+    let runGuardedAsync
+        (awaiting: DurableAwait)
+        (journal: AsyncEffectJournal)
+        (witnessOf: PlanRecorders -> ProgramWitness<'Node, 'Op, 'Walk, 'Position>)
+        (services: DurableServices)
+        (invocation: string)
+        (registry: ServerEffectRegistry)
+        (performance: OpPerformance<'Node, 'Op>)
+        (resolve: string -> Result<Fuaran.Core.Table, Fuaran.Compute.EvalError>)
+        (nodeId: string)
+        (handler: Handler<'Action, 'Op>)
+        (store: ServerStore<'Node, 'Store>)
+        : Async<DurableOutcome<'Node, 'Store, 'Op, 'Effect>>
+              when 'Position :> IDispatchPosition<'Action, 'Expr, 'Store, 'Effect>
+        =
+        async {
+            let! outcome, _ =
+                runGuardedAsyncAt
+                    (fun _ _ -> [])
+                    awaiting
+                    journal
+                    witnessOf
+                    services
+                    invocation
+                    registry
+                    performance
+                    (fun () -> None)
+                    resolve
+                    nodeId
+                    handler
+                    store
+
+            return outcome
+        }
+
+    /// **`runGuardedAsync`, with the program's declared invariants checked at
+    /// the durable boundary** — `runChecked`'s check (Phase 2970, D90), reached
+    /// on every pass at the same phase boundary, so a breach performs nothing
+    /// and is returned beside the outcome. With nothing declared it is
+    /// `runGuardedAsync`.
+    let runCheckedAsync
+        (awaiting: DurableAwait)
+        (journal: AsyncEffectJournal)
+        (witnessOf: PlanRecorders -> ProgramWitness<'Node, 'Op, 'Walk, 'Position>)
+        (invariants: Invariant<'Expr, 'Op> list)
+        (services: DurableServices)
+        (invocation: string)
+        (registry: ServerEffectRegistry)
+        (performance: OpPerformance<'Node, 'Op>)
+        (resolve: string -> Result<Fuaran.Core.Table, Fuaran.Compute.EvalError>)
+        (nodeId: string)
+        (handler: Handler<'Action, 'Op>)
+        (store: ServerStore<'Node, 'Store>)
+        : Async<DurableOutcome<'Node, 'Store, 'Op, 'Effect> * InvariantBreach list>
+              when 'Position :> IDispatchPosition<'Action, 'Expr, 'Store, 'Effect>
+        =
+        runGuardedAsyncAt
+            (boundaryOf invariants)
+            awaiting
+            journal
+            witnessOf
+            services
+            invocation
+            registry
+            performance
+            (fun () -> None)
+            resolve
+            nodeId
+            handler
+            store
+
+    /// `runGuardedAsync` as a `Task`, started on the thread pool under
+    /// `cancellation`. A cancellation ends the run where it stands, as a
+    /// process that stopped: nothing more is performed or compensated, and a
+    /// step it interrupted reads as attempted on resume.
+    let runGuardedTask
+        (awaiting: DurableAwait)
+        (journal: AsyncEffectJournal)
+        (witnessOf: PlanRecorders -> ProgramWitness<'Node, 'Op, 'Walk, 'Position>)
+        (services: DurableServices)
+        (invocation: string)
+        (registry: ServerEffectRegistry)
+        (performance: OpPerformance<'Node, 'Op>)
+        (resolve: string -> Result<Fuaran.Core.Table, Fuaran.Compute.EvalError>)
+        (nodeId: string)
+        (handler: Handler<'Action, 'Op>)
+        (store: ServerStore<'Node, 'Store>)
+        (cancellation: System.Threading.CancellationToken)
+        : System.Threading.Tasks.Task<DurableOutcome<'Node, 'Store, 'Op, 'Effect>>
+              when 'Position :> IDispatchPosition<'Action, 'Expr, 'Store, 'Effect>
+        =
+        Async.StartAsTask(
+            runGuardedAsync
+                awaiting
+                journal
+                witnessOf
+                services
+                invocation
+                registry
+                performance
+                resolve
+                nodeId
+                handler
+                store,
+            cancellationToken = cancellation
+        )
+
+    /// `runCheckedAsync` as a `Task`, on `runGuardedTask`'s terms.
+    let runCheckedTask
+        (awaiting: DurableAwait)
+        (journal: AsyncEffectJournal)
+        (witnessOf: PlanRecorders -> ProgramWitness<'Node, 'Op, 'Walk, 'Position>)
+        (invariants: Invariant<'Expr, 'Op> list)
+        (services: DurableServices)
+        (invocation: string)
+        (registry: ServerEffectRegistry)
+        (performance: OpPerformance<'Node, 'Op>)
+        (resolve: string -> Result<Fuaran.Core.Table, Fuaran.Compute.EvalError>)
+        (nodeId: string)
+        (handler: Handler<'Action, 'Op>)
+        (store: ServerStore<'Node, 'Store>)
+        (cancellation: System.Threading.CancellationToken)
+        : System.Threading.Tasks.Task<DurableOutcome<'Node, 'Store, 'Op, 'Effect> * InvariantBreach list>
+              when 'Position :> IDispatchPosition<'Action, 'Expr, 'Store, 'Effect>
+        =
+        Async.StartAsTask(
+            runCheckedAsync
+                awaiting
+                journal
+                witnessOf
+                invariants
+                services
+                invocation
+                registry
+                performance
+                resolve
+                nodeId
+                handler
+                store,
+            cancellationToken = cancellation
+        )
 
     /// The durable handler run an arm answers with, checked at the phase
     /// boundary `boundary` asks (Phase 3018; `fun _ _ -> []` asks nothing).
