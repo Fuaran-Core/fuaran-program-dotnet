@@ -50,7 +50,7 @@ first sweep.
 | `integer-only` | profile, **PROPOSED** | 1 | `toy` |
 <!-- /witness-coverage -->
 
-## 0.19.0 — DRAFT (untagged) — an indeterminate step can be reconciled by the host (Phase 2904), and what rode the draft (Phases 2905, 2906, 2829, 2830, 2831, 2832, 2834, 2579, 2852, 2853, 2924, 2970, 2973)
+## 0.19.0 — DRAFT (untagged) — an indeterminate step can be reconciled by the host (Phase 2904), and what rode the draft (Phases 2905, 2906, 2829, 2830, 2831, 2832, 2834, 2579, 2852, 2853, 2924, 2970, 2973, 3070)
 
 **Class: breaking.** `v0.18.0` is tagged, so the change opens 0.19.0; the slot is a DRAFT, and tagging `v0.19.0` is
 the release gesture, a separate recorded act. The surface guard over `Fuaran.Program.Server` reports one
@@ -576,6 +576,31 @@ not move. `DECISIONS.md` D92 records the ruling.
 
 **What did not move.** `HandlerOutline`, `outlineOf`, `outline`, `render`, `reach`, the invariant vocabulary, the
 witnesses, the program wire and every `.fst`.
+
+### Rides the draft: `EffectJournal.AppendBatch` with single-fsync flush (Phase 3070)
+
+**Class: additive — rides `0.19.0`**, whose class is already breaking, so the slot does not advance. Adds the
+`EffectJournal.AppendBatch` member and `Journal.withAppendBatch` helper on `Fuaran.Program.Server`; no stored record
+field is added to `EffectJournal`, no existing member changes signature, and `Fuaran.Program.Bounded` does not move.
+`DECISIONS.md` D97 records the design and measurements.
+
+**What a consumer gains.**
+
+- **`EffectJournal.AppendBatch : JournalEntry list -> unit`** — appends a batch of journal entries in order. On
+  `JournalStore.file`, a single-invocation batch executes under one process hold (`holdingWith`), one `FileStream`
+  open, torn-tail truncation before the first line, pooled UTF-8 buffer serialization with continuous per-line SHA-256
+  hash chaining, one write, and one `Flush(true)`. Empty batches are a zero-I/O no-op.
+- **`Journal.withAppendBatch : (JournalEntry list -> unit) -> EffectJournal -> EffectJournal`** — attaches a native
+  batch writer to a fresh `EffectJournal` copy without mutating the original reference; `Journal.declaringDurable`
+  preserves it, while custom 3-field `EffectJournal` literals and `{ inner with Append = ... }` wrappers fall back
+  automatically to calling `Append` on each entry in order.
+
+**What a consumer pays.** Nothing: existing 3-field `EffectJournal` record literals, `{ inner with Append = ... }`
+wrappers, and on-disk hash-chained JSONL journal files remain byte-for-byte compatible.
+
+**What did not move.** `EffectJournal`'s stored record fields (`Append`, `Read`, `SurvivesRestart`), `JournalStore.file`
+on-disk `<hex64>\t<json>\n` line format and crash/tamper-recovery semantics, `Close`/`Release` semantics, the program
+wire, and every `.fst`.
 
 ## 0.18.0 — the query-schema check asks the evaluator package's schema walk (fuaran#2878)
 

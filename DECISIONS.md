@@ -7680,3 +7680,67 @@ every MSBuild property verbatim.
 **Class.** Non-breaking internal refactor and performance optimisation (`JournalIndex`, `DemandedParser`, `DurableReplay`
 and `DurableCompensation` are `internal`; all public types, modules, literals and signatures keep their exact names and
 shapes). Rides the open draft slot `0.19.0`; `<Version>` does not move.
+
+## D97 — `EffectJournal.AppendBatch` with single-open, pooled-buffer, hash-chained, single-`Flush(true)` persistence in `JournalStore.file` (2026-12-11)
+
+**2026-12-11. Phase 3070.**
+
+**Context.** Before this change, `JournalStore.file` (`src/Fuaran.Program.Server/JournalStore.fs`, extracted from
+`Journal.fs` by Phase 3042 / D96) opened a fresh `FileStream(..., FileOptions.WriteThrough)`, trimmed any torn tail,
+read the tail hash, wrote one `<hex64>\t<json>\n` hash-chained line (Phase 3039 / D95), and called `stream.Flush(true)`
+on every `Journal.Append`. A buffered durable host flushing `K` buffered entries before its first performing step paid
+`K` exclusive lock acquisitions, `K` `FileStream` opens, and `K` disk fsyncs.
+
+**Premise check at take (`7ad6fe5`):**
+- **File location (sharpened):** `JournalStore.file` moved from `Journal.fs` to `src/Fuaran.Program.Server/JournalStore.fs`
+  under Phase 3042 (D96); `EffectJournal` remains in `src/Fuaran.Program.Server/Journal.fs:162-173`.
+- **On-disk format (sharpened):** Phase 3039 (D95) added run-scoped per-line SHA-256 hash chaining (`<hex64>\t<json>\n`
+  from `genesisHash run`), so `AppendBatch` must chain `prevHash` continuously across entries in memory so every byte on
+  disk matches sequential `Append`.
+- **Additive compatibility (held):** External hosts (including `Fuaran-Roadmap`'s `Perform.fs`) construct `EffectJournal`
+  via 3-field record literals `{ Append = ...; Read = ...; SurvivesRestart = ... }` and tests wrap journals with
+  `{ inner with Append = ... }`.
+
+**Decision.**
+1. **Additive `EffectJournal.AppendBatch` member + `Journal.withAppendBatch` (`Journal.fs`).**
+   - `EffectJournal` keeps its three stored record fields (`Append`, `Read`, `SurvivesRestart`) unchanged and exposes
+     `member this.AppendBatch: JournalEntry list -> unit`.
+   - Native batch writers are attached via `Journal.withAppendBatch (appendBatch: JournalEntry list -> unit) (journal: EffectJournal)`
+     into an internal `ConditionalWeakTable<obj, JournalEntry list -> unit>` on a freshly allocated record copy (never
+     mutating an existing reference). `Journal.declaringDurable` propagates any attached batch writer; `Journal.none`
+     attaches `ignore`; `Journal.over` (`inMemory`) attaches `entries.AddRange`.
+   - Any custom 3-field `EffectJournal` literal — and any `{ inner with Append = ... }` wrapper — is absent from the
+     table and automatically falls back to `entries |> List.iter this.Append`, preserving 100% source/binary
+     compatibility and guaranteeing that overridden `Append` interceptors are never bypassed.
+2. **Single-open, pooled-buffer, single-`Flush(true)` batch write (`JournalStore.fs`).**
+   - `JournalStore.fileWithObserver` (internal, backing `fileWithBounds` and `file`) routes both `Append` (as a
+     single-entry batch) and `AppendBatch` through one shared `appendBatchHeld` implementation, guaranteeing
+     byte-for-byte identity by construction.
+   - An empty batch `[]` is a complete no-op (zero holds, zero directory creation, zero opens, zero flushes).
+   - A single-invocation batch acquires `holdingWith` once, opens `FileStream(..., FileOptions.WriteThrough)` once,
+     truncates any torn tail before the first line of the batch, verifies and reads the tail hash (or `genesisHash run`
+     if empty, failing closed with `InvalidDataException` on a tampered tail), serializes all entries into one
+     `ArrayPool<byte>.Shared` buffer while advancing `prevHash` per line, issues one `stream.Write` (splitting only if a
+     pathological batch would exceed `Int32.MaxValue` bytes), calls `stream.Flush true` once, and returns the buffer in
+     `finally`.
+   - Multi-invocation batches split into maximal contiguous spans per invocation so cross-invocation chronological order
+     and per-run refusal semantics (`RunHeld`, `RunReleased`) match sequential `Append`.
+3. **Verification, timings and proof status.**
+   - **Deterministic I/O count + falsifier (`JournalStoreProcessTests.fs`):** `JournalStore.fileWithObserver` pins
+     100-entry `AppendBatch` at `opens = 1, writes = 1, flushes = 1` vs `100 / 100 / 100` for sequential `Append` with
+     byte-identical on-disk files; the `{ inner with Append = ... }` wrapper falsifier records `opens = 10, flushes = 10`
+     and 10 intercepted calls on a 10-entry batch.
+   - **Measured NTFS disk-fsync speedup (`bench-append-batch.fsx`, alternating sequential-first and batch-first,
+     byte-identical on disk):**
+     - N = 25 (5,904 B): `35.50 ms -> 1.52 ms` (23.4x seq-first) / `29.14 ms -> 2.20 ms` (13.3x batch-first)
+     - N = 100 (23,154 B): `155.84 ms -> 2.61 ms` (59.7x seq-first) / `159.67 ms -> 3.02 ms` (52.9x batch-first)
+     - N = 250 (57,804 B): `329.40 ms -> 3.70 ms` (89.1x seq-first) / `319.13 ms -> 3.35 ms` (95.2x batch-first)
+   - **F\* proofs (`proofs/check.ps1 -Runs 3`, pinned F\* `v2026.09.06` / Z3 `4.13.3`):** `PROOF LEG GREEN` — 3 cold
+     runs with `--quake 3` over all 5 models (`BoundedFold`, `Budget`, `Staging`, `EffectGate`, `Undo`), all extractions
+     byte-identical to committed `proofs/oracle/*.fs`, all 171 differential oracle cases green, and release asset sha256
+     (`40cf38c5e55b3e4071ca6fe3e8de7206e419edb623bf31865032ab4343e0a787`) identical to `asset.json`. Zero changes to
+     `Staging.fst`.
+
+**Class.** Additive (`EffectJournal.AppendBatch` member and `Journal.withAppendBatch` function; no record fields added,
+no existing members retyped, on-disk journal format unchanged). Rides the open draft slot `0.19.0`; `<Version>` does
+not move.
