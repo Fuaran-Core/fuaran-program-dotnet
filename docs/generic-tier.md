@@ -1124,8 +1124,11 @@ specification** (Phase 1978). `conformance/demanded-effect-projection.json` pair
 what this tier's pinned reader makes of it, so a reader in another repository can certify without a
 package dependency. The specification does not spell the demanded document, so its forward coupling
 does not reach these vectors, and regenerating them changes this repository alone. They were stale for
-two versions because the script that wrote them ran in no gate. The corpus is now
-`DemandedCorpus.emit` in the server suite, and `tools/emit-demanded-conformance.fsx` wraps it.
+two versions because the script that wrote them ran in no gate. The corpus is now written by the UI
+tier's server suite in the `fuaran-dotnet` repository (`DemandedCorpus.emit`, wrapped by
+`src/Fuaran.UI.Program.Server.Tests/emit-demanded-conformance.fsx`), which is its one writer
+(`DECISIONS.md` D32 item 4 and D102). The file here is the canonical copy, and `DemandedCorpusReadTests`
+holds every vector's recorded reading to this repository's own decoder.
 
 **Phase 1982 moved neither the specification nor the document's version.** The handler outcome's
 flow decisions (B3) are a host-side member of `HandlerOutcome` that `HandlerReport` does not carry,

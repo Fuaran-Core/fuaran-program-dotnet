@@ -8093,3 +8093,33 @@ the records the synchronous run writes, which is what the byte-identity tests wi
 `DurableAwait`, and `Durable.runGuardedAsync`, `runCheckedAsync`, `runGuardedTask` and `runCheckedTask`. Rides the
 `0.20.0` draft, already breaking since D100: the slot does not advance and its class does not move. No existing
 member, record field, union case, the journal's records and stored form, the program wire or any `.fst` moves.
+
+## D102 — The demanded corpus has one writer, the UI tier's emitter: a version move here edits the copy to that emitter's bytes and leaves `generator` alone (2026-12-11)
+
+**2026-12-11. A ruling; no phase.**
+
+**Context.** D32 item 4 moved the corpus's emitter to the UI tier's repository (`fuaran-dotnet`,
+`src/Fuaran.UI.Program.Server.Tests/emit-demanded-conformance.fsx`) and kept the canonical file here, beside the
+codec that is its authority. A document-version move lands here first, so this copy has been edited by hand at such
+moves, to the bytes the emitter writes once that tier adopts the release. On 2026-12-05 the copy's `generator` member
+was changed to say the file is hand-maintained here, while the UI tier's copy declaration still named its emitter
+as the writer. At `v0.20.0` the two files agreed in every vector and differed in that one member, so the byte
+comparison the declaration asks for could not pass, and two repositories each claimed to write one file.
+
+**Decision.** The UI tier's emitter is the file's one writer. `generator` names it, and this copy is byte-identical
+to the emitter's output whenever the two sit at the same document version. A version move that lands here before
+the UI tier adopts it still edits this copy by hand, to exactly the bytes the emitter will write, and leaves
+`generator` unchanged: the edit anticipates the writer and does not replace it. The UI tier re-emits at its raise
+and the two files are compared byte for byte. A difference then is a defect in whichever side departed from the
+encoder's bytes.
+
+**Rejected.**
+
+- *This repository as the writer.* Two of the vectors are harvests of a UI program, which nothing here can produce
+  (D32 item 4), so a hand-kept file could only ever be checked against the emitter's output.
+- *A member that names no writer.* It hides the question the copy declaration exists to answer.
+
+**What moved.** `conformance/demanded-effect-projection.json`'s `generator` member names the emitter again, and the
+file is the emitter's output at version 16, byte for byte. `docs/generic-tier.md` §6's paragraph on these vectors
+named a script this repository no longer holds, and now names the writer. No vector, reading, document version,
+public member or `.fst` moves, and no package's contents change.
