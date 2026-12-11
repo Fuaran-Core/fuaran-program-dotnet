@@ -159,6 +159,16 @@ type JournalEntry =
 /// restart, and a placement that assumed otherwise would publish a guarantee its
 /// substrate does not provide. It defaults to `false` everywhere in this file;
 /// claiming it is a deliberate act.
+/// Process-wide weak table attaching native batch-append writers to specific
+/// `EffectJournal` instances (Phase 3070, D97). Keeping the hook off the
+/// record's stored fields preserves the three-field record layout so external
+/// literals and `{ inner with Append = ... }` wrappers remain source- and
+/// binary-compatible, and any wrapper overriding `Append` automatically falls
+/// back to calling its own `Append` per entry.
+module internal EffectJournalBatch =
+    let writers =
+        System.Runtime.CompilerServices.ConditionalWeakTable<obj, JournalEntry list -> unit>()
+
 type EffectJournal =
     {
         /// Append one record. Append-only: nothing in this placement ever edits
@@ -171,6 +181,16 @@ type EffectJournal =
         /// host's claim; nothing here can check it.
         SurvivesRestart: bool
     }
+
+    /// Append a batch of records in order (Phase 3070, D97). Stores that attach
+    /// a native batch writer via `Journal.withAppendBatch` (such as
+    /// `JournalStore.file`) persist the whole batch under one lock acquisition,
+    /// one file open, and one fsync; custom and wrapped journals fall back to
+    /// calling `Append` on each entry in order.
+    member this.AppendBatch: JournalEntry list -> unit =
+        match EffectJournalBatch.writers.TryGetValue(box this) with
+        | true, appendBatch -> appendBatch
+        | false, _ -> fun entries -> entries |> List.iter this.Append
 
 module JournalPhase =
 
@@ -253,6 +273,19 @@ module internal JournalWire =
 
 module Journal =
 
+    /// Attach a native `AppendBatch` implementation to `journal` (Phase 3070,
+    /// D97), returning a fresh `EffectJournal` instance so existing references
+    /// are never mutated. `appendBatch` must be observationally equivalent to
+    /// calling `journal.Append` on each entry in order, and a no-op on `[]`.
+    let withAppendBatch (appendBatch: JournalEntry list -> unit) (journal: EffectJournal) : EffectJournal =
+        let copy =
+            { Append = journal.Append
+              Read = journal.Read
+              SurvivesRestart = journal.SurvivesRestart }
+
+        EffectJournalBatch.writers.Add(box copy, appendBatch)
+        copy
+
     /// A journal that records nothing and remembers nothing.
     ///
     /// Named rather than implied, because it is a legitimate configuration with
@@ -265,6 +298,7 @@ module Journal =
         { Append = ignore
           Read = fun _ -> []
           SurvivesRestart = false }
+        |> withAppendBatch ignore
 
     /// The in-memory journal over `entries` — `inMemory`'s storage, named so
     /// the in-memory journal STORE (Phase 2589) can retire a run from the same
@@ -273,6 +307,7 @@ module Journal =
         { Append = entries.Add
           Read = fun invocation -> entries |> Seq.filter (fun e -> e.Invocation = invocation) |> List.ofSeq
           SurvivesRestart = false }
+        |> withAppendBatch entries.AddRange
 
     /// An in-memory reference journal.
     ///
@@ -288,8 +323,15 @@ module Journal =
     ///
     /// The one way to set the flag, and it takes a whole journal rather than a
     /// boolean at a call site, so the claim is attached to the storage it is
-    /// about.
-    let declaringDurable (journal: EffectJournal) : EffectJournal = { journal with SurvivesRestart = true }
+    /// about. Preserves any `AppendBatch` writer attached via `withAppendBatch`.
+    let declaringDurable (journal: EffectJournal) : EffectJournal =
+        let copy = { journal with SurvivesRestart = true }
+
+        match EffectJournalBatch.writers.TryGetValue(box journal) with
+        | true, appendBatch -> EffectJournalBatch.writers.Add(box copy, appendBatch)
+        | false, _ -> ()
+
+        copy
 
     /// The ordinal reserved for the INVOCATION itself rather than for one of its
     /// steps.

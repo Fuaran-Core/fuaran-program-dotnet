@@ -656,61 +656,167 @@ module JournalStore =
 
         found
 
-    /// File store with explicit cache bounds (internal so tests can pin the
-    /// bounds without opening thousands of OS handles).
-    let internal fileWithBounds (maxHeld: int) (maxReleased: int) (directory: string) : JournalStore =
+    /// Internal write-path observer for deterministic open/write/flush counting
+    /// in tests (Phase 3070, D97).
+    type internal FileAppendObserver =
+        { OnOpen: unit -> unit
+          OnWrite: int -> unit
+          OnFlush: unit -> unit }
+
+    let private noObserver: FileAppendObserver =
+        { OnOpen = ignore
+          OnWrite = ignore
+          OnFlush = ignore }
+
+    /// File store with explicit cache bounds and write-path observer (internal
+    /// so tests can pin cache bounds and single-open/single-fsync batching
+    /// without opening thousands of OS handles or relying on wall-clock timing).
+    let internal fileWithObserver
+        (maxHeld: int)
+        (maxReleased: int)
+        (observer: FileAppendObserver)
+        (directory: string)
+        : JournalStore =
         let newline = byte '\n'
+
+        // Append a non-empty batch for one run under a hold the caller took:
+        // one FileStream open, torn-tail truncation before the first line,
+        // pooled UTF-8 buffer serialization with continuous SHA-256 chaining,
+        // one write (unless a pathological batch exceeds Int32.MaxValue bytes),
+        // and one `Flush(true)`.
+        let appendBatchHeld (run: string) (entries: JournalEntry list) =
+            if not (List.isEmpty entries) then
+                let path = fileOf directory run
+
+                use stream =
+                    new System.IO.FileStream(
+                        path,
+                        System.IO.FileMode.OpenOrCreate,
+                        System.IO.FileAccess.ReadWrite,
+                        System.IO.FileShare.Read,
+                        4096,
+                        System.IO.FileOptions.WriteThrough
+                    )
+
+                observer.OnOpen()
+
+                // A final line with no newline is an append a kill interrupted:
+                // never acknowledged, so it is cut off before this batch lands.
+                if stream.Length > 0L then
+                    stream.Seek(-1L, System.IO.SeekOrigin.End) |> ignore
+
+                    if stream.ReadByte() <> int newline then
+                        let lastNl = lastNewlineBefore stream stream.Length
+                        stream.SetLength(lastNl + 1L)
+
+                let mutable prevHash =
+                    if stream.Length = 0L then
+                        genesisHash run
+                    else
+                        let prevNl = lastNewlineBefore stream (stream.Length - 1L)
+                        let lineStart = prevNl + 1L
+                        let lineLen = stream.Length - 1L - lineStart
+
+                        if lineLen < 66L || lineLen > int64 System.Int32.MaxValue then
+                            raise (
+                                System.IO.InvalidDataException(
+                                    sprintf "the journal store at %s has a damaged tail record" path
+                                )
+                            )
+
+                        let bytes = Array.zeroCreate<byte> (int lineLen)
+                        stream.Seek(lineStart, System.IO.SeekOrigin.Begin) |> ignore
+                        stream.ReadExactly(bytes, 0, bytes.Length)
+                        let lastLine = System.Text.Encoding.UTF8.GetString bytes
+                        splitIntegrityLine path 0 lastLine |> fst
+
+                let pool = System.Buffers.ArrayPool<byte>.Shared
+                let utf8 = System.Text.Encoding.UTF8
+                let mutable buf = pool.Rent 4096
+                let mutable pos = 0
+
+                let ensureCapacity (needed: int) =
+                    let required = pos + needed
+
+                    if required > buf.Length then
+                        let mutable nextSize = buf.Length
+
+                        while nextSize < required do
+                            nextSize <-
+                                if nextSize <= System.Int32.MaxValue / 2 then
+                                    nextSize * 2
+                                else
+                                    required
+
+                        let bigger = pool.Rent nextSize
+                        System.Buffer.BlockCopy(buf, 0, bigger, 0, pos)
+                        pool.Return buf
+                        buf <- bigger
+
+                try
+                    stream.Seek(0L, System.IO.SeekOrigin.End) |> ignore
+
+                    for entry in entries do
+                        let payload = Journal.render entry
+                        let digest = chainHash prevHash payload
+                        let payloadBytes = utf8.GetByteCount payload
+                        let lineBytes = 64 + 1 + payloadBytes + 1
+
+                        if pos > 0 && int64 pos + int64 lineBytes > int64 System.Int32.MaxValue then
+                            stream.Write(buf, 0, pos)
+                            observer.OnWrite pos
+                            pos <- 0
+
+                        ensureCapacity lineBytes
+                        let digestLen = utf8.GetBytes(digest, 0, digest.Length, buf, pos)
+                        pos <- pos + digestLen
+                        buf[pos] <- byte '\t'
+                        pos <- pos + 1
+                        let writtenPayload = utf8.GetBytes(payload, 0, payload.Length, buf, pos)
+                        pos <- pos + writtenPayload
+                        buf[pos] <- newline
+                        pos <- pos + 1
+                        prevHash <- digest
+
+                    if pos > 0 then
+                        stream.Write(buf, 0, pos)
+                        observer.OnWrite pos
+
+                    stream.Flush true
+                    observer.OnFlush()
+                finally
+                    pool.Return buf
 
         // The run's journal, appended to and read under a hold the caller took.
         let appendHeld (entry: JournalEntry) =
-            let path = fileOf directory entry.Invocation
+            appendBatchHeld entry.Invocation [ entry ]
 
-            use stream =
-                new System.IO.FileStream(
-                    path,
-                    System.IO.FileMode.OpenOrCreate,
-                    System.IO.FileAccess.ReadWrite,
-                    System.IO.FileShare.Read,
-                    4096,
-                    System.IO.FileOptions.WriteThrough
-                )
+        let appendBatch (entries: JournalEntry list) =
+            match entries with
+            | [] -> ()
+            | first :: rest ->
+                let run = first.Invocation
 
-            // A final line with no newline is an append a kill interrupted:
-            // never acknowledged, so it is cut off before this one lands.
-            if stream.Length > 0L then
-                stream.Seek(-1L, System.IO.SeekOrigin.End) |> ignore
-
-                if stream.ReadByte() <> int newline then
-                    let lastNl = lastNewlineBefore stream stream.Length
-                    stream.SetLength(lastNl + 1L)
-
-            let prevHash =
-                if stream.Length = 0L then
-                    genesisHash entry.Invocation
+                if rest |> List.forall (fun e -> e.Invocation = run) then
+                    holdingWith maxHeld directory run Appending (fun () -> appendBatchHeld run entries)
                 else
-                    let prevNl = lastNewlineBefore stream (stream.Length - 1L)
-                    let lineStart = prevNl + 1L
-                    let lineLen = stream.Length - 1L - lineStart
+                    let rec flushSpans (currentRun: string) (accRev: JournalEntry list) (remaining: JournalEntry list) =
+                        match remaining with
+                        | [] ->
+                            let span = List.rev accRev
 
-                    if lineLen < 66L || lineLen > int64 System.Int32.MaxValue then
-                        raise (
-                            System.IO.InvalidDataException(
-                                sprintf "the journal store at %s has a damaged tail record" path
-                            )
-                        )
+                            holdingWith maxHeld directory currentRun Appending (fun () ->
+                                appendBatchHeld currentRun span)
+                        | next :: tail when next.Invocation = currentRun -> flushSpans currentRun (next :: accRev) tail
+                        | next :: tail ->
+                            let span = List.rev accRev
 
-                    let bytes = Array.zeroCreate<byte> (int lineLen)
-                    stream.Seek(lineStart, System.IO.SeekOrigin.Begin) |> ignore
-                    stream.ReadExactly(bytes, 0, bytes.Length)
-                    let lastLine = System.Text.Encoding.UTF8.GetString bytes
-                    splitIntegrityLine path 0 lastLine |> fst
+                            holdingWith maxHeld directory currentRun Appending (fun () ->
+                                appendBatchHeld currentRun span)
 
-            let payload = Journal.render entry
-            let digest = chainHash prevHash payload
-            stream.Seek(0L, System.IO.SeekOrigin.End) |> ignore
-            let line = System.Text.Encoding.UTF8.GetBytes(digest + "\t" + payload + "\n")
-            stream.Write(line, 0, line.Length)
-            stream.Flush true
+                            flushSpans next.Invocation [ next ] tail
+
+                    flushSpans run [ first ] rest
 
         let readHeld (run: string) : JournalEntry list =
             let path = fileOf directory run
@@ -763,11 +869,15 @@ module JournalStore =
                 List.ofSeq entries
 
         { Journal =
-            Journal.declaringDurable
-                { Append =
-                    fun entry -> holdingWith maxHeld directory entry.Invocation Appending (fun () -> appendHeld entry)
-                  Read = fun run -> holdingWith maxHeld directory run Reading (fun () -> readHeld run)
-                  SurvivesRestart = false }
+            Journal.declaringDurable (
+                Journal.withAppendBatch
+                    appendBatch
+                    { Append =
+                        fun entry ->
+                            holdingWith maxHeld directory entry.Invocation Appending (fun () -> appendHeld entry)
+                      Read = fun run -> holdingWith maxHeld directory run Reading (fun () -> readHeld run)
+                      SurvivesRestart = false }
+            )
           Close =
             fun run ->
                 let path = lockOf directory run
@@ -814,10 +924,16 @@ module JournalStore =
 
                 Ok() }
 
+    /// File store with explicit cache bounds (internal so tests can pin the
+    /// bounds without opening thousands of OS handles).
+    let internal fileWithBounds (maxHeld: int) (maxReleased: int) (directory: string) : JournalStore =
+        fileWithObserver maxHeld maxReleased noObserver directory
+
     /// The file store: one append-only, hash-chained file per run under
     /// `directory`, created on the first append, and one live process holding a
     /// run at a time (Phase 2797, D72), until it closes, releases or ends
-    /// (Phase 2853, D88; bounded and integrity-verified since Phase 3039, D95).
+    /// (Phase 2853, D88; bounded and integrity-verified since Phase 3039, D95;
+    /// single-fsync `AppendBatch` since Phase 3070, D97).
     /// It survives a restart, and claims to.
     let file (directory: string) : JournalStore =
         fileWithBounds MaxHeldRuns MaxReleasedRuns directory
