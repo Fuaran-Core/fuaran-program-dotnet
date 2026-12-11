@@ -1915,3 +1915,70 @@ module Read =
         match read with
         | Read.Available value -> Read.Available(f value)
         | Read.Unavailable why -> Read.Unavailable why
+
+/// A claim-check reference to a large read input (Phase 3071, D98): instead of
+/// journaling megabytes of raw payload inline into `.journal`, the journal
+/// records only the content's SHA-256 digest, its exact byte length, and the
+/// host's log-safe locator (for example a repo-relative path or blob key). On
+/// replay, `Reads.ReadByDigest` / `Reads.ReadBytesByDigest` invokes the host
+/// resolver for `Locator` and verifies the returned content's SHA-256 and byte
+/// length match what the dead run observed — refusing deterministically
+/// (`Read.Unavailable`) if the source moved, vanished, or drifted.
+type ReadRef =
+    {
+        /// The SHA-256 content digest (`sha256:` + 64 lowercase hex digits).
+        Digest: string
+        /// The exact byte length of the digested payload (non-negative).
+        ByteLength: int64
+        /// The host's log-safe locator used to re-read the payload on resume.
+        Locator: string
+    }
+
+module ReadRef =
+
+    let private utf8NoBom = System.Text.UTF8Encoding(false)
+
+    /// Canonical `ReadCause.NotRead` reason prefix when a resumed `ReadRef`
+    /// resolves to bytes whose SHA-256 or byte length differs from what the
+    /// dead run observed.
+    [<Literal>]
+    let MovedSinceReadCode = "moved-since-read"
+
+    /// Compute a `ReadRef` over exact raw bytes and a host `locator`.
+    let ofBytes (locator: string) (bytes: byte[]) : ReadRef =
+        { Digest = (ContentDigest.ofBytes bytes).Text
+          ByteLength = int64 bytes.Length
+          Locator = locator }
+
+    /// Compute a `ReadRef` over text's UTF-8 bytes (no BOM) and a host
+    /// `locator`.
+    let ofText (locator: string) (text: string) : ReadRef =
+        ofBytes locator (utf8NoBom.GetBytes text)
+
+    /// Validate that `readRef` carries a well-formed `sha256:` digest,
+    /// non-negative byte length, and non-empty locator.
+    let validate (readRef: ReadRef) : Result<ReadRef, string> =
+        if System.String.IsNullOrEmpty readRef.Locator then
+            Error "read-ref locator must be non-empty"
+        elif readRef.ByteLength < 0L then
+            Error "read-ref byteLength must be non-negative"
+        else
+            ContentDigest.parse readRef.Digest |> Result.map (fun _ -> readRef)
+
+    /// Canonical `ReadCause.NotRead` reason when a resumed `ReadRef` cannot
+    /// be resolved from `Locator`.
+    let unavailableReason (readRef: ReadRef) (reason: string) : string =
+        sprintf "digest-ref unavailable (%s at %s): %s" readRef.Digest readRef.Locator reason
+
+    /// Canonical `ReadCause.NotRead` reason when a resumed `ReadRef` resolves
+    /// to bytes whose digest or byte length no longer matches what the dead
+    /// run read.
+    let movedSinceReadReason (expected: ReadRef) (actualDigest: string) (actualByteLength: int64) : string =
+        sprintf
+            "%s: expected %s (%d bytes) at %s, got %s (%d bytes)"
+            MovedSinceReadCode
+            expected.Digest
+            expected.ByteLength
+            expected.Locator
+            actualDigest
+            actualByteLength

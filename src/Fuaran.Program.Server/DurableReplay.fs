@@ -158,11 +158,22 @@ module RefreshingReader =
     let Unbound =
         "a refreshing read needs the run's refreshing reader: Reads.Over(reader, refreshing)"
 
+/// A typed read's journaled record (Phase 2175, D41; extended with claim-check
+/// `DigestRef` by Phase 3071, D98): either the raw content inline, the host's
+/// unavailability reason, or a compact digest reference (`ReadRef`) verified on
+/// resume.
+[<RequireQualifiedAccess>]
+type RecordedRead =
+    | Content of content: string
+    | Unavailable of reason: string
+    | DigestRef of readRef: ReadRef
+
 /// How a TYPED read is journaled through the entry reader (Phase 2175, D41):
-/// the raw read's answer — the content read, or the host's reason there was
-/// none — as the read's completed value, so an unavailability is journaled
-/// like any answer and a resume meets it again. Never the decoded value: the
-/// codec is a pure function of the content, so a resume decodes the recorded
+/// the raw read's answer — the content read, the host's reason there was none,
+/// or (Phase 3071, D98) a compact claim-check `DigestRef` — as the read's
+/// completed value, so an unavailability is journaled like any answer and a
+/// resume meets it again. Never the decoded value: the codec is a pure function
+/// of the content, so a resume decodes the recorded (or digest-verified)
 /// content and the memo's key and the journal's record are one thing.
 module ReadRecord =
 
@@ -174,23 +185,108 @@ module ReadRecord =
     [<Literal>]
     let UnavailableMember = "unavailable"
 
+    /// The member a recorded claim-check digest reference is journaled under
+    /// (Phase 3071, D98).
+    [<Literal>]
+    let DigestRefMember = "digestRef"
+
     /// The tier's refusal of a served record that is not a typed read — the
     /// journal holds, at this read's ordinal, something a `Reads` did not
     /// write.
     [<Literal>]
     let Malformed = "the journal's recorded read is not a typed read"
 
-    /// The record of a raw read.
+    let private parseNonNegativeInt64 (text: string) : int64 option =
+        if
+            System.String.IsNullOrEmpty text
+            || (text.Length > 1 && text[0] = '0')
+            || not (text |> Seq.forall (fun c -> c >= '0' && c <= '9'))
+        then
+            None
+        else
+            match
+                System.Int64.TryParse(
+                    text,
+                    System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture
+                )
+            with
+            | true, n when n >= 0L -> Some n
+            | _ -> None
+
+    /// The record of a raw inline read (D41; wire shape unchanged).
     let encode (raw: Result<string, string>) : Fuaran.Core.JVal =
         match raw with
         | Ok content -> Fuaran.Core.JObj [ ContentMember, Fuaran.Core.JStr content ]
         | Error reason -> Fuaran.Core.JObj [ UnavailableMember, Fuaran.Core.JStr reason ]
 
-    /// The raw read a record holds, or `Malformed`.
+    /// The raw inline read a record holds, or `Malformed` (D41; unchanged).
     let decode (recorded: Fuaran.Core.JVal) : Result<Result<string, string>, string> =
         match recorded with
         | Fuaran.Core.JObj [ name, Fuaran.Core.JStr content ] when name = ContentMember -> Ok(Ok content)
         | Fuaran.Core.JObj [ name, Fuaran.Core.JStr reason ] when name = UnavailableMember -> Ok(Error reason)
+        | _ -> Error Malformed
+
+    /// The record of a claim-check digest reference (Phase 3071, D98). Validates
+    /// `readRef` before encoding so a malformed digest, negative byte length or
+    /// empty locator is never written to the journal.
+    let encodeDigestRef (readRef: ReadRef) : Result<Fuaran.Core.JVal, string> =
+        ReadRef.validate readRef
+        |> Result.map (fun valid ->
+            Fuaran.Core.JObj
+                [ DigestRefMember,
+                  Fuaran.Core.JObj
+                      [ "byteLength", Fuaran.Core.JStr(string valid.ByteLength)
+                        "digest", Fuaran.Core.JStr valid.Digest
+                        "locator", Fuaran.Core.JStr valid.Locator ] ])
+
+    /// The claim-check digest reference a record holds, or `Malformed` (Phase
+    /// 3071, D98). Refuses missing, extra, duplicate or invalid members.
+    let decodeDigestRef (recorded: Fuaran.Core.JVal) : Result<ReadRef, string> =
+        match recorded with
+        | Fuaran.Core.JObj [ name, Fuaran.Core.JObj members ] when name = DigestRefMember && members.Length = 3 ->
+            let mutable digest = None
+            let mutable byteLength = None
+            let mutable locator = None
+            let mutable ok = true
+
+            for key, value in members do
+                match key, value with
+                | "digest", Fuaran.Core.JStr d when digest.IsNone -> digest <- Some d
+                | "byteLength", Fuaran.Core.JStr b when byteLength.IsNone -> byteLength <- parseNonNegativeInt64 b
+                | "locator", Fuaran.Core.JStr l when locator.IsNone -> locator <- Some l
+                | _ -> ok <- false
+
+            if not ok then
+                Error Malformed
+            else
+                match digest, byteLength, locator with
+                | Some d, Some b, Some l ->
+                    ReadRef.validate
+                        { Digest = d
+                          ByteLength = b
+                          Locator = l }
+                    |> Result.mapError (fun _ -> Malformed)
+                | _ -> Error Malformed
+        | _ -> Error Malformed
+
+    /// Encode any `RecordedRead` (`Content`, `Unavailable`, or `DigestRef`).
+    let encodeRecord (record: RecordedRead) : Result<Fuaran.Core.JVal, string> =
+        match record with
+        | RecordedRead.Content content -> Ok(encode (Ok content))
+        | RecordedRead.Unavailable reason -> Ok(encode (Error reason))
+        | RecordedRead.DigestRef readRef -> encodeDigestRef readRef
+
+    /// Decode any `RecordedRead` (`Content`, `Unavailable`, or `DigestRef`),
+    /// backwards-compatible with all inline `content` and `unavailable` records.
+    let decodeRecord (recorded: Fuaran.Core.JVal) : Result<RecordedRead, string> =
+        match recorded with
+        | Fuaran.Core.JObj [ name, Fuaran.Core.JStr content ] when name = ContentMember ->
+            Ok(RecordedRead.Content content)
+        | Fuaran.Core.JObj [ name, Fuaran.Core.JStr reason ] when name = UnavailableMember ->
+            Ok(RecordedRead.Unavailable reason)
+        | Fuaran.Core.JObj [ name, Fuaran.Core.JObj _ ] when name = DigestRefMember ->
+            decodeDigestRef recorded |> Result.map RecordedRead.DigestRef
         | _ -> Error Malformed
 
 /// How a REFRESHING read is journaled (Phase 2579, D86): the refresh's target
@@ -312,6 +408,107 @@ type Reads private (reader: EntryReader, refreshing: RefreshingReader option) =
         contentHashes <- contentHashes + 1
         Fuaran.Core.Hash.sha256Hex content
 
+    let digestKey (digest: string) : string =
+        let prefix = ContentDigest.Algorithm + ":"
+
+        if digest.StartsWith(prefix, System.StringComparison.Ordinal) then
+            digest.Substring prefix.Length
+        else
+            digest
+
+    /// Decode and memoise under `(codecName, subject)` keyed strictly by
+    /// content digest — never holding a large raw payload in `Unhashed`.
+    let decodeByDigest
+        (slot: struct (string * string))
+        (digest: string)
+        (decodeFn: unit -> Result<'T, string>)
+        : Result<'T, string> =
+        let key = digestKey digest
+
+        let runIn (keyed: System.Collections.Generic.Dictionary<string, obj>) =
+            match keyed.TryGetValue key with
+            | true, (:? Result<'T, string> as known) -> known
+            | _ ->
+                decodes <- decodes + 1
+                let fresh = decodeFn ()
+                keyed[key] <- box fresh
+                fresh
+
+        match slots.TryGetValue slot with
+        | true, ByContent keyed -> runIn keyed
+        | true, Unhashed(held, decoded) ->
+            let keyed = System.Collections.Generic.Dictionary<string, obj>()
+            keyed[hash held] <- decoded
+            slots[slot] <- ByContent keyed
+            runIn keyed
+        | false, _ ->
+            let keyed = System.Collections.Generic.Dictionary<string, obj>()
+            slots[slot] <- ByContent keyed
+            runIn keyed
+
+    /// Shared claim-check read over raw payloads (text or `byte[]`): computes
+    /// `ReadRef` via `refOf`, journals only `DigestRef`, verifies SHA-256 and
+    /// byte length on resume, and memoises decodes by digest without pinning
+    /// large payloads in memory.
+    let readPayloadByDigest
+        (codecName: string)
+        (refOf: string -> 'Raw -> ReadRef)
+        (decodeRaw: 'Raw -> Result<'T, string>)
+        (decodeInline: string -> Result<'T, string>)
+        (subject: string)
+        (locator: string)
+        (resolve: string -> Result<'Raw, string>)
+        : Result<Read<'T>, string> =
+        if System.String.IsNullOrEmpty locator then
+            Error "read-ref locator must be non-empty"
+        else
+            let mutable liveRead: Result<'Raw * ReadRef, string> option = None
+
+            reader subject (fun () ->
+                match resolve locator with
+                | Error reason ->
+                    liveRead <- Some(Error reason)
+                    Ok(ReadRecord.encode (Error reason))
+                | Ok raw ->
+                    let readRef = refOf locator raw
+                    liveRead <- Some(Ok(raw, readRef))
+                    ReadRecord.encodeDigestRef readRef)
+            |> Result.bind ReadRecord.decodeRecord
+            |> Result.map (fun recorded ->
+                let decodeVerified (digest: string) (raw: 'Raw) =
+                    match decodeByDigest (struct (codecName, subject)) digest (fun () -> decodeRaw raw) with
+                    | Ok value -> Read.Available value
+                    | Error reason -> Read.Unavailable(unavailable subject (ReadCause.Undecodable(codecName, reason)))
+
+                match recorded, liveRead with
+                | RecordedRead.Unavailable reason, _ ->
+                    Read.Unavailable(unavailable subject (ReadCause.NotRead reason))
+                | RecordedRead.Content content, _ ->
+                    match decodeInline content with
+                    | Ok value -> Read.Available value
+                    | Error reason -> Read.Unavailable(unavailable subject (ReadCause.Undecodable(codecName, reason)))
+                | RecordedRead.DigestRef readRef, Some(Ok(raw, liveRef)) when liveRef = readRef ->
+                    decodeVerified readRef.Digest raw
+                | RecordedRead.DigestRef readRef, _ ->
+                    match resolve readRef.Locator with
+                    | Error reason ->
+                        Read.Unavailable(
+                            unavailable subject (ReadCause.NotRead(ReadRef.unavailableReason readRef reason))
+                        )
+                    | Ok resolvedRaw ->
+                        let actual = refOf readRef.Locator resolvedRaw
+
+                        if actual.Digest = readRef.Digest && actual.ByteLength = readRef.ByteLength then
+                            decodeVerified readRef.Digest resolvedRaw
+                        else
+                            Read.Unavailable(
+                                unavailable
+                                    subject
+                                    (ReadCause.NotRead(
+                                        ReadRef.movedSinceReadReason readRef actual.Digest actual.ByteLength
+                                    ))
+                            ))
+
     /// The decode of `content` the slot's memo holds, or a fresh one recorded
     /// under the slot's content key.
     let decodeIn (slot: struct (string * string)) (codec: ReadCodec<'T>) (content: string) : Result<'T, string> =
@@ -383,6 +580,121 @@ type Reads private (reader: EntryReader, refreshing: RefreshingReader option) =
         (codec: ReadCodec<'T>, subject: string, read: unit -> Result<string, string>)
         : Result<Read<'T>, string> =
         typed (reader subject) codec subject read
+
+    /// Read a large text payload by claim-check digest reference (Phase 3071,
+    /// D98): on a live run, resolves `locator`, computes its `ReadRef`
+    /// (`Digest`, `ByteLength`, `Locator`), journals only the compact
+    /// `DigestRef` record (never JSON-escaping the raw payload into the
+    /// journal), and decodes through `codec` (memoised by digest without
+    /// pinning the raw content). On a resumed run, invokes `resolve` for the
+    /// journaled `Locator`, recomputes SHA-256 and UTF-8 byte length, and
+    /// refuses deterministically with `Read.Unavailable` if missing or drifted
+    /// (never silently serving mutated live content). Existing inline
+    /// `content` and `unavailable` journal records replay unchanged.
+    member _.ReadByDigest
+        (codec: ReadCodec<'T>, subject: string, locator: string, resolve: string -> Result<string, string>)
+        : Result<Read<'T>, string> =
+        readPayloadByDigest
+            codec.Name
+            ReadRef.ofText
+            codec.Decode
+            (decodeIn (struct (codec.Name, subject)) codec)
+            subject
+            locator
+            resolve
+
+    /// Read a large raw-byte payload by claim-check digest reference (Phase
+    /// 3071, D98): avoids UTF-16 string materialization and JSON escaping on
+    /// live runs, journaling only `DigestRef`. On resumed runs, invokes
+    /// `resolve` for the journaled `Locator`, verifies the exact SHA-256 and
+    /// byte length against `Digest` / `ByteLength`, and refuses
+    /// deterministically with `Read.Unavailable` if missing or drifted.
+    /// Existing inline `content` (decoded as UTF-8 bytes) and `unavailable`
+    /// records replay unchanged.
+    member _.ReadBytesByDigest
+        (
+            codecName: string,
+            decode: byte[] -> Result<'T, string>,
+            subject: string,
+            locator: string,
+            resolve: string -> Result<byte[], string>
+        ) : Result<Read<'T>, string> =
+        let decodeInline (content: string) =
+            let bytes = System.Text.UTF8Encoding(false).GetBytes content
+            let digest = (ContentDigest.ofBytes bytes).Text
+            decodeByDigest (struct (codecName, subject)) digest (fun () -> decode bytes)
+
+        readPayloadByDigest codecName ReadRef.ofBytes decode decodeInline subject locator resolve
+
+    /// One-pass claim-check read for streaming or multi-file stores (Phase
+    /// 3071, D98): on a live run, `read ()` computes `(value, readRef)` in a
+    /// single pass without materializing or JSON-escaping the raw payload into
+    /// the journal; `readRef` is validated (`ReadRef.validate`) and journaled
+    /// compactly as `DigestRef`. On a resumed run, `resolve readRef` re-reads
+    /// from `readRef.Locator` and returns `(value, actualRef)`; `Reads`
+    /// verifies `actualRef` is valid and its `Digest` and `ByteLength` match
+    /// `readRef`, refusing deterministically with `Read.Unavailable` if missing
+    /// or drifted (never silently serving mutated live content).
+    ///
+    /// Host contract: `read` and `resolve` must compute `ReadRef.Digest` and
+    /// `ReadRef.ByteLength` deterministically over the exact bytes parsed into
+    /// `'T` (for single-payload text/byte reads where `Reads` itself computes
+    /// SHA-256, prefer the `ReadCodec<'T>` overload or `ReadBytesByDigest`).
+    member _.ReadByDigest
+        (subject: string, read: unit -> Result<'T * ReadRef, string>, resolve: ReadRef -> Result<'T * ReadRef, string>)
+        : Result<Read<'T>, string> =
+        let mutable liveRead: Result<'T * ReadRef, string> option = None
+
+        reader subject (fun () ->
+            match read () with
+            | Error reason ->
+                liveRead <- Some(Error reason)
+                Ok(ReadRecord.encode (Error reason))
+            | Ok(value, readRef) ->
+                match ReadRecord.encodeDigestRef readRef with
+                | Error err -> Error err
+                | Ok encoded ->
+                    liveRead <- Some(Ok(value, readRef))
+                    Ok encoded)
+        |> Result.bind ReadRecord.decodeRecord
+        |> Result.bind (fun recorded ->
+            match recorded, liveRead with
+            | RecordedRead.Unavailable reason, _ ->
+                Ok(Read.Unavailable(unavailable subject (ReadCause.NotRead reason)))
+            | RecordedRead.Content _, _ -> Error ReadRecord.Malformed
+            | RecordedRead.DigestRef readRef, Some(Ok(value, liveRef)) when liveRef = readRef ->
+                Ok(Read.Available value)
+            | RecordedRead.DigestRef readRef, _ ->
+                match resolve readRef with
+                | Error reason ->
+                    Ok(
+                        Read.Unavailable(
+                            unavailable subject (ReadCause.NotRead(ReadRef.unavailableReason readRef reason))
+                        )
+                    )
+                | Ok(value, actualRef) ->
+                    match ReadRef.validate actualRef with
+                    | Error reason ->
+                        Ok(
+                            Read.Unavailable(
+                                unavailable subject (ReadCause.NotRead(ReadRef.unavailableReason readRef reason))
+                            )
+                        )
+                    | Ok validActual when
+                        validActual.Digest = readRef.Digest
+                        && validActual.ByteLength = readRef.ByteLength
+                        ->
+                        Ok(Read.Available value)
+                    | Ok validActual ->
+                        Ok(
+                            Read.Unavailable(
+                                unavailable
+                                    subject
+                                    (ReadCause.NotRead(
+                                        ReadRef.movedSinceReadReason readRef validActual.Digest validActual.ByteLength
+                                    ))
+                            )
+                        ))
 
     /// `Read` after `refresh` (Phase 2579, D86): journaled once, under
     /// `ReadRefreshed`, and served on a resume without refreshing. A refresh
