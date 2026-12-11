@@ -2987,6 +2987,29 @@
       }
     },
     {
+      "id": "durable-session-forms-at-the-toy",
+      "level": "tested",
+      "phase": "Phase 3117",
+      "claim": "At the toy witness, the durable session's unchecked forms are tested as the subject rather than as the side a checked form is held to: an event stepped through Durable.stepVia journals its performs and commits; a second step of the same invocation replays from the journal, reaches no performer and appends nothing; a rejected event leaves the session as it arrived, with nothing performed or journaled; through DurableControls.stepVia and DurableControls.runWith a suspended session refuses the dispatch and leaves the session value untouched, a throttle admits its per-invocation window and refuses the attempt past it, and a withdrawn performer is refused with no perform record left for it; and Durable.arm and DurableControls.arm, handed to ServerSession.dispatchWith, give the same session, output, journal and refusals as the matching stepVia.",
+      "evidence": {
+        "family": "Phase 3117 - the durable session forms, tested as the subject, at the toy witness",
+        "host": "tests/Fuaran.Program.Tests/ToyStagingOracleTests.fs",
+        "cases": [
+          "Durable.stepVia journals an event's performs and commits",
+          "a second step of the same invocation replays from the journal and reaches no performer",
+          "a rejected event leaves the session as it arrived, with nothing performed or journaled",
+          "DurableControls.stepVia: a suspended session refuses the dispatch and leaves the session untouched",
+          "DurableControls.stepVia: a throttle admits its window and refuses past it, per invocation",
+          "DurableControls.stepVia: a withdrawn performer is refused and leaves no perform record",
+          "DurableControls.runWith: a suspension, a throttle and a withdrawal each refuse, with nothing performed",
+          "Durable.arm handed to dispatchWith is Durable.stepVia: the same session, output and journal",
+          "DurableControls.arm handed to dispatchWith is DurableControls.stepVia: the same session, output, journal and refusals"
+        ],
+        "runner": "run.ps1 (the Fuaran.Program.Tests project)",
+        "note": "production forms; not modelled. The throttle window is counted per invocation, never timed, so no case reads a clock. Each form was seen red: Durable.stepVia and Durable.arm journalling under another invocation, DurableControls.runWith and DurableControls.arm running with no control in force, and a suspended DurableControls.stepVia dropping its refusal each made a case here fail"
+      }
+    },
+    {
       "id": "durable-session-check-not-modelled",
       "level": "policy",
       "phase": "Phase 3018",

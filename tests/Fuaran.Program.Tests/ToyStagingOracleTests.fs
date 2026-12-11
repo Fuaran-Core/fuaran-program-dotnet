@@ -5293,6 +5293,339 @@ let durableSessionInvariantTests =
           } ]
 
 // ═══════════════════════════════════════════════════════════════════════════
+//  Phase 3117 — the durable session forms as the SUBJECT, at the toy.
+//
+//  Above, `Durable.arm` / `stepVia` and `DurableControls.runWith` / `arm` /
+//  `stepVia` are the unchecked side of an equivalence: each is the value a
+//  checked form is held to, and nothing asserts what the unchecked form does.
+//  These tests do. The durable step journals its performs and commits, a
+//  second step of the same invocation replays and reaches no performer, and a
+//  rejected event leaves the session as it arrived; the controls refuse a
+//  suspended dispatch, honour a throttle and refuse a withdrawn performer with
+//  no perform record left for it; and each arm, handed to
+//  `ServerSession.dispatchWith`, is its step. A throttle's window is counted
+//  per invocation, never timed, so nothing here waits on a clock.
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// Two calls of the one host performer: the shape a per-invocation throttle
+/// window of one admits once and refuses at the second attempt.
+let private auditTwice: ToyHandler =
+    { Name = "audit-twice"
+      Stages =
+        [ Effect(ServerEffect.HostCall("audit", JStr "first", None))
+          Effect(ServerEffect.HostCall("audit", JStr "second", None)) ] }
+
+let private throttleAudit (max: int) =
+    Controls.throttle
+        (ControlActor.operator "ops")
+        "slow"
+        ({ Capability = "host:audit"
+           MaxPerInvocation = max }
+        : ThrottleWindow)
+
+/// The phases the journal holds for the host performer, in order.
+let private auditRecords (entries: JournalEntry list) =
+    entries
+    |> List.filter (fun entry -> entry.Capability = "host:audit")
+    |> List.map _.Phase
+
+let private auditingSession (performed: Log) =
+    ServerSession.init
+        (auditingServices performed
+         |> ServerServices.withHandler "/audit-twice" auditTwice)
+        Map.empty
+        durableTree
+
+[<Tests>]
+let durableSessionTests =
+    testList
+        "Phase 3117 - the durable session forms, tested as the subject, at the toy witness"
+        [ test "Durable.stepVia journals an event's performs and commits" {
+              let performed = Log()
+              let session = auditingSession performed
+              let services = freshDurable ()
+
+              let session', output =
+                  Durable.stepVia (overArm (ring "/audit")) services "ev" session
+
+              Expect.isTrue output.Committed "the step committed"
+              Expect.isNone output.Rejected "and was not rejected"
+              Expect.equal (List.ofSeq performed) [ "audit" ] "the host call was performed once"
+
+              Expect.stringContains
+                  (render session'.BaseTree)
+                  "readout-touched"
+                  "the handler's edit is the session's tree"
+
+              let entries = services.Journal.Read "ev/0"
+              Expect.isTrue (Journal.isComplete entries) "the invocation is marked complete"
+
+              Expect.equal
+                  (auditRecords entries)
+                  [ JournalPhase.Attempted; JournalPhase.Completed(JStr "noted") ]
+                  "the perform is journaled: attempted, then completed with its answer"
+          }
+
+          test "a second step of the same invocation replays from the journal and reaches no performer" {
+              let performed = Log()
+              let session = auditingSession performed
+              let services = freshDurable ()
+
+              let first = Durable.stepVia (overArm (ring "/audit")) services "ev" session
+              let journal = recordsOf services "ev"
+              let second = Durable.stepVia (overArm (ring "/audit")) services "ev" session
+
+              Expect.equal (List.ofSeq performed) [ "audit" ] "the replay reached no performer"
+              Expect.equal (recordsOf services "ev") journal "and appended nothing"
+              sameStep "the replay" second first
+
+              // A fresh invocation is not a replay: it performs again.
+              let _, fresh = Durable.stepVia (overArm (ring "/audit")) services "ev-2" session
+              Expect.isTrue fresh.Committed "a fresh invocation commits"
+              Expect.equal (List.ofSeq performed) [ "audit"; "audit" ] "and performs"
+          }
+
+          test "a rejected event leaves the session as it arrived, with nothing performed or journaled" {
+              let performed = Log()
+              let session = auditingSession performed
+
+              let overBudget =
+                  { session with
+                      Services =
+                          { session.Services with
+                              Budget =
+                                  { session.Services.Budget with
+                                      MaxActions = 0 } } }
+
+              let closed =
+                  { session with
+                      Services =
+                          { session.Services with
+                              CanDispatch = fun _ -> false } }
+
+              for arrived, label in [ overBudget, "over the budget"; closed, "at the transport's gate" ] do
+                  let services = freshDurable ()
+
+                  let session', output =
+                      Durable.stepVia (overArm (ring "/audit")) services "ev" arrived
+
+                  Expect.isSome output.Rejected (label + ": the event was rejected")
+
+                  Expect.isTrue
+                      (obj.ReferenceEquals(session', arrived))
+                      (label + ": the session is the one that arrived")
+
+                  Expect.isEmpty (services.Journal.Read "ev/0") (label + ": nothing was journaled")
+
+              Expect.isEmpty performed "no performer was reached"
+          }
+
+          test "DurableControls.stepVia: a suspended session refuses the dispatch and leaves the session untouched" {
+              let performed = Log()
+              let session = auditingSession performed
+              let services = freshDurable ()
+
+              let step =
+                  DurableControls.stepVia (overArm (ring "/audit")) services (controlsWith [ suspendAll ]) "ev" session
+
+              Expect.isSome step.Output.Rejected "the dispatch was refused"
+              Expect.isTrue (obj.ReferenceEquals(step.Session, session)) "the session value is the caller's own"
+              Expect.isSome step.Controls.Suspended "the state it was decided by is suspended"
+
+              match step.Refusals with
+              | [ ControlRefusal.Suspended(capability, _, "halt") ] when capability = ControlCode.DispatchCapability ->
+                  ()
+              | other -> failtestf "expected the dispatch's suspension, got %A" other
+
+              Expect.isEmpty performed "no performer was reached"
+              Expect.isEmpty (services.Journal.Read "ev/0") "nothing was journaled"
+
+              // Resumed, the same value steps as an uninterrupted session would.
+              let resumed =
+                  DurableControls.stepVia
+                      (overArm (ring "/audit"))
+                      services
+                      (controlsWith [ suspendAll; Controls.resume (ControlActor.operator "ops") "go" ])
+                      "ev"
+                      step.Session
+
+              Expect.isTrue resumed.Output.Committed "the resumed step commits"
+              Expect.isEmpty resumed.Refusals "with no refusal"
+              Expect.equal (List.ofSeq performed) [ "audit" ] "and performs"
+          }
+
+          test "DurableControls.stepVia: a throttle admits its window and refuses past it, per invocation" {
+              let performed = Log()
+              let session = auditingSession performed
+
+              let step max invocation =
+                  let services = freshDurable ()
+
+                  services,
+                  DurableControls.stepVia
+                      (overArm (ring "/audit-twice"))
+                      services
+                      (controlsWith [ throttleAudit max ])
+                      invocation
+                      session
+
+              let within, admitted = step 2 "ev"
+              Expect.isTrue admitted.Output.Committed "two calls in a window of two commit"
+              Expect.isEmpty admitted.Refusals "with no refusal"
+              Expect.equal (List.ofSeq performed) [ "audit"; "audit" ] "and both are performed"
+              Expect.equal (auditRecords (within.Journal.Read "ev/0") |> List.length) 4 "and journaled"
+
+              performed.Clear()
+              let past, refused = step 1 "ev"
+              Expect.isFalse refused.Output.Committed "the second call in a window of one halts the handler"
+
+              match refused.Refusals with
+              | [ ControlRefusal.Throttled("host:audit", { MaxPerInvocation = 1 }, 2) ] -> ()
+              | other -> failtestf "expected the second attempt throttled, got %A" other
+
+              Expect.isEmpty performed "the plan halted before any perform"
+              Expect.isEmpty (auditRecords (past.Journal.Read "ev/0")) "and the journal holds no perform record"
+
+              // The window is the invocation's: one call per step is admitted
+              // on every step.
+              let once =
+                  DurableControls.stepVia
+                      (overArm (ring "/audit"))
+                      (freshDurable ())
+                      (controlsWith [ throttleAudit 1 ])
+                      "ev"
+                      session
+
+              Expect.isTrue once.Output.Committed "one call in a window of one commits"
+              Expect.isEmpty once.Refusals "with no refusal"
+              Expect.equal (List.ofSeq performed) [ "audit" ] "and is performed"
+          }
+
+          test "DurableControls.stepVia: a withdrawn performer is refused and leaves no perform record" {
+              let performed = Log()
+              let session = auditingSession performed
+              let services = freshDurable ()
+
+              let step =
+                  DurableControls.stepVia (overArm (ring "/audit")) services (controlsWith [ revokeAudit ]) "ev" session
+
+              Expect.isFalse step.Output.Committed "the handler halted"
+
+              match step.Refusals with
+              | [ ControlRefusal.Revoked("host:audit", _, "withdrawn") ] -> ()
+              | other -> failtestf "expected the performer's withdrawal, got %A" other
+
+              Expect.isEmpty performed "the withdrawn performer was not reached"
+              Expect.isEmpty (auditRecords (services.Journal.Read "ev/0")) "the journal holds no perform record for it"
+              Expect.equal (render step.Session.BaseTree) (render durableTree) "the session's tree is as it opened"
+          }
+
+          test "DurableControls.runWith: a suspension, a throttle and a withdrawal each refuse, with nothing performed" {
+              let performed = Log()
+              let effects = (auditingServices performed).Effects
+
+              let run requests handler =
+                  let services = freshDurable ()
+
+                  services,
+                  DurableControls.runWith
+                      guardedWitness
+                      services
+                      (controlsWith requests)
+                      "inv"
+                      effects
+                      OpPerformance.InMemory
+                      Fuaran.Compute.DataFrame.noResolve
+                      "call"
+                      handler
+                      durableStore
+
+              let services, uncontrolled = run [] auditTwice
+              Expect.isTrue uncontrolled.Durable.Outcome.Committed "with no control the run commits"
+              Expect.isEmpty uncontrolled.Refusals "with no refusal"
+              Expect.equal (List.ofSeq performed) [ "audit"; "audit" ] "and performs both calls"
+              Expect.equal (auditRecords (services.Journal.Read "inv") |> List.length) 4 "journaled"
+              performed.Clear()
+
+              for requests, label in
+                  [ [ suspendAll ], "suspended"
+                    [ throttleAudit 1 ], "throttled"
+                    [ revokeAudit ], "withdrawn" ] do
+                  let services, controlled = run requests auditTwice
+
+                  Expect.isFalse controlled.Durable.Outcome.Committed (label + ": the run halted")
+                  Expect.isEmpty controlled.Durable.Invoked (label + ": no performer was invoked")
+                  Expect.isEmpty (auditRecords (services.Journal.Read "inv")) (label + ": no perform record")
+
+                  match label, controlled.Refusals with
+                  | "suspended", [ ControlRefusal.Suspended("host:audit", _, "halt") ] -> ()
+                  | "throttled", [ ControlRefusal.Throttled("host:audit", { MaxPerInvocation = 1 }, 2) ] -> ()
+                  | "withdrawn", [ ControlRefusal.Revoked("host:audit", _, "withdrawn") ] -> ()
+                  | _, other -> failtestf "%s: unexpected refusals %A" label other
+
+              Expect.isEmpty performed "no control's run reached the performer"
+          }
+
+          test "Durable.arm handed to dispatchWith is Durable.stepVia: the same session, output and journal" {
+              let performed = Log()
+              let session = auditingSession performed
+
+              for endpoint in [ "/audit"; "/audit-twice"; "/readout" ] do
+                  let armServices = freshDurable ()
+                  let stepServices = freshDurable ()
+
+                  let armed =
+                      ServerSession.dispatchWith
+                          (Durable.arm armServices "ev" session.Services)
+                          session
+                          "call"
+                          (ring endpoint)
+
+                  let stepped = Durable.stepVia (overArm (ring endpoint)) stepServices "ev" session
+
+                  sameStep endpoint armed stepped
+                  Expect.equal (snd armed).Performed (snd stepped).Performed (endpoint + ": the same performs")
+
+                  Expect.equal
+                      (recordsOf armServices "ev")
+                      (recordsOf stepServices "ev")
+                      (endpoint + ": the same journal")
+          }
+
+          test
+              "DurableControls.arm handed to dispatchWith is DurableControls.stepVia: the same session, output, journal and refusals" {
+              let performed = Log()
+              let session = auditingSession performed
+
+              for requests, endpoint in
+                  [ [], "/audit"
+                    [ throttleAudit 1 ], "/audit-twice"
+                    [ throttleAudit 2 ], "/audit-twice"
+                    [ revokeAudit ], "/audit" ] do
+                  let controls = controlsWith requests
+                  let armServices = freshDurable ()
+                  let stepServices = freshDurable ()
+                  let refusals = ResizeArray<ControlRefusal>()
+
+                  let armed =
+                      ServerSession.dispatchWith
+                          (DurableControls.arm armServices controls "ev" refusals.Add session.Services)
+                          session
+                          "call"
+                          (ring endpoint)
+
+                  let stepped =
+                      DurableControls.stepVia (overArm (ring endpoint)) stepServices controls "ev" session
+
+                  let label = sprintf "%s under %d control(s)" endpoint (List.length requests)
+                  sameStep label armed (stepped.Session, stepped.Output)
+                  Expect.equal (snd armed).Performed stepped.Output.Performed (label + ": the same performs")
+                  Expect.equal (List.ofSeq refusals) stepped.Refusals (label + ": refusal for refusal")
+
+                  Expect.equal (recordsOf armServices "ev") (recordsOf stepServices "ev") (label + ": the same journal")
+          } ]
+
+// ═══════════════════════════════════════════════════════════════════════════
 //  A halt at the server session: which store the session holds afterwards.
 //
 //  Two units can halt during one event, and they settle differently, each as
