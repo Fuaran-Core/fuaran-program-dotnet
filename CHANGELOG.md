@@ -5,8 +5,9 @@ Historical release and draft-slot notes moved from `Directory.Build.props` (Phas
 ## 0.20.0 — DRAFT (untagged)
 
 - **Phase 3018 (D99, additive):** A durable session checks its declared invariants through checked forms of its entry points (`Durable.armChecked` and `stepViaChecked`; `DurableControls.runWithChecked`, `armChecked` and `stepViaChecked`); the checked step's transport is handed the dispatch rather than an arm, and with nothing declared each checked form is its unchecked one.
+- **Phase 3072 (D100, breaking):** `Reads.ReadMany` reads several independent requests (`ReadRequest<'T>`) at once, up to a degree, and journals them byte for byte as the reads one after another; `PlanRecorders` gains `ReadMany` (`EntryBatchReader`), and a read the journal holds is served on a resume and never read.
 
-## 0.19.0 — DRAFT (untagged)
+## 0.19.0 (`v0.19.0`)
 
 - **Phase 2904 (D76, breaking):** `JournalPhase` gains `Reconciled`, an indeterminate step the host reconciles through `Journal.reconcile`, and a run that stops on an undecided step writes no invocation marker, so it stays resumable; `Reconciliation`, `Journal.indeterminate` and the four refusal codes are additive.
 - **Phase 2905 (D77, breaking):** A signed pair may bind an audience and a validity interval (`EnvelopeBinding`, record version 2); `SignedEnvelope` and `VerifiedEnvelope` gain `Binding`, every `sign` takes a binding and every `verify` a `BindingCheck`, `SignRefusal` gains `BindingUnusable` and `VerifyRefusal` five cases; an unbound pair is byte-for-byte as before.
@@ -23,6 +24,8 @@ Historical release and draft-slot notes moved from `Directory.Build.props` (Phas
 - **Phase 2970 (D90, additive):** A program's declared invariants are checked at every unit's boundary through checked entry points (`BoundedActions.runChecked`, `Handler.runPlannedChecked` and `runWithChecked`, `Durable.runChecked`, `Undo.runChecked`, `ServerSession.initChecked` and `dispatchChecked`); a breach rolls the unit back and performs nothing.
 - **Phase 3039 (D95, additive + fail-closed hardening):** Wider-width/saturating windowed-limit arithmetic and non-negative counters; `JDoc` AST null erasure in `Demanded.parseDocument`; `WireLimits` enforced on `ProgramWire.embedded`; permanently-refused compensations preserved in `Uncompensated`; bounded `JournalStore.file` caches with SHA-256 hash-chained lines; lock-synchronised `DenialDetector.watching`.
 - **Phase 3042 (D96, non-breaking refactor/perf):** `O(E)` indexed durable replay and compensation/journal scans; `Demanded.fs`, `Durable.fs` and `Journal.fs` decomposed into cohesive modules (`ArgumentPolicy.fs`, `DemandedParser.fs`, `DurableReplay.fs`, `DurableCompensation.fs`, `JournalStore.fs`) with zero public API breakage; `Directory.Build.props` trimmed below 80 lines.
+- **Phase 3070 (D97, additive):** `EffectJournal.AppendBatch` appends a batch of journal entries in order, on `JournalStore.file` under one hold, one open, one write and one `Flush(true)`; `Journal.withAppendBatch` attaches a native batch writer, and a journal without one appends each entry in turn.
+- **Phase 3071 (D98, additive):** `ReadRef`, `RecordedRead` and the `ReadRecord` digest-ref members journal a claim-check reference in place of the payload; `Reads.ReadByDigest` and `Reads.ReadBytesByDigest` read through it, and a resume verifies the source's digest and length or answers `Read.Unavailable` (`moved-since-read`).
 
 ## 0.18.0 (`v0.18.0`)
 

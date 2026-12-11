@@ -50,9 +50,10 @@ first sweep.
 | `integer-only` | profile, **PROPOSED** | 1 | `toy` |
 <!-- /witness-coverage -->
 
-## 0.20.0 — DRAFT (untagged) — a durable session checks its declared invariants (Phase 3018)
+## 0.20.0 — DRAFT (untagged) — a durable session checks its declared invariants (Phase 3018), and what rode the draft (Phase 3072)
 
-**Class: additive.** `v0.19.0` is tagged, so the change opens 0.20.0; the slot is a DRAFT, and tagging `v0.20.0`
+**Class: breaking since Phase 3072** (below), which gives `PlanRecorders` a field; Phase 3018 opened the slot
+additive. `v0.19.0` is tagged, so the change opens 0.20.0; the slot is a DRAFT, and tagging `v0.20.0`
 is the release gesture, a separate recorded act. The change adds public members to `Fuaran.Program.Server` and
 nothing else: new entry points, no union case added to an existing union, no record field, no existing member
 retyped. `DECISIONS.md` D99 records the build; D85 and D90 the design it extends. The program wire specification
@@ -88,6 +89,38 @@ serves both steps.
 `ServerSession.dispatchChecked`, every outcome record, `ControlledOutcome`, `ControlledStep`, `ServerStepOutput`,
 the journal and its records, D93 and D94 (a replay of a completed run reaches no performer), the program wire,
 and every `.fst`.
+
+### Rides the draft: several independent reads at once, journaled as the reads one after another (Phase 3072)
+
+**Class: breaking — rides `0.20.0`**, which Phase 3018 opened additive: the slot does not advance, its class does.
+The surface guard over `Fuaran.Program.Server` reports one added-but-breaking record field, `PlanRecorders.ReadMany`
+(with the record's constructor), and every other member added: `EntryBatchReader` and `EntryBatchReader.live`,
+`ReadRequest<'T>` (`Read`, both `ByDigest` forms, `BytesByDigest`), `Reads.ReadMany`, and `Reads.Over(reader,
+batch)` and `Reads.Over(reader, refreshing, batch)`. `Fuaran.Program.Bounded` does not move. `DECISIONS.md` D100
+records the ruling.
+
+**What a consumer gains.**
+
+- **`reads.ReadMany(maxDegree, requests)`**, several independent reads at once: each `ReadRequest` names the
+  `Reads` member it stands for, and the batch answers what those members, called one after another in declared
+  order, answer. Under `Durable.runPlanning` a plan reads through `Reads.Over(plan.Read, plan.ReadMany)`: the reads
+  the run would perform are read first, up to `maxDegree` at once, and each is then journaled at its ordinal by the
+  run's entry reader, so the journal is byte for byte the one the reads one after another leave, whatever order the
+  live reads finish in. A read the journal holds is served on a resume and never read; the batch's records are
+  appended together with one `EffectJournal.AppendBatch`.
+- **Failure stays in its slot.** A read that could not read, or that its codec refuses, is its own
+  `Read.Unavailable`; a read that throws is thrown at its turn, leaving the journal the sequential reads would.
+
+**What a consumer pays.**
+
+- **`PlanRecorders` gains `ReadMany`** (`EntryBatchReader`), declared last. A host that builds the record in full
+  adds the field (`EntryBatchReader.live` outside a run); one that takes `PlanRecorders.live`, or the recorders a
+  run hands it, changes nothing.
+- **A `Reads` built without a batch reader reads a batch one read after another**, so a plan that wants the overlap
+  builds its reads with `plan.ReadMany`.
+
+**What did not move.** `EntryReader`, every `Reads` member and its answers, `ReadRecord` and the journal's records
+and stored form, `RefreshingReader` (a refreshing read is not a batch member), the program wire and every `.fst`.
 
 ## 0.19.0 — an indeterminate step can be reconciled by the host (Phase 2904), and what rode the draft (Phases 2905, 2906, 2829, 2830, 2831, 2832, 2834, 2579, 2852, 2853, 2924, 2970, 2973, 3039, 3042, 3070, 3071)
 

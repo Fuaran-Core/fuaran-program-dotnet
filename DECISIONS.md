@@ -7892,3 +7892,93 @@ tier, whose adapter is written over an arm.
 
 **Class.** Additive. The surface guard reports added members only. `v0.19.0` is tagged, so the change opens the
 `0.20.0` draft.
+
+## D100 — Several independent reads at once: `Reads.ReadMany` over a run's batch reader (`EntryBatchReader`, `PlanRecorders.ReadMany`); the reads the run would perform are read first, up to a degree at once, and every read is then handed to the entry reader in declared order, so the journal is byte for byte the one the reads one after another leave; a read the journal holds is served and never read; the batch's records are appended together; a read that throws is thrown at its turn; tested, not modelled (2026-12-11)
+
+**2026-12-11. Phase 3072.**
+
+**Context.** A plan that reads several independent stores reads them one after another: each `Reads.Read` goes
+through the run's `EntryReader`, which journals the read at the next ordinal before the plan can ask for the next.
+Where each read waits on the world (a file, a remote store), the run waits for the sum of them. The journal's
+determinism is the constraint: the ordinals, the records and their bytes must not depend on which read finishes
+first, and a resume must be served what was journaled.
+
+**Premises checked first.** Held: `Reads`, `EntryReader`, `ReadRecord` and `RecordedRead` are in
+`DurableReplay.fs` since D96, and the cursor is the replay session's (`ReplaySession`, same file); the entry reader
+a plan is handed is built in `Durable.fs` (`runGuardedAt`) over the session's wrapper. Held: `EffectJournal.AppendBatch`
+(D97) and the claim-check reads (D98) are in place, and both are used unchanged. Held: no `Task`, `async` or
+`SemaphoreSlim` was in the server package, and the Fable parity leg compiles no server source, so a thread pool
+is safe to use here. Sharpened: the shard named `SemaphoreSlim` and `Task.WhenAll`; the reads are synchronous
+thunks, so the batch is a declared-order work queue served by `min(degree, live reads)` workers, the calling
+thread one of them, joined with `Task.WaitAll` — degree 1 starts no task. Refuted: the shard called the change
+additive. A run can only hand a plan a batch reader through `PlanRecorders`, so the record gains a field (§3), and
+the class is breaking.
+
+**Decision.**
+
+1. **`EntryBatchReader` beside `EntryReader`, which does not move.** `int -> (string * (unit -> Result<JVal,
+   string>)) list -> Result<JVal, string> list`: the degree, then the reads by subject, answering one result per
+   read in declared order and stopping after the first `Error`, as a plan reading one after another stops.
+   `EntryBatchReader.live` (outside a durable run) reads them all ahead. Every batch reader is one shape: the reads
+   the run would perform are read first, up to the degree at once, and then each read is handed, in declared
+   order, to the run's own `EntryReader`, whose read answers what was read ahead. So every read is journaled at
+   its ordinal exactly as a read on its own is, by the same code, and the order the live reads finish in decides
+   nothing.
+2. **`ReadRequest<'T>` and `Reads.ReadMany(maxDegree, requests)`.** A request names one of the four `Reads`
+   members — `Read`, the two `ReadByDigest` forms and `ReadBytesByDigest` — and the batch answers what those
+   members, called one after another, would answer: the same records at the same ordinals, the same decodes and
+   memo, the same `Degraded`. Each member was split into its live read and the serving of its record (a private
+   stage), so the single read and the batch share one body; `Reads.Read` and the others are now that stage read
+   alone. A read that could not read, or that its codec refuses, is its own slot's `Read.Unavailable`. A request
+   refused before it reads (a claim-check request with no locator) stops the batch there; the reads before it are
+   journaled and the reads after it are not read. A degree below 1 reads one at a time. A `Reads` built without a
+   batch reader (`Reads(reader)`, `Reads.Over reader`, `Reads.Over(reader, refreshing)`) reads the batch one read
+   after another on the calling thread, never ahead. A refreshing read is not a batch member: its refresh is an act
+   the run performs immediately before its read, which a read ahead would reorder.
+3. **`PlanRecorders.ReadMany`, the run's batch reader.** D63 made a further plan-phase recorder a field rather than
+   another `run*`, and the record is the only thing a run hands its plan, so the batch reader is a field, appended
+   last. Rejected: attaching it to the `EntryReader` value through a weak table, as D97 attached `AppendBatch` to the
+   journal — an F# function value has no identity a host can rely on (a partial application or a wrapper makes a
+   new one), so the batch would fall back to one read at a time without anyone seeing why. Rejected: retyping
+   `EntryReader`, which every host and witness names. Under `Durable.runPlanning` the run's batch reader asks the
+   replay session which of the next ordinals its wrapper would PERFORM (`PerformsAhead`, answered off the index
+   alone: nothing written, the cursor unmoved), and reads only those ahead. A read the journal holds is served and
+   never read; a step the journal holds as diverged, undecided or held is refused at its turn by the wrapper, as it
+   is alone. The reads are read ahead only while the run is not compensating.
+4. **The batch's records are appended together.** While a batch runs, the session holds the records it writes and
+   appends them, in the order written, with one `EffectJournal.AppendBatch` when the batch ends, however it ends.
+   Only reads run under it, and a read repeats freely: a process that dies before the append leaves the reads
+   unjournaled and a resume reads them again, as it reads again a read whose `Attempted` record it finds alone. A
+   journal without a native batch writer appends them one by one (D97's fallback).
+5. **A read that throws is thrown at its turn.** An exception in a read ahead is caught with its stack, and thrown
+   when that read's turn comes, inside the wrapper, so the journal is the one the reads one after another leave:
+   the reads before it completed, its `Attempted` record, nothing after it. A read after it that was already read
+   ahead is discarded unjournaled; it was a read, and nothing in the world moved. Rejected: turning the exception
+   into that slot's `Unavailable`, which would journal a record the sequential reads never write.
+6. **One difference from the reads one after another, recorded rather than hidden.** The batch journals every read
+   before it decodes any, so a record the serve refuses as malformed (`ReadRecord.Malformed`) is refused after the
+   later reads are journaled. Only a journal holding a record no typed read wrote can show it.
+
+**Verification.** Seven unit tests in `TypedReadTests.fs` (answers in declared order under a reversed completion
+order forced with gates; degree 1 on the calling thread; at most the degree at once, and the degree reached; degree
+0; unavailable and refused slots kept apart; a refused request stopping the batch; a `Reads` without a batch reader
+reading in turn) and five durable tests in `ToyDurableReplayTests.fs` over `JournalStore.file` (every form journals
+byte for byte the file the reads one after another write, under declared, reversed and mixed completion orders;
+one `AppendBatch` and no read record appended alone; a resume serves every journaled read and runs no live read; a
+batch resuming a sequential run that died inside the reads serves what was journaled and reads the rest, to the
+bytes of an uninterrupted run; a throwing read leaves the sequential journal). No test waits on wall time: the
+orders are forced with gates. Each was seen red against a deliberately broken batch reader.
+**Proof leg** (`proofs/check.ps1 -Runs 3`, pinned F\* `v2026.09.06` / Z3 `4.13.3`): `PROOF LEG GREEN` — 3 cold
+checks with `--quake 3` of the five models, every extraction identical to its committed oracle, all 171 differential
+cases green, and the release asset's sha256 (`40cf38c5…0a787`) identical to `asset.json`. No `.fst` changed.
+
+**Not claimed.** A theorem. The staging model's `entry_read` answers one read at its ordinal; a batch is, in the
+journal, those reads one after another, which is what the byte-identity tests witness, so the model needs no batch
+form and no `.fst` moves. A speed-up figure: the gain is the overlap of reads that wait on the world, which a host
+measures on its own stores.
+
+**Class.** Breaking: the surface guard reports `PlanRecorders` gaining `ReadMany` (and its constructor), and
+everything else added — `EntryBatchReader`, `ReadRequest<'T>`, `Reads.ReadMany`, two `Reads.Over` overloads.
+Rides the `0.20.0` draft: the slot does not advance, its class does. A host that builds `PlanRecorders` in full
+adds the field; one that takes `PlanRecorders.live` or the recorders a run hands it changes nothing. The journal's
+records and stored form, `EntryReader`, the program wire and every `.fst` do not move.
