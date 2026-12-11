@@ -50,10 +50,9 @@ first sweep.
 | `integer-only` | profile, **PROPOSED** | 1 | `toy` |
 <!-- /witness-coverage -->
 
-## 0.19.0 — DRAFT (untagged) — an indeterminate step can be reconciled by the host (Phase 2904), and what rode the draft (Phases 2905, 2906, 2829, 2830, 2831, 2832, 2834, 2579, 2852, 2853, 2924, 2970, 2973, 3070, 3071)
+## 0.19.0 — an indeterminate step can be reconciled by the host (Phase 2904), and what rode the draft (Phases 2905, 2906, 2829, 2830, 2831, 2832, 2834, 2579, 2852, 2853, 2924, 2970, 2973, 3039, 3042, 3070, 3071)
 
-**Class: breaking.** `v0.18.0` is tagged, so the change opens 0.19.0; the slot is a DRAFT, and tagging `v0.19.0` is
-the release gesture, a separate recorded act. The surface guard over `Fuaran.Program.Server` reports one
+**Class: breaking.** Released 2026-12-11 as `v0.19.0` (over `v0.18.0`). The surface guard over `Fuaran.Program.Server` reports one
 added-but-breaking member, the union case `JournalPhase.Reconciled`, beside sixteen additive ones. The behaviour
 moves too: a run that stops on an undecided step is no longer complete. `DECISIONS.md` D76 records the ruling.
 The program wire specification does not move, and the staging model does not: the reconciliation is recorded on
