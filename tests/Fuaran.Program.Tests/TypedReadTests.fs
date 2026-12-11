@@ -1186,8 +1186,214 @@ let private digestRefTests =
                   "empty locator refused"
           } ]
 
+// ─── several independent reads at once (Phase 3072) ─────────────────────────
+
+/// The record of node `n-<i>`.
+let private recordOf (i: int) =
+    sprintf """{"node":"n-%d","note":null}""" i
+
+/// A read that answers `content` after `before` has run, noting the thread it
+/// ran on.
+let private readOn (threads: System.Collections.Concurrent.ConcurrentQueue<int * int>) (i: int) (before: unit -> unit) =
+    fun () ->
+        before ()
+        threads.Enqueue((i, System.Environment.CurrentManagedThreadId))
+        Ok(recordOf i)
+
+let private readMany =
+    testList
+        "several independent reads at once answer what the reads one after another answer"
+        [ test "the answers are in declared order, whatever order the live reads finish in" {
+              let alone = Reads.Over EntryReader.live
+
+              let expected =
+                  [ for i in 0..3 -> alone.Read(recordCodec, sprintf "r%d" i, (fun () -> Ok(recordOf i))) ]
+                  |> List.map (function
+                      | Ok read -> read
+                      | Error tier -> failtest tier)
+
+              // Each read waits for the one after it to answer: they finish in
+              // reverse order, which only reads running at once can do.
+              let answered = Array.init 4 (fun _ -> ToyDurableReplayTests.Gate())
+              let threads = System.Collections.Concurrent.ConcurrentQueue()
+
+              let requests =
+                  [ for i in 0..3 ->
+                        ReadRequest.Read(
+                            recordCodec,
+                            sprintf "r%d" i,
+                            (fun () ->
+                                if i < 3 then
+                                    answered[i + 1].Pass()
+
+                                let answer = readOn threads i ignore ()
+                                answered[i].Open()
+                                answer)
+                        ) ]
+
+              let reads = Reads.Over(EntryReader.live, EntryBatchReader.live)
+
+              Expect.equal (reads.ReadMany(4, requests)) (Ok expected) "the reads' answers, in declared order"
+              Expect.equal (threads |> Seq.map fst |> List.ofSeq) [ 3; 2; 1; 0 ] "premise: they finished in reverse"
+          }
+
+          test "a degree of one reads on the calling thread, in declared order" {
+              let threads = System.Collections.Concurrent.ConcurrentQueue()
+
+              let requests =
+                  [ for i in 0..3 -> ReadRequest.Read(recordCodec, sprintf "r%d" i, readOn threads i ignore) ]
+
+              let reads = Reads.Over(EntryReader.live, EntryBatchReader.live)
+
+              Expect.isOk (reads.ReadMany(1, requests)) "the batch answers"
+
+              Expect.equal
+                  (List.ofSeq threads)
+                  [ for i in 0..3 -> i, System.Environment.CurrentManagedThreadId ]
+                  "no read left the calling thread"
+          }
+
+          test "no more reads run at once than the degree, and the degree is reached" {
+              let inFlight = ref 0
+              let peak = ref 0
+              let together = new System.Threading.CountdownEvent(2)
+              let threads = System.Collections.Concurrent.ConcurrentQueue()
+
+              let enter (i: int) () =
+                  let now = System.Threading.Interlocked.Increment(&inFlight.contents)
+
+                  let mutable seen = peak.Value
+
+                  while now > seen
+                        && System.Threading.Interlocked.CompareExchange(&peak.contents, now, seen) <> seen do
+                      seen <- peak.Value
+
+                  // The first two reads wait until both have started.
+                  if i < 2 then
+                      together.Signal() |> ignore
+
+                      if not (together.Wait(System.TimeSpan.FromMinutes 1.0)) then
+                          failwith "the first two reads did not run at once"
+
+                  System.Threading.Interlocked.Decrement(&inFlight.contents) |> ignore
+
+              let requests =
+                  [ for i in 0..5 -> ReadRequest.Read(recordCodec, sprintf "r%d" i, readOn threads i (enter i)) ]
+
+              let reads = Reads.Over(EntryReader.live, EntryBatchReader.live)
+
+              Expect.isOk (reads.ReadMany(2, requests)) "the batch answers"
+              Expect.equal peak.Value 2 "two at once, never more"
+          }
+
+          test "a degree below one reads one at a time" {
+              let threads = System.Collections.Concurrent.ConcurrentQueue()
+
+              let requests =
+                  [ for i in 0..2 -> ReadRequest.Read(recordCodec, sprintf "r%d" i, readOn threads i ignore) ]
+
+              let reads = Reads.Over(EntryReader.live, EntryBatchReader.live)
+
+              Expect.equal
+                  (reads.ReadMany(0, requests))
+                  (Ok [ Read.Available "n-0"; Read.Available "n-1"; Read.Available "n-2" ])
+                  "every read answers"
+
+              Expect.equal
+                  (threads |> Seq.map snd |> Seq.distinct |> List.ofSeq)
+                  [ System.Environment.CurrentManagedThreadId ]
+                  "on the calling thread"
+          }
+
+          test "a read that could not read, or that its codec refuses, is its own slot's and no other's" {
+              let reads = Reads.Over(EntryReader.live, EntryBatchReader.live)
+
+              let notRead =
+                  { Subject = "r1"
+                    Cause = ReadCause.NotRead "the store is unreachable" }
+
+              let refused =
+                  { Subject = "r3"
+                    Cause = ReadCause.Undecodable("record-v1", "node is not a string") }
+
+              Expect.equal
+                  (reads.ReadMany(
+                      4,
+                      [ ReadRequest.Read(recordCodec, "r0", (fun () -> Ok(recordOf 0)))
+                        ReadRequest.Read(recordCodec, "r1", (fun () -> Error "the store is unreachable"))
+                        ReadRequest.Read(recordCodec, "r2", (fun () -> Ok(recordOf 2)))
+                        ReadRequest.Read(recordCodec, "r3", (fun () -> Ok """{"node":42}""")) ]
+                  ))
+                  (Ok
+                      [ Read.Available "n-0"
+                        Read.Unavailable notRead
+                        Read.Available "n-2"
+                        Read.Unavailable refused ])
+                  "each read's own answer in its own slot"
+
+              Expect.equal reads.Degraded [ notRead; refused ] "the ledger holds the two, in declared order"
+          }
+
+          test "a request refused before it reads stops the batch there, as the reads one after another stop" {
+              let journaled = ResizeArray<string>()
+
+              let reader: EntryReader =
+                  fun subject read ->
+                      journaled.Add subject
+                      read ()
+
+              let reads =
+                  Reads.Over(reader, EntryBatchReader.ahead (List.map (fun _ -> true)) reader)
+
+              let laterRead = ref false
+
+              let answer =
+                  reads.ReadMany(
+                      4,
+                      [ ReadRequest.Read(recordCodec, "r0", (fun () -> Ok(recordOf 0)))
+                        ReadRequest.ByDigest(recordCodec, "r1", "", (fun _ -> Ok(recordOf 1)))
+                        ReadRequest.Read(
+                            recordCodec,
+                            "r2",
+                            (fun () ->
+                                laterRead.Value <- true
+                                Ok(recordOf 2))
+                        ) ]
+                  )
+
+              Expect.equal answer (Error "read-ref locator must be non-empty") "the request's refusal"
+              Expect.equal (List.ofSeq journaled) [ "r0" ] "only the read before it reached the reader"
+              Expect.isFalse laterRead.Value "the read after it was never read"
+          }
+
+          test "reads built without the run's batch reader read the batch one after another, none ahead of its turn" {
+              let events = System.Collections.Concurrent.ConcurrentQueue<string>()
+
+              let reader: EntryReader =
+                  fun subject read ->
+                      events.Enqueue("turn " + subject)
+                      read ()
+
+              let requests =
+                  [ for i in 0..2 ->
+                        ReadRequest.Read(
+                            recordCodec,
+                            sprintf "r%d" i,
+                            (fun () ->
+                                events.Enqueue(sprintf "read r%d" i)
+                                Ok(recordOf i))
+                        ) ]
+
+              Expect.isOk ((Reads.Over reader).ReadMany(4, requests)) "the batch answers"
+
+              Expect.equal
+                  (List.ofSeq events)
+                  [ "turn r0"; "read r0"; "turn r1"; "read r1"; "turn r2"; "read r2" ]
+                  "each read is read at its turn, in declared order"
+          } ]
+
 [<Tests>]
 let tests =
     testList
         "Phase 2175 - a read is typed Unavailable, decoded by the store's codec, memoised by content, and visible to the commit step"
-        [ codec; degraded; memo; digestRefTests ]
+        [ codec; degraded; memo; digestRefTests; readMany ]

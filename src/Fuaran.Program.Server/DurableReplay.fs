@@ -79,6 +79,122 @@ module EntryReader =
     [<Literal>]
     let Capability = "ReadEntry"
 
+/// How a plan reads SEVERAL independent subjects at once (Phase 3072, D100):
+/// handed the most reads that may run at once and the reads in declared order
+/// — each its name and its live read, as `EntryReader` is handed one — it
+/// answers each read's answer in that order, and stops after the first
+/// `Error`, which is the last answer it gives.
+///
+/// The batch is the same reads, one after another, with only the live reads
+/// moved: every read the run would PERFORM runs first, up to the degree at
+/// once, and each is then handed to the run's entry reader in declared order
+/// on the calling thread, which journals it at its ordinal exactly as a read
+/// on its own would be journaled. A read the journal already holds is served
+/// from it and its live read never runs. So the journal a batch leaves is the
+/// journal the reads one after another leave, whatever order the live reads
+/// finished in, and a resume cannot tell which wrote it.
+///
+/// The reads must be independent: none reads through the run's recorders,
+/// and any two may run at once on different threads. An exception a live read
+/// throws is held in its slot and thrown on the calling thread when the
+/// journal reaches that read, after every read before it is journaled — where
+/// the reads one after another would have thrown it.
+type EntryBatchReader =
+    int -> (string * (unit -> Result<Fuaran.Core.JVal, string>)) list -> Result<Fuaran.Core.JVal, string> list
+
+/// What a live read left, run ahead of its turn.
+[<RequireQualifiedAccess>]
+type private Fetched =
+    | Answered of Result<Fuaran.Core.JVal, string>
+    | Threw of System.Runtime.ExceptionServices.ExceptionDispatchInfo
+
+module EntryBatchReader =
+
+    /// Run the reads `live` marks, up to `maxDegree` at once (at least one,
+    /// at most one per read), and hold what each left in its slot. The calling
+    /// thread is one of the workers, so a degree of one starts no task; each
+    /// worker takes the next read in declared order. Nothing a read throws
+    /// escapes here: it is held, so no read's failure loses another's answer.
+    let private fetch
+        (maxDegree: int)
+        (reads: (unit -> Result<Fuaran.Core.JVal, string>) array)
+        (live: bool array)
+        : Fetched option array =
+        let fetched: Fetched option array = Array.zeroCreate reads.Length
+        let due = Array.init reads.Length id |> Array.filter (fun i -> live[i])
+        let workers = min (max 1 maxDegree) due.Length
+
+        if workers > 0 then
+            let next = ref -1
+
+            let work () =
+                let mutable taken = System.Threading.Interlocked.Increment(&next.contents)
+
+                while taken < due.Length do
+                    let i = due[taken]
+
+                    fetched[i] <-
+                        Some(
+                            try
+                                Fetched.Answered(reads[i]())
+                            with error ->
+                                Fetched.Threw(System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture error)
+                        )
+
+                    taken <- System.Threading.Interlocked.Increment(&next.contents)
+
+            let others =
+                Array.init (workers - 1) (fun _ -> System.Threading.Tasks.Task.Run(System.Action work))
+
+            work ()
+            System.Threading.Tasks.Task.WaitAll others
+
+        fetched
+
+    /// The batch over `reader`, where `performs` answers, for the reads'
+    /// names in declared order, which reads the run would perform rather than
+    /// serve. A read it wrongly says is served is read on the calling thread
+    /// when its turn comes, as a read on its own is; the journal is the
+    /// reader's either way.
+    let internal ahead (performs: string list -> bool list) (reader: EntryReader) : EntryBatchReader =
+        fun maxDegree reads ->
+            let reads = Array.ofList reads
+            let live = performs (reads |> Array.map fst |> List.ofArray) |> Array.ofList
+
+            let fetched =
+                fetch maxDegree (reads |> Array.map snd) (Array.init reads.Length (fun i -> i < live.Length && live[i]))
+
+            let answers = ResizeArray<Result<Fuaran.Core.JVal, string>>()
+            let mutable i = 0
+
+            while i < reads.Length do
+                let subject, read = reads[i]
+
+                let turn =
+                    match fetched[i] with
+                    | Some(Fetched.Answered answer) -> fun () -> answer
+                    | Some(Fetched.Threw thrown) ->
+                        fun () ->
+                            thrown.Throw()
+                            Unchecked.defaultof<_>
+                    | None -> read
+
+                let answer = reader subject turn
+                answers.Add answer
+                i <- if Result.isError answer then reads.Length else i + 1
+
+            List.ofSeq answers
+
+    /// The batch outside a durable run: every read is live, so all of them
+    /// run ahead, up to the degree at once.
+    let live: EntryBatchReader = ahead (List.map (fun _ -> true)) EntryReader.live
+
+    /// The batch over `reader` with nothing run ahead: each read in turn,
+    /// on the calling thread — what `Reads.ReadMany` does over a `Reads` built
+    /// without the run's batch reader.
+    let internal sequential (reader: EntryReader) : EntryBatchReader =
+        ahead (List.map (fun _ -> false)) reader
+
 /// How a plan PERFORMS AN ACT that is not a read (Phase 2222, D63): handed
 /// the act's NAME — the subject the journal records, a host's own vocabulary,
 /// log-safe — and the act itself, it answers what the act answered. Outside a
@@ -329,6 +445,64 @@ type private ReadSlot =
     | Unhashed of content: string * decoded: obj
     | ByContent of System.Collections.Generic.Dictionary<string, obj>
 
+/// Which of `Reads`'s reads a batch member is, with what that read is handed.
+[<RequireQualifiedAccess; NoEquality; NoComparison>]
+type internal ReadForm<'T> =
+    | Content of codec: ReadCodec<'T> * read: (unit -> Result<string, string>)
+    | Text of codec: ReadCodec<'T> * locator: string * resolve: (string -> Result<string, string>)
+    | Bytes of
+        codecName: string *
+        decode: (byte[] -> Result<'T, string>) *
+        locator: string *
+        resolve: (string -> Result<byte[], string>)
+    | OnePass of read: (unit -> Result<'T * ReadRef, string>) * resolve: (ReadRef -> Result<'T * ReadRef, string>)
+
+/// **One read of a `Reads.ReadMany` batch** (Phase 3072, D100), named for the
+/// `Reads` member it is read as, and handed what that member is handed: a
+/// member of a batch is journaled, served and decoded exactly as the same read
+/// on its own — inline content, or a claim-check `DigestRef` (Phase 3071, D98).
+[<Sealed>]
+type ReadRequest<'T> private (subject: string, form: ReadForm<'T>) =
+
+    member internal _.Subject: string = subject
+    member internal _.Form: ReadForm<'T> = form
+
+    /// `Reads.Read(codec, subject, read)` as a batch member.
+    static member Read(codec: ReadCodec<'T>, subject: string, read: unit -> Result<string, string>) : ReadRequest<'T> =
+        ReadRequest(subject, ReadForm.Content(codec, read))
+
+    /// `Reads.ReadByDigest(codec, subject, locator, resolve)` as a batch member.
+    static member ByDigest
+        (codec: ReadCodec<'T>, subject: string, locator: string, resolve: string -> Result<string, string>)
+        : ReadRequest<'T> =
+        ReadRequest(subject, ReadForm.Text(codec, locator, resolve))
+
+    /// `Reads.ReadBytesByDigest(codecName, decode, subject, locator, resolve)`
+    /// as a batch member.
+    static member BytesByDigest
+        (
+            codecName: string,
+            decode: byte[] -> Result<'T, string>,
+            subject: string,
+            locator: string,
+            resolve: string -> Result<byte[], string>
+        ) : ReadRequest<'T> =
+        ReadRequest(subject, ReadForm.Bytes(codecName, decode, locator, resolve))
+
+    /// The one-pass `Reads.ReadByDigest(subject, read, resolve)` as a batch
+    /// member.
+    static member ByDigest
+        (subject: string, read: unit -> Result<'T * ReadRef, string>, resolve: ReadRef -> Result<'T * ReadRef, string>)
+        : ReadRequest<'T> =
+        ReadRequest(subject, ReadForm.OnePass(read, resolve))
+
+/// A read split at its journal: the live read the journal is handed, and how
+/// the journaled answer is served.
+type private Staged<'T> =
+    { Subject: string
+      Perform: unit -> Result<Fuaran.Core.JVal, string>
+      Serve: Result<Fuaran.Core.JVal, string> -> Result<Read<'T>, string> }
+
 /// **The typed, codec-named reads of ONE run** (Phase 2175, D41), over the
 /// run's `EntryReader` — so every read is journaled at its ordinal and served
 /// on replay exactly as 2165's entry read is (D39), and a resumed run decodes
@@ -354,6 +528,11 @@ type private ReadSlot =
 ///     `ReadRecord`; a refresh that fails is the read's failure, answered as
 ///     `Read.Unavailable` with the refresh's reason, exactly as a read that
 ///     could not read is.
+///   * `ReadMany(maxDegree, requests)` is several independent reads at once
+///     (Phase 3072, D100), over the run's `EntryBatchReader` — so built with
+///     `Reads.Over(reader, batch)`: each request is the member it names, the
+///     live reads run ahead up to the degree at once, and the journal is the
+///     one those reads, one after another, would leave.
 ///   * `Degraded` enumerates the run's unavailable reads, in read order, and
 ///     `Refusal ()` is the refusal a plan returns for them. The plan's step
 ///     that precedes its first performed op — any `Apply` of the plan phase,
@@ -388,7 +567,7 @@ type private ReadSlot =
 /// through does not know it exists. It is deterministic under replay — the
 /// same served answers, in the same order, rebuild the same ledger and memo.
 [<Sealed>]
-type Reads private (reader: EntryReader, refreshing: RefreshingReader option) =
+type Reads private (reader: EntryReader, refreshing: RefreshingReader option, batch: EntryBatchReader option) =
     let slots =
         System.Collections.Generic.Dictionary<struct (string * string), ReadSlot>()
 
@@ -449,8 +628,9 @@ type Reads private (reader: EntryReader, refreshing: RefreshingReader option) =
     /// Shared claim-check read over raw payloads (text or `byte[]`): computes
     /// `ReadRef` via `refOf`, journals only `DigestRef`, verifies SHA-256 and
     /// byte length on resume, and memoises decodes by digest without pinning
-    /// large payloads in memory.
-    let readPayloadByDigest
+    /// large payloads in memory. A locator that names nothing is refused
+    /// before anything is read or journaled.
+    let payloadStage
         (codecName: string)
         (refOf: string -> 'Raw -> ReadRef)
         (decodeRaw: 'Raw -> Result<'T, string>)
@@ -458,13 +638,13 @@ type Reads private (reader: EntryReader, refreshing: RefreshingReader option) =
         (subject: string)
         (locator: string)
         (resolve: string -> Result<'Raw, string>)
-        : Result<Read<'T>, string> =
+        : Result<Staged<'T>, string> =
         if System.String.IsNullOrEmpty locator then
             Error "read-ref locator must be non-empty"
         else
             let mutable liveRead: Result<'Raw * ReadRef, string> option = None
 
-            reader subject (fun () ->
+            let perform () =
                 match resolve locator with
                 | Error reason ->
                     liveRead <- Some(Error reason)
@@ -472,42 +652,52 @@ type Reads private (reader: EntryReader, refreshing: RefreshingReader option) =
                 | Ok raw ->
                     let readRef = refOf locator raw
                     liveRead <- Some(Ok(raw, readRef))
-                    ReadRecord.encodeDigestRef readRef)
-            |> Result.bind ReadRecord.decodeRecord
-            |> Result.map (fun recorded ->
-                let decodeVerified (digest: string) (raw: 'Raw) =
-                    match decodeByDigest (struct (codecName, subject)) digest (fun () -> decodeRaw raw) with
-                    | Ok value -> Read.Available value
-                    | Error reason -> Read.Unavailable(unavailable subject (ReadCause.Undecodable(codecName, reason)))
+                    ReadRecord.encodeDigestRef readRef
 
-                match recorded, liveRead with
-                | RecordedRead.Unavailable reason, _ ->
-                    Read.Unavailable(unavailable subject (ReadCause.NotRead reason))
-                | RecordedRead.Content content, _ ->
-                    match decodeInline content with
-                    | Ok value -> Read.Available value
-                    | Error reason -> Read.Unavailable(unavailable subject (ReadCause.Undecodable(codecName, reason)))
-                | RecordedRead.DigestRef readRef, Some(Ok(raw, liveRef)) when liveRef = readRef ->
-                    decodeVerified readRef.Digest raw
-                | RecordedRead.DigestRef readRef, _ ->
-                    match resolve readRef.Locator with
-                    | Error reason ->
-                        Read.Unavailable(
-                            unavailable subject (ReadCause.NotRead(ReadRef.unavailableReason readRef reason))
-                        )
-                    | Ok resolvedRaw ->
-                        let actual = refOf readRef.Locator resolvedRaw
+            let serve (answer: Result<Fuaran.Core.JVal, string>) =
+                answer
+                |> Result.bind ReadRecord.decodeRecord
+                |> Result.map (fun recorded ->
+                    let decodeVerified (digest: string) (raw: 'Raw) =
+                        match decodeByDigest (struct (codecName, subject)) digest (fun () -> decodeRaw raw) with
+                        | Ok value -> Read.Available value
+                        | Error reason ->
+                            Read.Unavailable(unavailable subject (ReadCause.Undecodable(codecName, reason)))
 
-                        if actual.Digest = readRef.Digest && actual.ByteLength = readRef.ByteLength then
-                            decodeVerified readRef.Digest resolvedRaw
-                        else
+                    match recorded, liveRead with
+                    | RecordedRead.Unavailable reason, _ ->
+                        Read.Unavailable(unavailable subject (ReadCause.NotRead reason))
+                    | RecordedRead.Content content, _ ->
+                        match decodeInline content with
+                        | Ok value -> Read.Available value
+                        | Error reason ->
+                            Read.Unavailable(unavailable subject (ReadCause.Undecodable(codecName, reason)))
+                    | RecordedRead.DigestRef readRef, Some(Ok(raw, liveRef)) when liveRef = readRef ->
+                        decodeVerified readRef.Digest raw
+                    | RecordedRead.DigestRef readRef, _ ->
+                        match resolve readRef.Locator with
+                        | Error reason ->
                             Read.Unavailable(
-                                unavailable
-                                    subject
-                                    (ReadCause.NotRead(
-                                        ReadRef.movedSinceReadReason readRef actual.Digest actual.ByteLength
-                                    ))
-                            ))
+                                unavailable subject (ReadCause.NotRead(ReadRef.unavailableReason readRef reason))
+                            )
+                        | Ok resolvedRaw ->
+                            let actual = refOf readRef.Locator resolvedRaw
+
+                            if actual.Digest = readRef.Digest && actual.ByteLength = readRef.ByteLength then
+                                decodeVerified readRef.Digest resolvedRaw
+                            else
+                                Read.Unavailable(
+                                    unavailable
+                                        subject
+                                        (ReadCause.NotRead(
+                                            ReadRef.movedSinceReadReason readRef actual.Digest actual.ByteLength
+                                        ))
+                                ))
+
+            Ok
+                { Subject = subject
+                  Perform = perform
+                  Serve = serve }
 
     /// The decode of `content` the slot's memo holds, or a fresh one recorded
     /// under the slot's content key.
@@ -545,41 +735,171 @@ type Reads private (reader: EntryReader, refreshing: RefreshingReader option) =
             slots[slot] <- Unhashed(content, box fresh)
             fresh
 
-    /// A raw read, journaled through `journal` as its `ReadRecord`, decoded
-    /// through `codec`.
-    let typed
-        (journal: (unit -> Result<Fuaran.Core.JVal, string>) -> Result<Fuaran.Core.JVal, string>)
+    /// A raw read split at its journal: the live read answers its
+    /// `ReadRecord`, and the journaled record is decoded through `codec`.
+    let contentStage (codec: ReadCodec<'T>) (subject: string) (read: unit -> Result<string, string>) : Staged<'T> =
+        { Subject = subject
+          Perform = fun () -> Ok(ReadRecord.encode (read ()))
+          Serve =
+            fun answer ->
+                answer
+                |> Result.bind ReadRecord.decode
+                |> Result.map (fun raw ->
+                    match raw with
+                    | Error reason -> Read.Unavailable(unavailable subject (ReadCause.NotRead reason))
+                    | Ok content ->
+                        match decodeIn (struct (codec.Name, subject)) codec content with
+                        | Ok value -> Read.Available value
+                        | Error reason ->
+                            Read.Unavailable(unavailable subject (ReadCause.Undecodable(codec.Name, reason)))) }
+
+    /// A large text payload's claim-check read, staged (Phase 3071, D98).
+    let textStage
         (codec: ReadCodec<'T>)
         (subject: string)
-        (read: unit -> Result<string, string>)
-        : Result<Read<'T>, string> =
-        journal (fun () -> Ok(ReadRecord.encode (read ())))
-        |> Result.bind ReadRecord.decode
-        |> Result.map (fun raw ->
-            match raw with
-            | Error reason -> Read.Unavailable(unavailable subject (ReadCause.NotRead reason))
-            | Ok content ->
-                match decodeIn (struct (codec.Name, subject)) codec content with
-                | Ok value -> Read.Available value
-                | Error reason -> Read.Unavailable(unavailable subject (ReadCause.Undecodable(codec.Name, reason))))
+        (locator: string)
+        (resolve: string -> Result<string, string>)
+        : Result<Staged<'T>, string> =
+        payloadStage
+            codec.Name
+            ReadRef.ofText
+            codec.Decode
+            (decodeIn (struct (codec.Name, subject)) codec)
+            subject
+            locator
+            resolve
+
+    /// A large raw-byte payload's claim-check read, staged (Phase 3071, D98).
+    let bytesStage
+        (codecName: string)
+        (decode: byte[] -> Result<'T, string>)
+        (subject: string)
+        (locator: string)
+        (resolve: string -> Result<byte[], string>)
+        : Result<Staged<'T>, string> =
+        let decodeInline (content: string) =
+            let bytes = System.Text.UTF8Encoding(false).GetBytes content
+            let digest = (ContentDigest.ofBytes bytes).Text
+            decodeByDigest (struct (codecName, subject)) digest (fun () -> decode bytes)
+
+        payloadStage codecName ReadRef.ofBytes decode decodeInline subject locator resolve
+
+    /// The one-pass claim-check read, staged (Phase 3071, D98).
+    let onePassStage
+        (subject: string)
+        (read: unit -> Result<'T * ReadRef, string>)
+        (resolve: ReadRef -> Result<'T * ReadRef, string>)
+        : Staged<'T> =
+        let mutable liveRead: Result<'T * ReadRef, string> option = None
+
+        let perform () =
+            match read () with
+            | Error reason ->
+                liveRead <- Some(Error reason)
+                Ok(ReadRecord.encode (Error reason))
+            | Ok(value, readRef) ->
+                match ReadRecord.encodeDigestRef readRef with
+                | Error err -> Error err
+                | Ok encoded ->
+                    liveRead <- Some(Ok(value, readRef))
+                    Ok encoded
+
+        let serve (answer: Result<Fuaran.Core.JVal, string>) =
+            answer
+            |> Result.bind ReadRecord.decodeRecord
+            |> Result.bind (fun recorded ->
+                match recorded, liveRead with
+                | RecordedRead.Unavailable reason, _ ->
+                    Ok(Read.Unavailable(unavailable subject (ReadCause.NotRead reason)))
+                | RecordedRead.Content _, _ -> Error ReadRecord.Malformed
+                | RecordedRead.DigestRef readRef, Some(Ok(value, liveRef)) when liveRef = readRef ->
+                    Ok(Read.Available value)
+                | RecordedRead.DigestRef readRef, _ ->
+                    match resolve readRef with
+                    | Error reason ->
+                        Ok(
+                            Read.Unavailable(
+                                unavailable subject (ReadCause.NotRead(ReadRef.unavailableReason readRef reason))
+                            )
+                        )
+                    | Ok(value, actualRef) ->
+                        match ReadRef.validate actualRef with
+                        | Error reason ->
+                            Ok(
+                                Read.Unavailable(
+                                    unavailable subject (ReadCause.NotRead(ReadRef.unavailableReason readRef reason))
+                                )
+                            )
+                        | Ok validActual when
+                            validActual.Digest = readRef.Digest
+                            && validActual.ByteLength = readRef.ByteLength
+                            ->
+                            Ok(Read.Available value)
+                        | Ok validActual ->
+                            Ok(
+                                Read.Unavailable(
+                                    unavailable
+                                        subject
+                                        (ReadCause.NotRead(
+                                            ReadRef.movedSinceReadReason
+                                                readRef
+                                                validActual.Digest
+                                                validActual.ByteLength
+                                        ))
+                                )
+                            ))
+
+        { Subject = subject
+          Perform = perform
+          Serve = serve }
+
+    /// A batch member, staged as the `Reads` member it names stages it.
+    let stage (request: ReadRequest<'T>) : Result<Staged<'T>, string> =
+        match request.Form with
+        | ReadForm.Content(codec, read) -> Ok(contentStage codec request.Subject read)
+        | ReadForm.Text(codec, locator, resolve) -> textStage codec request.Subject locator resolve
+        | ReadForm.Bytes(codecName, decode, locator, resolve) ->
+            bytesStage codecName decode request.Subject locator resolve
+        | ReadForm.OnePass(read, resolve) -> Ok(onePassStage request.Subject read resolve)
+
+    /// A staged read on its own: journaled through the run's entry reader,
+    /// then served.
+    let readStaged (staged: Result<Staged<'T>, string>) : Result<Read<'T>, string> =
+        staged
+        |> Result.bind (fun staged -> staged.Serve(reader staged.Subject staged.Perform))
+
+    /// The run's batch read, or the reads one after another where the run
+    /// handed none.
+    let readMany: EntryBatchReader =
+        batch |> Option.defaultWith (fun () -> EntryBatchReader.sequential reader)
 
     /// The run's typed reads over `reader` alone: `Refreshing` is refused.
-    new(reader: EntryReader) = Reads(reader, None)
+    new(reader: EntryReader) = Reads(reader, None, None)
 
     /// The run's typed reads over `reader`.
-    static member Over(reader: EntryReader) : Reads = Reads(reader, None)
+    static member Over(reader: EntryReader) : Reads = Reads(reader, None, None)
 
     /// The run's typed reads over `reader` and its refreshing reader (Phase
     /// 2579, D86) — `plan.Read` and `plan.Refresh` under `Durable.runPlanning`,
     /// or `EntryReader.live` and `RefreshingReader.live` outside a durable run.
-    static member Over(reader: EntryReader, refreshing: RefreshingReader) : Reads = Reads(reader, Some refreshing)
+    static member Over(reader: EntryReader, refreshing: RefreshingReader) : Reads = Reads(reader, Some refreshing, None)
+
+    /// The run's typed reads over `reader` and its batch reader (Phase 3072,
+    /// D100) — `plan.Read` and `plan.ReadMany` under `Durable.runPlanning`, or
+    /// `EntryReader.live` and `EntryBatchReader.live` outside a durable run.
+    static member Over(reader: EntryReader, batch: EntryBatchReader) : Reads = Reads(reader, None, Some batch)
+
+    /// The run's typed reads over `reader`, its refreshing reader and its
+    /// batch reader — `plan.Read`, `plan.Refresh` and `plan.ReadMany`.
+    static member Over(reader: EntryReader, refreshing: RefreshingReader, batch: EntryBatchReader) : Reads =
+        Reads(reader, Some refreshing, Some batch)
 
     /// Read `subject` through `read` — the store's content, or the host's
     /// reason it could not be read — and decode it through `codec`.
     member _.Read
         (codec: ReadCodec<'T>, subject: string, read: unit -> Result<string, string>)
         : Result<Read<'T>, string> =
-        typed (reader subject) codec subject read
+        readStaged (Ok(contentStage codec subject read))
 
     /// Read a large text payload by claim-check digest reference (Phase 3071,
     /// D98): on a live run, resolves `locator`, computes its `ReadRef`
@@ -594,14 +914,7 @@ type Reads private (reader: EntryReader, refreshing: RefreshingReader option) =
     member _.ReadByDigest
         (codec: ReadCodec<'T>, subject: string, locator: string, resolve: string -> Result<string, string>)
         : Result<Read<'T>, string> =
-        readPayloadByDigest
-            codec.Name
-            ReadRef.ofText
-            codec.Decode
-            (decodeIn (struct (codec.Name, subject)) codec)
-            subject
-            locator
-            resolve
+        readStaged (textStage codec subject locator resolve)
 
     /// Read a large raw-byte payload by claim-check digest reference (Phase
     /// 3071, D98): avoids UTF-16 string materialization and JSON escaping on
@@ -619,12 +932,7 @@ type Reads private (reader: EntryReader, refreshing: RefreshingReader option) =
             locator: string,
             resolve: string -> Result<byte[], string>
         ) : Result<Read<'T>, string> =
-        let decodeInline (content: string) =
-            let bytes = System.Text.UTF8Encoding(false).GetBytes content
-            let digest = (ContentDigest.ofBytes bytes).Text
-            decodeByDigest (struct (codecName, subject)) digest (fun () -> decode bytes)
-
-        readPayloadByDigest codecName ReadRef.ofBytes decode decodeInline subject locator resolve
+        readStaged (bytesStage codecName decode subject locator resolve)
 
     /// One-pass claim-check read for streaming or multi-file stores (Phase
     /// 3071, D98): on a live run, `read ()` computes `(value, readRef)` in a
@@ -643,58 +951,59 @@ type Reads private (reader: EntryReader, refreshing: RefreshingReader option) =
     member _.ReadByDigest
         (subject: string, read: unit -> Result<'T * ReadRef, string>, resolve: ReadRef -> Result<'T * ReadRef, string>)
         : Result<Read<'T>, string> =
-        let mutable liveRead: Result<'T * ReadRef, string> option = None
+        readStaged (Ok(onePassStage subject read resolve))
 
-        reader subject (fun () ->
-            match read () with
-            | Error reason ->
-                liveRead <- Some(Error reason)
-                Ok(ReadRecord.encode (Error reason))
-            | Ok(value, readRef) ->
-                match ReadRecord.encodeDigestRef readRef with
-                | Error err -> Error err
-                | Ok encoded ->
-                    liveRead <- Some(Ok(value, readRef))
-                    Ok encoded)
-        |> Result.bind ReadRecord.decodeRecord
-        |> Result.bind (fun recorded ->
-            match recorded, liveRead with
-            | RecordedRead.Unavailable reason, _ ->
-                Ok(Read.Unavailable(unavailable subject (ReadCause.NotRead reason)))
-            | RecordedRead.Content _, _ -> Error ReadRecord.Malformed
-            | RecordedRead.DigestRef readRef, Some(Ok(value, liveRef)) when liveRef = readRef ->
-                Ok(Read.Available value)
-            | RecordedRead.DigestRef readRef, _ ->
-                match resolve readRef with
-                | Error reason ->
-                    Ok(
-                        Read.Unavailable(
-                            unavailable subject (ReadCause.NotRead(ReadRef.unavailableReason readRef reason))
-                        )
-                    )
-                | Ok(value, actualRef) ->
-                    match ReadRef.validate actualRef with
-                    | Error reason ->
-                        Ok(
-                            Read.Unavailable(
-                                unavailable subject (ReadCause.NotRead(ReadRef.unavailableReason readRef reason))
-                            )
-                        )
-                    | Ok validActual when
-                        validActual.Digest = readRef.Digest
-                        && validActual.ByteLength = readRef.ByteLength
-                        ->
-                        Ok(Read.Available value)
-                    | Ok validActual ->
-                        Ok(
-                            Read.Unavailable(
-                                unavailable
-                                    subject
-                                    (ReadCause.NotRead(
-                                        ReadRef.movedSinceReadReason readRef validActual.Digest validActual.ByteLength
-                                    ))
-                            )
-                        ))
+    /// **Several independent reads at once** (Phase 3072, D100): each request
+    /// is the `Reads` member it names, and the batch answers what those
+    /// members, called one after another in declared order, would answer —
+    /// the same reads journaled at the same ordinals, the same decodes, the
+    /// same `Degraded` — through the run's batch reader (`EntryBatchReader`),
+    /// so every live read the run would perform runs first, up to `maxDegree`
+    /// at once, and a read the journal holds is served and never read. A
+    /// read that could not read is its own `Read.Unavailable` and no other's.
+    ///
+    /// It stops where the reads one after another would stop: at the first
+    /// `Error` — a request refused before it reads (a claim-check request with
+    /// no locator), or the tier's refusal of a read (a divergence on a resume)
+    /// — and the reads after it are not journaled. One difference, which only
+    /// a journal that already holds a record no typed read wrote can show:
+    /// the journal is written before anything is decoded, so a record the
+    /// batch refuses as `ReadRecord.Malformed` is refused after the later
+    /// reads are journaled, where the reads one after another would not have
+    /// read them. A `Reads` built without the run's batch reader reads the
+    /// batch one read after another, on the calling thread.
+    member _.ReadMany(maxDegree: int, requests: ReadRequest<'T> list) : Result<Read<'T> list, string> =
+        let staged = List.map stage requests
+
+        let ready =
+            staged
+            |> List.takeWhile Result.isOk
+            |> List.choose (function
+                | Ok staged -> Some staged
+                | Error _ -> None)
+
+        let refused =
+            staged
+            |> List.tryPick (function
+                | Error reason -> Some reason
+                | Ok _ -> None)
+
+        let rec serve
+            (served: Read<'T> list)
+            (pending: Staged<'T> list)
+            (answers: Result<Fuaran.Core.JVal, string> list)
+            =
+            match pending, answers with
+            | next :: pending, answer :: answers ->
+                match next.Serve answer with
+                | Ok read -> serve (read :: served) pending answers
+                | Error reason -> Error reason
+            | _ ->
+                match refused with
+                | Some reason -> Error reason
+                | None -> Ok(List.rev served)
+
+        serve [] ready (readMany maxDegree [ for staged in ready -> staged.Subject, staged.Perform ])
 
     /// `Read` after `refresh` (Phase 2579, D86): journaled once, under
     /// `ReadRefreshed`, and served on a resume without refreshing. A refresh
@@ -723,10 +1032,13 @@ type Reads private (reader: EntryReader, refreshing: RefreshingReader option) =
 
                             Ok() }
 
-            typed (fun answer -> refreshing subject carried answer) codec subject (fun () ->
-                match failed.Value with
-                | Some reason -> Error reason
-                | None -> read ())
+            let staged =
+                contentStage codec subject (fun () ->
+                    match failed.Value with
+                    | Some reason -> Error reason
+                    | None -> read ())
+
+            staged.Serve(refreshing subject carried staged.Perform)
 
     /// The run's unavailable reads so far, distinct, in the order first read.
     member _.Degraded: ReadUnavailable list = List.ofSeq degraded
@@ -1074,6 +1386,17 @@ module internal DurableReplay =
 
         maxPin
 
+    /// Where the replay wrapper takes a step, decided off the journal index
+    /// alone (Phase 3072, D100): the wrapper acts on it, and a batch read asks
+    /// it ahead of the steps it is about to reach.
+    [<RequireQualifiedAccess>]
+    type private StepRoute =
+        | Diverged
+        | Served of value: Fuaran.Core.JVal
+        | Replayed of reason: string * partial: Fuaran.Core.JVal option
+        | Attempt of beforeInvoking: (unit -> unit)
+        | Undecided
+
     /// Per-invocation replay session holding the O(E) journal index, cursor and
     /// outcome collectors.
     [<Sealed>]
@@ -1114,8 +1437,17 @@ module internal DurableReplay =
         let uncompensated = ResizeArray<string>()
         let exitSteps = ResizeArray<int>()
 
+        // The records a batch read writes (Phase 3072, D100) are held here and
+        // appended together when the batch ends; outside a batch there is none.
+        let mutable held: ResizeArray<JournalEntry> option = None
+
+        let write (entry: JournalEntry) =
+            match held with
+            | Some batch -> batch.Add entry
+            | None -> journal.Append entry
+
         let append (step: int) (capability: string) (subject: string option) (phase: JournalPhase) =
-            journal.Append
+            write
                 { Invocation = invocation
                   Step = step
                   Capability = capability
@@ -1155,6 +1487,35 @@ module internal DurableReplay =
             result
 
         let pinned (step: int) : bool = maxPinningStep > step
+
+        // Where the wrapper takes `step`, decided off the prebuilt index alone:
+        // no record written, no performer reached, nothing counted until an
+        // `Attempt`'s bookkeeping is run.
+        let route (step: int) (capability: string) (subject: string option) (declared: IdempotencyFacet) : StepRoute =
+            let diverged =
+                match index.CapabilityOf step, index.SubjectOf step with
+                | Some prev, Some prevSubj -> prev <> capability || prevSubj <> subject
+                | _ -> false
+
+            if diverged then
+                StepRoute.Diverged
+            else
+                match index.StepOf step with
+                | JournaledStep.Value value -> StepRoute.Served value
+                | JournaledStep.Refusal(reason, partial) -> StepRoute.Replayed(reason, partial)
+                | JournaledStep.Retryable(reason, partial) when complete -> StepRoute.Replayed(reason, partial)
+                | JournaledStep.Retryable _ -> StepRoute.Attempt(fun () -> retried.Add step)
+                | JournaledStep.Unrun when complete && not (compensating && not exiting) -> StepRoute.Diverged
+                | JournaledStep.Unrun -> StepRoute.Attempt ignore
+                | JournaledStep.Indeterminate _ when not complete && declared = IdempotencyFacet.Idempotent ->
+                    StepRoute.Attempt ignore
+                | JournaledStep.Indeterminate _ when not complete && reinvokeIndeterminate ->
+                    StepRoute.Attempt(fun () ->
+                        overrides.Add
+                            { Step = step
+                              Capability = capability
+                              Idempotency = declared })
+                | JournaledStep.Indeterminate _ -> StepRoute.Undecided
 
         member _.Cursor
             with get () = cursor
@@ -1206,17 +1567,11 @@ module internal DurableReplay =
                     beforeInvoking ()
                     invoke step capability subject declared performer args
 
-            let previous = index.CapabilityOf step
-            let previousSubjectOpt = index.SubjectOf step
-
-            let diverged =
-                match previous, previousSubjectOpt with
-                | Some prev, Some prevSubj -> prev <> capability || prevSubj <> subject
-                | _ -> false
-
             let divergence () =
+                let previous = index.CapabilityOf step
+
                 let recordedSubject () =
-                    previousSubjectOpt |> Option.flatten |> Option.defaultValue ""
+                    index.SubjectOf step |> Option.flatten |> Option.defaultValue ""
 
                 let readsAtEntry (cap: string) =
                     cap = EntryReader.Capability || cap = RefreshingReader.Capability
@@ -1235,59 +1590,78 @@ module internal DurableReplay =
 
                 Error(code, None)
 
-            if diverged then
-                divergence ()
-            else
-                match index.StepOf step with
-                | JournaledStep.Value value ->
-                    let stands =
-                        match standingOf standing capability subject with
-                        | Some condition when not complete && not compensating && not (pinned step) ->
-                            let stands = condition.Stands value
+            match route step capability subject declared with
+            | StepRoute.Diverged -> divergence ()
+            | StepRoute.Served value ->
+                let stands =
+                    match standingOf standing capability subject with
+                    | Some condition when not complete && not compensating && not (pinned step) ->
+                        let stands = condition.Stands value
 
-                            let check =
-                                { Invocation = invocation
-                                  Step = step
-                                  Capability = capability
-                                  Subject = subject
-                                  Phase = JournalPhase.Checked(condition.Name, stands) }
-
-                            journal.Append check
-
-                            if not stands then
-                                index.RecordFellCheck(step, capability, subject)
-
-                                if maxPinningStep >= index.VoidCutoff then
-                                    maxPinningStep <- computeMaxPinningStep standing index
-
-                            stands
-                        | _ -> true
-
-                    if stands then
-                        replayed.Add step
-                        Ok value
-                    else
-                        attempt (fun () -> remade.Add step)
-                | JournaledStep.Refusal(reason, partial) ->
-                    replayed.Add step
-                    Error(reason, partial)
-                | JournaledStep.Retryable(reason, partial) when complete ->
-                    replayed.Add step
-                    Error(reason, partial)
-                | JournaledStep.Retryable _ -> attempt (fun () -> retried.Add step)
-                | JournaledStep.Unrun when complete && not (compensating && not exiting) -> divergence ()
-                | JournaledStep.Unrun -> attempt ignore
-                | JournaledStep.Indeterminate _ when not complete && declared = IdempotencyFacet.Idempotent ->
-                    attempt ignore
-                | JournaledStep.Indeterminate _ when not complete && reinvokeIndeterminate ->
-                    attempt (fun () ->
-                        overrides.Add
-                            { Step = step
+                        write
+                            { Invocation = invocation
+                              Step = step
                               Capability = capability
-                              Idempotency = declared })
-                | JournaledStep.Indeterminate _ ->
-                    indeterminate.Add step
-                    Error(DurableCode.IndeterminateStep, None)
+                              Subject = subject
+                              Phase = JournalPhase.Checked(condition.Name, stands) }
+
+                        if not stands then
+                            index.RecordFellCheck(step, capability, subject)
+
+                            if maxPinningStep >= index.VoidCutoff then
+                                maxPinningStep <- computeMaxPinningStep standing index
+
+                        stands
+                    | _ -> true
+
+                if stands then
+                    replayed.Add step
+                    Ok value
+                else
+                    attempt (fun () -> remade.Add step)
+            | StepRoute.Replayed(reason, partial) ->
+                replayed.Add step
+                Error(reason, partial)
+            | StepRoute.Attempt beforeInvoking -> attempt beforeInvoking
+            | StepRoute.Undecided ->
+                indeterminate.Add step
+                Error(DurableCode.IndeterminateStep, None)
+
+        /// Which of the next steps, one per name in `subjects` in the order the
+        /// run will reach them, the wrapper would PERFORM under `capability`
+        /// rather than serve, refuse or hold (Phase 3072, D100) — answered off
+        /// the index alone: nothing written, nothing counted, the cursor
+        /// unmoved. A served step whose standing condition falls when it is
+        /// asked, and any step after it, is performed although this answered
+        /// false; the wrapper decides each step when it is reached either way.
+        member _.PerformsAhead (capability: string) (declared: IdempotencyFacet) (subjects: string list) : bool list =
+            subjects
+            |> List.mapi (fun offset subject ->
+                match route (cursor + offset) capability (Some subject) declared with
+                | StepRoute.Attempt _ -> not (compensating && not exiting)
+                | _ -> false)
+
+        /// Run `body` with every record the session writes held, and append them
+        /// together, in the order written, through `EffectJournal.AppendBatch`
+        /// (Phase 3070, D97) when `body` ends, however it ends (Phase 3072,
+        /// D100). Only reads run under it: a read repeats freely, so a process
+        /// that dies before the append leaves the steps unrun and a resume reads
+        /// them again, exactly as it reads again a read whose `Attempted` record
+        /// it finds alone.
+        member _.Batched(body: unit -> 'T) : 'T =
+            match held with
+            | Some _ -> body ()
+            | None ->
+                let batch = ResizeArray<JournalEntry>()
+                held <- Some batch
+
+                try
+                    body ()
+                finally
+                    held <- None
+
+                    if batch.Count > 0 then
+                        journal.AppendBatch(List.ofSeq batch)
 
         member this.WrapAt
             (capability: string)

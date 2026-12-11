@@ -128,13 +128,16 @@ module CompensationRecord =
 /// One record rather than one curried argument per recorder, so a witness that
 /// reads, derives AND acts is built by one `Durable.runPlanning`, and a further
 /// plan-phase recorder is a field rather than another `run*` — which is how
-/// `Refresh` (Phase 2579, D86) and `Compensate` (Phase 2852, D87) joined.
+/// `Refresh` (Phase 2579, D86), `Compensate` (Phase 2852, D87) and
+/// `ReadMany` (Phase 3072, D100) joined: the run's entry reads in a batch,
+/// read through `Reads.Over(plan.Read, plan.ReadMany)` when typed.
 type PlanRecorders =
     { Read: EntryReader
       Derive: DerivationRecorder
       Act: PlanActor
       Refresh: RefreshingReader
-      Compensate: CompensationRecorder }
+      Compensate: CompensationRecorder
+      ReadMany: EntryBatchReader }
 
 module PlanRecorders =
 
@@ -147,7 +150,8 @@ module PlanRecorders =
           Derive = DerivationRecorder.live
           Act = PlanActor.live
           Refresh = RefreshingReader.live
-          Compensate = CompensationRecorder.live }
+          Compensate = CompensationRecorder.live
+          ReadMany = EntryBatchReader.live }
 
 
 /// Indexed O(E) durable exit-compensation runner (Phase 3042, D96).

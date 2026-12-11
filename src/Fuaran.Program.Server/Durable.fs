@@ -740,6 +740,21 @@ module Durable =
                     (fun _ -> read ())
                     (Fuaran.Core.JObj [])
 
+        // A BATCH of entry reads (Phase 3072, D100): the reads the wrapper would
+        // perform at the next ordinals are read first, up to the degree at
+        // once, and every read of the batch is then handed to the entry reader
+        // above in declared order, so each is journaled at its ordinal exactly
+        // as a read on its own is. A read the journal holds is served and never
+        // read. The batch's records are appended together, in that order.
+        let journalEntries: EntryBatchReader =
+            fun maxDegree reads ->
+                session.Batched(fun () ->
+                    EntryBatchReader.ahead
+                        (session.PerformsAhead EntryReadCapability IdempotencyFacet.Idempotent)
+                        journalEntry
+                        maxDegree
+                        reads)
+
         // A REFRESHING read (Phase 2579, D86) through the same wrapper, as an
         // entry read of its own kind: journaled ONCE at its ordinal under
         // `ReadRefreshed`, the subject the read's name, the recorded value the
@@ -866,7 +881,8 @@ module Durable =
                   Derive = journalDerivation
                   Act = journalAct
                   Refresh = journalRefreshing
-                  Compensate = journalCompensation }
+                  Compensate = journalCompensation
+                  ReadMany = journalEntries }
 
         // The WINDOWED limits (Phase 2260, D52) through the same wrapper,
         // twice over. The host CLOCK is read once per invocation, at the

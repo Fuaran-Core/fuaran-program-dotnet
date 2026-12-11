@@ -1508,8 +1508,370 @@ let private digestRefReplay =
                   | other -> failtestf "unexpected phases: %A" other)
           } ]
 
+// ─── Phase 3072: a batch of reads journals as the reads one after another ────
+//
+// `Reads.ReadMany` runs the live reads of a batch at once and journals each at
+// its ordinal in declared order. These certify the journal it leaves, on disk
+// through `JournalStore.file`, against the journal the same reads leave one
+// after another: byte for byte, whatever order the live reads finished in, and
+// across a resume. Concurrency is ordered by gates the reads wait on, never by
+// the clock.
+
+/// A one-shot signal a live read waits on, so a test orders concurrent reads by
+/// what each waits for. The bound on the wait is only a hang guard: a gate that
+/// never opens fails the test, it orders nothing.
+type internal Gate() =
+    let signal = new System.Threading.ManualResetEventSlim(false)
+    member _.Open() = signal.Set()
+
+    member _.Pass() =
+        if not (signal.Wait(System.TimeSpan.FromMinutes 1.0)) then
+            failwith "a gate never opened: the reads it orders did not run at once"
+
+/// The read failing by throwing — outside the read's contract, which answers a
+/// failure as its `Error`.
+exception internal ReadThrew of string
+
+/// The world a batch reads: a content per key, a count of the live reads each
+/// key served, and the order the reads finish in where a test fixes it.
+type private Sources(contents: Map<string, string>) =
+    let reads = System.Collections.Concurrent.ConcurrentDictionary<string, int>()
+    let waits = System.Collections.Generic.Dictionary<string, Gate>()
+    let opens = System.Collections.Generic.Dictionary<string, Gate>()
+    let throws = System.Collections.Generic.HashSet<string>()
+
+    /// The live reads finish in `order`: each waits for the one before it to
+    /// have answered.
+    member _.Finishing(order: string list) =
+        order
+        |> List.pairwise
+        |> List.iter (fun (first, next) ->
+            let gate = Gate()
+            opens[first] <- gate
+            waits[next] <- gate)
+
+    member _.Throwing(key: string) = throws.Add key |> ignore
+
+    member _.Count(key: string) =
+        match reads.TryGetValue key with
+        | true, count -> count
+        | _ -> 0
+
+    /// The live read of `key`: the content, or the host's reason there is none.
+    member _.Read(key: string) : Result<string, string> =
+        match waits.TryGetValue key with
+        | true, gate -> gate.Pass()
+        | _ -> ()
+
+        reads.AddOrUpdate(key, 1, (fun _ count -> count + 1)) |> ignore
+
+        let answer =
+            match Map.tryFind key contents with
+            | Some content -> Ok content
+            | None -> Error("no record " + key)
+
+        match opens.TryGetValue key with
+        | true, gate -> gate.Open()
+        | _ -> ()
+
+        if throws.Contains key then
+            raise (ReadThrew key)
+
+        answer
+
+/// The codec of a source's content: `node:<n>` reads as `<n>`.
+let private nodeCodec: ReadCodec<string> =
+    { Name = "node-v1"
+      Decode =
+        fun text ->
+            if text.StartsWith("node:", System.StringComparison.Ordinal) then
+                Ok(text.Substring 5)
+            else
+                Error "not a node" }
+
+let private utf8 = System.Text.UTF8Encoding(false)
+
+/// One key's read in each form `Reads` has, chosen by the key's prefix —
+/// inline content (`c-`), a text claim check (`t-`), a byte claim check
+/// (`b-`) or the one-pass claim check (`o-`) — as a batch member and as the
+/// member read on its own.
+let private formOf (sources: Sources) (key: string) : ReadRequest<string> * (Reads -> Result<Read<string>, string>) =
+    let decodeBytes (bytes: byte[]) = nodeCodec.Decode(utf8.GetString bytes)
+
+    let bytesOf (locator: string) =
+        sources.Read locator |> Result.map utf8.GetBytes
+
+    let onePass (locator: string) =
+        sources.Read locator
+        |> Result.bind (fun text ->
+            nodeCodec.Decode text
+            |> Result.map (fun node -> node, ReadRef.ofText locator text))
+
+    let read () = sources.Read key
+
+    match key.Substring(0, 2) with
+    | "t-" -> ReadRequest.ByDigest(nodeCodec, key, key, sources.Read), _.ReadByDigest(nodeCodec, key, key, sources.Read)
+    | "b-" ->
+        ReadRequest.BytesByDigest(nodeCodec.Name, decodeBytes, key, key, bytesOf),
+        _.ReadBytesByDigest(nodeCodec.Name, decodeBytes, key, key, bytesOf)
+    | "o-" ->
+        ReadRequest.ByDigest(key, (fun () -> onePass key), (fun readRef -> onePass readRef.Locator)),
+        _.ReadByDigest(key, (fun () -> onePass key), (fun readRef -> onePass readRef.Locator))
+    | _ -> ReadRequest.Read(nodeCodec, key, read), _.Read(nodeCodec, key, read)
+
+/// The label of node `id` in `root`, where it is a literal.
+let private labelIn (id: string) (root: ToyNode) : string option =
+    let rec go (n: ToyNode) =
+        if n.Id = id then
+            match n.Label with
+            | Const(JStr label) -> Some label
+            | _ -> None
+        else
+            n.Children |> List.tryPick go
+
+    go root
+
+let private readMarker = "@read:"
+
+/// The toy witness whose `Apply` reads keys and relabels with the nodes read:
+/// `Relabel(id, "@read:<k>,<k>")` reads them as ONE batch at `degree` where
+/// `batched`, and one after another where not — the same op either way, so the
+/// two runs' journals differ only where their reads do.
+let private batchWitness (sources: Sources) (degree: int) (batched: bool) (plan: PlanRecorders) =
+    let reads = Reads.Over(plan.Read, plan.ReadMany)
+
+    let labelOf (answers: Read<string> list) =
+        answers
+        |> List.map (function
+            | Read.Available node -> node
+            | Read.Unavailable why -> "?" + why.Subject)
+        |> String.concat ","
+
+    let keysOf (marker: string) (label: string) =
+        label.Substring(marker.Length).Split ',' |> List.ofArray
+
+    { witness with
+        State =
+            { witness.State with
+                Stream =
+                    { witness.State.Stream with
+                        Apply =
+                            fun op tree ->
+                                match op with
+                                | Relabel(id, label) when label.StartsWith readMarker && batched ->
+                                    reads.ReadMany(degree, keysOf readMarker label |> List.map (formOf sources >> fst))
+                                    |> Result.bind (fun answers ->
+                                        witness.State.Stream.Apply (Relabel(id, labelOf answers)) tree)
+                                | Relabel(id, label) when label.StartsWith readMarker ->
+                                    keysOf readMarker label
+                                    |> List.fold
+                                        (fun answers key ->
+                                            answers
+                                            |> Result.bind (fun answers ->
+                                                (snd (formOf sources key)) reads
+                                                |> Result.map (fun answer -> answer :: answers)))
+                                        (Ok [])
+                                    |> Result.bind (fun answers ->
+                                        witness.State.Stream.Apply (Relabel(id, labelOf (List.rev answers))) tree)
+                                | other -> witness.State.Stream.Apply other tree } } }
+
+let private readThenAudit (label: string) : Handler<ToyAction, ToyOp> =
+    { Name = "read-then-audit"
+      Stages =
+        [ Effect(ServerEffect.ApplyOps [ Relabel("title", label) ])
+          Effect(ServerEffect.HostCall("audit", JStr "read", None)) ] }
+
+let private keys = [ "c-alpha"; "t-beta"; "b-gamma"; "o-delta" ]
+
+let private runReads (sources: Sources) (degree: int) (batched: bool) (journal: EffectJournal) (audits: Counter) =
+    Durable.runPlanning
+        (batchWitness sources degree batched)
+        (DurableServices.create |> DurableServices.withJournal journal)
+        "inv"
+        (auditRegistry audits)
+        (performing (OpLog()))
+        Fuaran.Compute.DataFrame.noResolve
+        "node"
+        (readThenAudit (readMarker + String.concat "," keys))
+        emptyStore
+
+let private contents =
+    keys |> List.map (fun key -> key, "node:" + key.Substring 2) |> Map.ofList
+
+/// The bytes of the journal file one run left in a directory of its own.
+let private journalBytes (directory: string) (name: string) (run: EffectJournal -> unit) : byte[] =
+    let store = JournalStore.file (System.IO.Path.Combine(directory, name))
+    run store.Journal
+    System.IO.File.ReadAllBytes(JournalStore.fileOf (System.IO.Path.Combine(directory, name)) "inv")
+
+let private readManyReplay =
+    testList
+        "Phase 3072 - a batch of reads journals byte for byte as the reads one after another"
+        [ test "every form, whatever order the live reads finish in, journals the bytes the reads one after another do" {
+              withDirectory (fun directory ->
+                  let alone =
+                      journalBytes directory "alone" (fun journal ->
+                          let outcome = runReads (Sources contents) 4 false journal (Counter())
+
+                          Expect.isTrue outcome.Outcome.Committed "the reads one after another commit")
+
+                  let finishingIn (order: string list) =
+                      journalBytes directory (String.concat "-" order) (fun journal ->
+                          let sources = Sources contents
+                          sources.Finishing order
+
+                          let outcome = runReads sources 4 true journal (Counter())
+
+                          Expect.isTrue outcome.Outcome.Committed "the batch commits"
+
+                          Expect.equal
+                              (labelIn "title" outcome.Outcome.Store.Tree)
+                              (Some "alpha,beta,gamma,delta")
+                              "every read answered, in declared order")
+
+                  Expect.equal (finishingIn keys) alone "finishing in declared order"
+                  Expect.equal (finishingIn (List.rev keys)) alone "finishing in reverse order"
+
+                  Expect.equal (finishingIn [ "b-gamma"; "c-alpha"; "o-delta"; "t-beta" ]) alone "finishing in neither")
+          }
+
+          test "the batch's records are appended together, once, and no read record is appended alone" {
+              let inner = freshJournal ()
+              let alone = ResizeArray<JournalEntry>()
+              let batches = ResizeArray<JournalEntry list>()
+
+              let journal =
+                  { inner with
+                      Append =
+                          fun entry ->
+                              alone.Add entry
+                              inner.Append entry }
+                  |> Journal.withAppendBatch (fun entries ->
+                      batches.Add entries
+                      entries |> List.iter inner.Append)
+
+              let outcome = runReads (Sources contents) 4 true journal (Counter())
+
+              Expect.isTrue outcome.Outcome.Committed "the batch commits"
+              Expect.equal batches.Count 1 "one append for the batch"
+
+              Expect.equal
+                  (batches[0] |> List.map (fun e -> e.Step, JournalPhase.tag e.Phase))
+                  [ for step in 0..3 do
+                        yield step, "attempted"
+                        yield step, "completed" ]
+                  "each read's attempt and answer, in ordinal order"
+
+              Expect.isFalse
+                  (alone |> Seq.exists (fun e -> e.Capability = EntryReader.Capability))
+                  "no read record was appended on its own"
+          }
+
+          test "a resume is served every read the batch journaled, and runs none of their live reads" {
+              withDirectory (fun directory ->
+                  let sources = Sources contents
+                  let audits = Counter()
+
+                  let died =
+                      crashing (fun () ->
+                          runReads
+                              sources
+                              4
+                              true
+                              (dyingBeforeAttempting 5 (JournalStore.file directory).Journal)
+                              audits)
+
+                  Expect.isTrue died "the process died before the audit"
+
+                  for key in keys do
+                      Expect.equal (sources.Count key) 1 (key + " was read once by the dead run")
+
+                  let resumed = runReads sources 4 true (JournalStore.file directory).Journal audits
+
+                  Expect.isTrue resumed.Outcome.Committed "the resume commits"
+                  Expect.equal resumed.Replayed [ 0; 1; 2; 3; 4 ] "the reads and the op stage are served"
+                  Expect.equal resumed.Invoked [ 5 ] "only the audit is performed"
+                  Expect.equal (sources.Count "c-alpha") 1 "the inline read was not read again"
+
+                  for key in [ "t-beta"; "b-gamma"; "o-delta" ] do
+                      Expect.equal
+                          (sources.Count key)
+                          2
+                          (key
+                           + " was read once more, by its claim check's verification on the resume (Phase 3071), and never live")
+
+                  Expect.equal
+                      (labelIn "title" resumed.Outcome.Store.Tree)
+                      (Some "alpha,beta,gamma,delta")
+                      "the served answers, in declared order")
+          }
+
+          test "a batch resuming a run that died inside the reads serves what was journaled and reads the rest" {
+              withDirectory (fun directory ->
+                  let sources = Sources contents
+                  let audits = Counter()
+
+                  let died =
+                      crashing (fun () ->
+                          runReads
+                              sources
+                              4
+                              false
+                              (dyingBeforeAttempting 2 (JournalStore.file directory).Journal)
+                              audits)
+
+                  Expect.isTrue died "the reads one after another died before the third read"
+
+                  let resumed = runReads sources 4 true (JournalStore.file directory).Journal audits
+
+                  Expect.isTrue resumed.Outcome.Committed "the batch resume commits"
+                  Expect.equal resumed.Replayed [ 0; 1 ] "the two journaled reads are served"
+                  Expect.equal resumed.Invoked [ 2; 3; 4; 5 ] "the rest are read, then performed"
+                  Expect.equal (sources.Count "c-alpha") 1 "a served read is not read again"
+                  Expect.equal (sources.Count "o-delta") 1 "an unjournaled read is read once, by the resume"
+
+                  let uninterrupted =
+                      journalBytes directory "uninterrupted" (fun journal ->
+                          runReads (Sources contents) 4 false journal (Counter()) |> ignore)
+
+                  Expect.equal
+                      (System.IO.File.ReadAllBytes(JournalStore.fileOf directory "inv"))
+                      uninterrupted
+                      "the resumed journal is the uninterrupted one, byte for byte")
+          }
+
+          test "a read that throws is thrown at its turn: the journal is the one the reads one after another leave" {
+              let threw (batched: bool) =
+                  let sources = Sources contents
+                  sources.Throwing "t-beta"
+                  let journal = freshJournal ()
+
+                  let thrown =
+                      try
+                          runReads sources 4 batched journal (Counter()) |> ignore
+                          None
+                      with ReadThrew key ->
+                          Some key
+
+                  thrown, journal.Read "inv", sources
+
+              let aloneThrown, aloneJournal, _ = threw false
+              let batchThrown, batchJournal, batchSources = threw true
+
+              Expect.equal aloneThrown (Some "t-beta") "premise: the reads one after another throw it"
+              Expect.equal batchThrown (Some "t-beta") "the batch throws the same read's exception"
+              Expect.equal batchJournal aloneJournal "the same records: the read before it, and its attempt"
+
+              Expect.equal
+                  (batchJournal |> List.map (fun e -> e.Step, JournalPhase.tag e.Phase))
+                  [ 0, "attempted"; 0, "completed"; 1, "attempted" ]
+                  "nothing after the read that threw is journaled"
+
+              Expect.equal (batchSources.Count "o-delta") 1 "a read after it ran, and its answer was dropped"
+          } ]
+
 [<Tests>]
 let storeTests =
     testList
         "Phase 2589 - a restart-surviving journal store, and the kill-and-resume family"
-        [ storeUnits; family; digestRefReplay ]
+        [ storeUnits; family; digestRefReplay; readManyReplay ]
