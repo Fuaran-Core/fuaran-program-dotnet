@@ -2,6 +2,10 @@
 
 Historical release and draft-slot notes moved from `Directory.Build.props` (Phase 3042, `DECISIONS.md` D96). For API stability policy and detailed consumer migration tables from `0.6.0` onward, see [STABILITY.md](STABILITY.md).
 
+## 0.21.0 (draft)
+
+- **Phase 3031 (D103, breaking):** `ArgumentPolicy.ofObject` reads a host call's numbers in every JSON shape and names every member no clause can read (`EffectArguments`, with `ofPairs`); `ArgumentPolicy.check` takes the reading, and a clause naming an argument that holds such a member refuses it as `ServerConstraintDefect.UnexpectedArgType` (`argument-type-unexpected`); `quantityOf` saturates rather than wrapping; `underPrefix` refuses a NUL and two adjacent separators.
+
 ## 0.20.0 (`v0.20.0`)
 
 - **Phase 3018 (D99, additive):** A durable session checks its declared invariants through checked forms of its entry points (`Durable.armChecked` and `stepViaChecked`; `DurableControls.runWithChecked`, `armChecked` and `stepViaChecked`); the checked step's transport is handed the dispatch rather than an arm, and with nothing declared each checked form is its unchecked one.

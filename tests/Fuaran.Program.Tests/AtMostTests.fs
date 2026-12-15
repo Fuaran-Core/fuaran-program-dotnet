@@ -85,6 +85,24 @@ let tests =
                       Expect.equal verdict (Error(ServerConstraintDefect.OffList "n")) "the allow-list's token"
           }
 
+          test "a host call's member in any other JSON shape is evaluated or refused, never dropped (Phase 3031)" {
+              let hundred = bounded [ ServerConstraintClause.AtMost("n", 100) ] "host:fetch"
+
+              for value, expected in
+                  [ JFloat 100000.0, "argument-not-allowed:n"
+                    JFloat 3000000000.0, "argument-not-allowed:n"
+                    JObj [], "argument-type-unexpected:n"
+                    JBool true, "argument-type-unexpected:n"
+                    JArr [ JInt 1 ], "argument-type-unexpected:n"
+                    JFloat 1.5, "argument-type-unexpected:n" ] do
+                  Expect.equal
+                      (checkArgs hundred [ "n", value ] |> Result.mapError ArgumentPolicy.describe)
+                      (Error expected)
+                      $"%A{value}"
+
+              Expect.isOk (checkArgs hundred [ "n", JFloat 100.0 ]) "a whole float within the bound"
+          }
+
           test "an integer member now binds an allow-list on its name, where before it passed vacuously" {
               let one = bounded [ ServerConstraintClause.AllowList("n", [ "1" ]) ] "host:fetch"
               Expect.isOk (checkArgs one [ "n", JInt 1 ]) "the permitted number"

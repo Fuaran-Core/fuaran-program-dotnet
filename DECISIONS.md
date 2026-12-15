@@ -8123,3 +8123,66 @@ encoder's bytes.
 file is the emitter's output at version 16, byte for byte. `docs/generic-tier.md` §6's paragraph on these vectors
 named a script this repository no longer holds, and now names the writer. No vector, reading, document version,
 public member or `.fst` moves, and no package's contents change.
+
+## D103 — The argument policy reads every JSON shape or refuses it: a whole number in any JSON shape is evaluated exactly, a member no clause can read is named and refuses every clause that names its argument (`UnexpectedArgType`), a summed quantity saturates, and `AllowPrefix` refuses a NUL and an empty segment as it refuses `..`; the Rust port carries the same rule (2026-12-15)
+
+**2026-12-15. Phase 3031. Breaking, on the `0.21.0` draft.**
+
+**Context.** `ArgumentPolicy.ofObject` read a host call's top-level `JStr` and `JInt` members and dropped every
+other member. Fuaran.Core's reader holds an integer token past `Int32` as `JFloat`, so `3000000000` was dropped,
+and so were `100000.0`, `true`, `{}` and `["admin"]`; a dropped member is one no clause sees, so every clause on
+its argument passed vacuously (the allow-list's reading of an absent argument). `AtMost("n", 100)` admitted all
+five, and a `DenyList` was dodged by wrapping the refused name in an array. `quantityOf` summed with an unchecked
+`total + n`: ten eighteen-digit values wrapped to a negative the limiter admitted and then stored, buying back
+the window's spent cap. `underPrefix` (D80) already refused `..`, so `/safe//../secret` was refused; a NUL and an
+empty segment were not.
+
+**Decision.**
+
+1. **A number is read in every JSON shape, exactly.** A `JFloat` that is whole and inside `[-2^63, 2^63)` is
+   read as the decimal text of its `int64`, which is exact there; `integerOf` then reads it on its one canonical
+   reading (eighteen digits at most, so a larger magnitude is refused under the allow-list's token, as its text
+   always was). Fractions stay outside: every numeric clause is an INTEGER bound, and a fraction compared against
+   one would be a second reading of the number the performer receives.
+2. **What no clause can read is NAMED, never dropped.** `ofObject` returns an `EffectArguments`: the readable
+   pairs (`Values`) and the names whose value is a boolean, an array, an object, a fraction, a non-finite float
+   or a magnitude past `int64` (`Uncheckable`). A clause that names such an argument — every value clause,
+   `Required` and `QuantityPerWindow` — refuses it as `ServerConstraintDefect.UnexpectedArgType`
+   (`argument-type-unexpected:<argument>`), before any value is judged and before the limiter is asked. A
+   token of its own, on D55's reasoning for `Missing`: "this is not a value the bound can judge" and "this
+   value is not admitted" are different remedies. A member no clause names refuses nothing, as before.
+3. **`Required` does not read such a member as given.** D55's reading refused it as `Missing`, which was
+   fail-closed and named the wrong remedy; reading it as present would have admitted a boolean under a
+   required duration. It refuses under (2)'s token.
+4. **One record, so the reading cannot be half-passed.** `check` takes the `EffectArguments`. A separate
+   `uncheckable` parameter was rejected: a leaf witness writing `check ... (ofObject payload) ...` would have had
+   to remember the second reading, and the one that forgot would fail open. `ofPairs` reads arguments that are
+   text already. `ServerArgumentPolicy.arguments` — what the outline and the demanded document show as reach —
+   reads `Values` only: an uncheckable member is not a name a handler reaches.
+5. **A summed quantity saturates** at `Int64.MaxValue`, as the limiter's own arithmetic does (D95) and as the
+   Rust port's `quantity_of` already did. A saturated sum is past every 32-bit quantity a clause can declare, so
+   the limiter refuses it as `OverQuantity`. A typed overflow refusal was considered and not taken: the
+   saturated sum's refusal is TRUE (the quantity is over the cap), and it keeps the two hosts on one rule.
+6. **`underPrefix` refuses a NUL and an empty segment**, on D80's terms for `..`: refused, never cleaned. Two
+   adjacent separators (`//`, `\\`, `/\`, `\/`) are a second spelling a resolver collapses — at the head, a
+   network path — and collapsing them would make the gate the resolver; a NUL ends the path a C-string performer
+   opens. A single separator at the head or the tail is not an empty segment.
+7. **The Rust port (`fuaran-program-rs`, its D10) carries the same rule**: `Clause::AllowPrefix` with
+   `under_prefix`, the same reading of a number, the same uncheckable shapes (and `null`, which this host's
+   reader does not produce), and the same tokens. Each host's suite asserts the same rows as tokens; the program
+   wire specification holds no argument-policy vectors (its handler-argument-policy family is recorded as "none in
+   the corpus"), so the parity is by mirrored rows, not by a shared corpus.
+
+**Rejected.**
+
+- *Rendering an unreadable member as its JSON text and judging that.* A `DenyList` on `admin` admits
+  `["admin"]`, whose text is not `admin`; and the text would enter the demanded document's reach.
+- *A reserved value standing for "uncheckable" among the pairs.* Every string is a value a host call can carry,
+  and the marker would reach the outline as a name.
+- *Collapsing `//` and resolving `..`.* D80's argument: the gate's answer and the performer's resolution need
+  not agree.
+
+**What moved.** `ArgumentPolicy.ofObject`, `ofPairs`, `check` and `quantityOf`; `EffectArguments`;
+`ServerConstraintDefect.UnexpectedArgType`; `underPrefix`; `ServerArgumentPolicy.check` reads a host call whole.
+The version advances to `0.21.0` (breaking over the tagged `v0.20.0`); `STABILITY.md` records what a consumer
+pays. No `.fst`, no wire, no demanded-document version moves.

@@ -50,6 +50,51 @@ first sweep.
 | `integer-only` | profile, **PROPOSED** | 1 | `toy` |
 <!-- /witness-coverage -->
 
+## 0.21.0 — the argument policy reads every JSON shape or refuses it, and an AllowPrefix value carries no NUL and no empty segment (Phase 3031)
+
+**Class: breaking.** A draft slot over `v0.20.0`; untagged. `DECISIONS.md` D103 records the ruling. The change is
+to `Fuaran.Program.Bounded`'s argument policy, and through it to what `Fuaran.Program.Server`'s
+`ServerArgumentPolicy.check` refuses; no other package's surface moves. The program wire specification does not
+move (it carries no argument-policy vectors), the demanded document stays at version 16 (no clause is added), and no
+`.fst` moves: the argument policy reaches the staging model as the registry's assumed `r_policy` arrow.
+
+### What a consumer gains
+
+- **No JSON shape passes a clause by being dropped.** `ArgumentPolicy.ofObject` reads a host call's number members
+  in every JSON shape — `3000000000` and `100000.0` arrive as a float, and are now read as the whole numbers they
+  are, so `AtMost("n", 100)` refuses them as `argument-not-allowed:n`. A member no clause can read — a boolean, an
+  array, an object, a fraction, a non-finite float, a magnitude past `int64` — is named in `Uncheckable`, and every
+  clause naming its argument (`AllowList`, `DenyList`, `AtMost`, `AtLeast`, `AllowPrefix`, `Required` and
+  `QuantityPerWindow`) refuses it as `argument-type-unexpected:<argument>`. Before, such a member was dropped and every
+  clause on its argument passed vacuously, so `{"n": true}`, `{"n": {}}` and `{"role": ["admin"]}` satisfied
+  `AtMost`, `AllowList` and `DenyList` alike. A member no clause names is still admitted, as every unconstrained
+  member is.
+- **A summed quantity cannot wrap.** `ArgumentPolicy.quantityOf` saturates at `Int64.MaxValue`, as the limiter's
+  own arithmetic does; ten eighteen-digit values used to wrap to a negative that the limiter admitted and that
+  bought back the window's spent cap.
+- **`AllowPrefix` refuses a NUL and an empty segment.** `ArgumentPolicy.underPrefix` refuses a value carrying a NUL
+  or two adjacent separators (`//`, `\\`, `/\`, `\/`), on D80's terms for `..`: refused, never cleaned.
+
+### What a consumer pays
+
+- **`ArgumentPolicy.check` takes an `EffectArguments`** (`Values`, the pairs; `Uncheckable`, the names) where it
+  took `(string * string) list`. `ArgumentPolicy.ofObject` returns one, so a leaf witness calling
+  `check ... (ArgumentPolicy.ofObject arguments) ...` compiles unchanged; a call passing pairs it built itself
+  wraps them in `ArgumentPolicy.ofPairs`. Code reading `ofObject`'s result as a list reads `.Values`.
+- **`ServerConstraintDefect` gains `UnexpectedArgType`**, declared last. An exhaustive match over the union (an
+  error under FS0025) gains an arm; `ArgumentPolicy.describe` and `ServerArgumentPolicy.describe` already spell it.
+- **Refusals that were admissions.** A host call whose constrained argument carries a whole float over a bound, or
+  any shape no clause can read, is refused where it was admitted; a `Required` argument holding such a shape is
+  refused `argument-type-unexpected` where D55's reading refused it `argument-required`; an `AllowPrefix` value with
+  a NUL or an empty segment is refused `argument-not-allowed`. A host that relied on a boolean or nested member
+  under a constrained name declares its bound on a name it carries as a string or a whole number.
+
+### What did not move
+
+`ServerConstraintClause` and its demanded encoding, `Demanded.Version` (16), `integerOf`'s canonical reading,
+`ServerArgumentPolicy.arguments` (what a handler's outline and demanded document show as reach: a member no clause
+can read is not a reach), the windowed limiter and its counters, the program wire, and every `.fst`.
+
 ## 0.20.0 — a durable session checks its declared invariants (Phase 3018), and what rode the draft (Phases 3072, 3089)
 
 **Class: breaking since Phase 3072** (below), which gives `PlanRecorders` a field; Phase 3018 opened the slot

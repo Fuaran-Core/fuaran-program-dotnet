@@ -140,7 +140,13 @@ A path is bounded by its prefix (Phase 2830): `ServerConstraintClause.AllowPrefi
 admits every value under `archive/` — including names a handler creates during the run, which an
 allow-list over the existing files cannot — and refuses `archive-old/x` and `archive/../secrets/x` as
 `argument-not-allowed:path`. The match is ordinal on the value as carried, the prefix ends at a `/`,
-and a `..` segment is refused rather than normalised (`ArgumentPolicy.underPrefix`).
+and a `..` segment, an empty segment (`//`) and a NUL are refused rather than normalised
+(`ArgumentPolicy.underPrefix`; the last two since Phase 3031).
+
+A host call's member that no clause can read — a boolean, an array, an object, a fraction — is never
+dropped: every clause naming its argument refuses it as `argument-type-unexpected:<argument>`, and a
+number is read exactly in whatever JSON shape it arrived, so `3000000000` is over `AtMost(n, 100)`
+(Phase 3031).
 
 ### One check, beside its clauses
 
@@ -156,7 +162,7 @@ ArgumentPolicy.check
     WindowedLimiter.unjudgeable          // no clock here: a windowed clause refuses
     "host:heat"
     clauses
-    (ArgumentPolicy.ofObject arguments)  // the host call's flat string and integer members
+    (ArgumentPolicy.ofObject arguments)  // the host call's members: values, and what no clause can read
     (UTF8.GetByteCount(ProgramWire.render arguments))
 |> Result.mapError ArgumentPolicy.describe
 ```

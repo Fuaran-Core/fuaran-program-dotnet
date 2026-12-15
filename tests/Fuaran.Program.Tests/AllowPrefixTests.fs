@@ -65,6 +65,43 @@ let private matching =
                   Expect.equal (ArgumentPolicy.underPrefix prefix value) expected $"%s{prefix} over %s{value}"
           } ]
 
+/// Phase 3031: the two spellings `..` refusal did not reach. A NUL byte ends
+/// the path a C-string performer opens, and an empty segment (`//`) is a
+/// second spelling a resolver collapses; both are refused, never cleaned.
+/// The same rows are asserted against the Rust port (`tests/server_gate.rs`).
+let private canonical =
+    testList
+        "underPrefix refuses a NUL byte and an empty segment (Phase 3031)"
+        [ test "a value with a NUL or two adjacent separators is under no prefix" {
+              for prefix, value, expected in
+                  [ "/safe/", "/safe//../secret", false
+                    "/safe/", "/safe//secret", false
+                    "/safe/", "//safe/x", false
+                    "/safe/", "/safe/x//y", false
+                    "/safe/", "/safe/x\\\\y", false
+                    "/safe/", "/safe/x/\\y", false
+                    "/safe", "/safe//x", false
+                    "/safe/", "/safe/x\u0000", false
+                    "/safe/", "/safe/x\u0000/../../secret", false
+                    "/safe/", "/safe/\u0000", false
+                    "/safe/", "/safe/x/", true
+                    "/safe/", "/safe/x/y", true
+                    "/", "/x", true
+                    "/", "/", true ] do
+                  Expect.equal (ArgumentPolicy.underPrefix prefix value) expected $"%s{prefix} over %A{value}"
+          }
+
+          test "a NUL or an empty segment is refused under the allow-list's token, naming the argument" {
+              let safe =
+                  bounded [ ServerConstraintClause.AllowPrefix("path", [ "/safe/" ]) ] "host:store"
+
+              for value in [ "/safe//../secret"; "/safe//x"; "/safe/x\u0000.txt" ] do
+                  Expect.equal
+                      (checkArgs safe [ "path", JStr value ])
+                      (Error(ServerConstraintDefect.OffList "path"))
+                      value
+          } ]
+
 let private gate =
     testList
         "AllowPrefix — decided in the argument policy's position"
@@ -187,4 +224,5 @@ let private document =
           } ]
 
 [<Tests>]
-let tests = testList "Phase 2830 - AllowPrefix" [ matching; gate; document ]
+let tests =
+    testList "Phase 2830 - AllowPrefix" [ matching; canonical; gate; document ]

@@ -146,13 +146,18 @@ let private required =
                   Expect.isOk (decide given [ "minutes", value ]) $"%A{value}"
           }
 
-          test "an argument the reader does not see is absent: a nested or boolean member is not given" {
+          test "a nested or boolean member does not satisfy Required: refused under its own token (Phase 3031)" {
               let given = [ ServerConstraintClause.Required "minutes" ]
-              Expect.isError (decide given [ "minutes", JBool true ]) "a boolean is not read as an argument"
 
-              Expect.isError
+              Expect.equal
+                  (decide given [ "minutes", JBool true ])
+                  (Error(ServerConstraintDefect.UnexpectedArgType "minutes"))
+                  "a boolean is not a value the clause reads"
+
+              Expect.equal
                   (decide given [ "minutes", JObj [ "value", JInt 5 ] ])
-                  "a nested value is not read as an argument"
+                  (Error(ServerConstraintDefect.UnexpectedArgType "minutes"))
+                  "a nested value is not a value the clause reads"
           }
 
           test "Required(minutes) and AtLeast(minutes, 1) refuse no minutes and 0, naming the clause" {
@@ -232,7 +237,8 @@ let private lists =
               Expect.isOk (decide [] [ "n", JStr "anything" ]) "unconstrained"
           }
 
-          test "the host call's reading: string and integer members, nothing else, and nothing from a non-object" {
+          test
+              "the host call's reading: strings and whole numbers as values, every other member uncheckable, nothing from a non-object" {
               Expect.equal
                   (ArgumentPolicy.ofObject (
                       JObj
@@ -240,12 +246,18 @@ let private lists =
                             "b", JInt 7
                             "c", JBool true
                             "d", JFloat 1.5
-                            "e", JObj [ "f", JInt 1 ] ]
+                            "e", JObj [ "f", JInt 1 ]
+                            "g", JFloat 3e9
+                            "h", JArr [] ]
                   ))
-                  [ "a", "x"; "b", "7" ]
-                  "the flat string and integer members, in order"
+                  { Values = [ "a", "x"; "b", "7"; "g", "3000000000" ]
+                    Uncheckable = [ "c"; "d"; "e"; "h" ] }
+                  "the flat string and number members as values, the rest named, each in order (Phase 3031)"
 
-              Expect.isEmpty (ArgumentPolicy.ofObject (JArr [ JInt 1 ])) "an array names nothing"
+              Expect.equal
+                  (ArgumentPolicy.ofObject (JArr [ JInt 1 ]))
+                  (ArgumentPolicy.ofPairs [])
+                  "an array names nothing"
           } ]
 
 let private windowed =
@@ -268,7 +280,7 @@ let private windowed =
                       Ok()
 
               Expect.equal
-                  (ArgumentPolicy.check limiter "c" [ ServerConstraintClause.Dwell 0 ] [] 0
+                  (ArgumentPolicy.check limiter "c" [ ServerConstraintClause.Dwell 0 ] (ArgumentPolicy.ofPairs []) 0
                    |> Result.mapError ArgumentPolicy.describe)
                   (Error "limit-unjudgeable:window-not-positive")
                   "the declaration itself is unjudgeable"
@@ -288,7 +300,14 @@ let private windowed =
                   [ ServerConstraintClause.QuantityPerWindow("kwh", 100, 3600)
                     ServerConstraintClause.PerWindow(2, 60) ]
 
-              Expect.isOk (ArgumentPolicy.check limiter "host:heat" clauses [ "kwh", "4"; "kwh", "6" ] 0) "admitted"
+              Expect.isOk
+                  (ArgumentPolicy.check
+                      limiter
+                      "host:heat"
+                      clauses
+                      (ArgumentPolicy.ofPairs [ "kwh", "4"; "kwh", "6" ])
+                      0)
+                  "admitted"
 
               Expect.equal
                   seen
@@ -315,7 +334,7 @@ let private windowed =
                     ServerConstraintClause.Required "minutes" ]
 
               Expect.equal
-                  (ArgumentPolicy.check limiter "c" clauses [] 0)
+                  (ArgumentPolicy.check limiter "c" clauses (ArgumentPolicy.ofPairs []) 0)
                   (Error(ServerConstraintDefect.Missing "minutes"))
                   "refused by the stateless clause"
 
@@ -327,9 +346,159 @@ let private windowed =
 
               for value in [ "-1"; "05"; "x" ] do
                   Expect.equal
-                      (ArgumentPolicy.check (fun _ _ _ -> Ok()) "c" clauses [ "kwh", value ] 0)
+                      (ArgumentPolicy.check (fun _ _ _ -> Ok()) "c" clauses (ArgumentPolicy.ofPairs [ "kwh", value ]) 0)
                       (Error(ServerConstraintDefect.OffList "kwh"))
                       value
+          } ]
+
+/// Phase 3031: every JSON shape a host call's member can hold is either READ
+/// (evaluated exactly) or refuses a clause that names it. Nothing passes a
+/// clause by being a shape the reading drops. Asserted as tokens, so the
+/// same expectations read against the Rust port's (`tests/server_gate.rs`).
+let private shapes =
+    let token clauses args =
+        decide clauses args |> Result.mapError ArgumentPolicy.describe
+
+    testList
+        "every JSON shape is read or refused, never dropped (Phase 3031)"
+        [ test "a number in any JSON shape is evaluated exactly against AtMost 100" {
+              let hundred = [ ServerConstraintClause.AtMost("n", 100) ]
+
+              for value, expected in
+                  [ JFloat 100000.0, Error "argument-not-allowed:n"
+                    JFloat 3000000000.0, Error "argument-not-allowed:n"
+                    JFloat -3000000000.0, Ok()
+                    JFloat 100.0, Ok()
+                    JFloat 101.0, Error "argument-not-allowed:n"
+                    JFloat 1e18, Error "argument-not-allowed:n" ] do
+                  Expect.equal (token hundred [ "n", value ]) expected $"%A{value}"
+          }
+
+          test "a value no clause can read refuses every clause that names its argument" {
+              let uncheckable =
+                  [ JObj []
+                    JObj [ "n", JInt 1 ]
+                    JBool true
+                    JBool false
+                    JArr []
+                    JArr [ JInt 1000 ]
+                    JFloat 1.5
+                    JFloat -0.5
+                    JFloat nan
+                    JFloat infinity
+                    JFloat -infinity
+                    JFloat 1e300 ]
+
+              let clauses =
+                  [ [ ServerConstraintClause.AtMost("n", 100) ]
+                    [ ServerConstraintClause.AtLeast("n", 0) ]
+                    [ ServerConstraintClause.AllowList("n", [ "1"; "true"; "{}" ]) ]
+                    [ ServerConstraintClause.DenyList("n", [ "admin" ]) ]
+                    [ ServerConstraintClause.AllowPrefix("n", [ "safe/" ]) ] ]
+
+              for declared in clauses do
+                  for value in uncheckable do
+                      Expect.equal
+                          (token declared [ "n", value ])
+                          (Error "argument-type-unexpected:n")
+                          $"%A{declared} over %A{value}"
+          }
+
+          test "a deny-list is not dodged by wrapping the refused value in an array or an object" {
+              let deny = [ ServerConstraintClause.DenyList("role", [ "admin" ]) ]
+
+              Expect.equal
+                  (token deny [ "role", JArr [ JStr "admin" ] ])
+                  (Error "argument-type-unexpected:role")
+                  "array"
+
+              Expect.equal
+                  (token deny [ "role", JObj [ "role", JStr "admin" ] ])
+                  (Error "argument-type-unexpected:role")
+                  "object"
+          }
+
+          test "a quantity in a shape no clause can read is refused before the limiter is asked" {
+              let mutable asked = false
+
+              let limiter: WindowedLimiter =
+                  fun _ _ _ ->
+                      asked <- true
+                      Ok()
+
+              let clauses = [ ServerConstraintClause.QuantityPerWindow("kwh", 100, 3600) ]
+              let arguments = JObj [ "kwh", JBool true ]
+
+              Expect.equal
+                  (ArgumentPolicy.check limiter "c" clauses (ArgumentPolicy.ofObject arguments) 0
+                   |> Result.mapError ArgumentPolicy.describe)
+                  (Error "argument-type-unexpected:kwh")
+                  "refused under its argument"
+
+              Expect.isFalse asked "never counted"
+          }
+
+          test "a whole float is a quantity, evaluated exactly" {
+              let mutable seen = None
+
+              let limiter: WindowedLimiter =
+                  fun _ _ quantity ->
+                      seen <- Some quantity
+                      Ok()
+
+              let clauses = [ ServerConstraintClause.QuantityPerWindow("kwh", 100, 3600) ]
+
+              Expect.isOk
+                  (ArgumentPolicy.check limiter "c" clauses (ArgumentPolicy.ofObject (JObj [ "kwh", JFloat 3e9 ])) 0)
+                  "the limiter decides"
+
+              Expect.equal seen (Some 3000000000L) "the number itself"
+          }
+
+          test "Required refuses a value no clause can read under its own token, rather than as missing" {
+              for value in [ JBool true; JObj []; JArr []; JFloat 1.5 ] do
+                  Expect.equal
+                      (token [ ServerConstraintClause.Required "flag" ] [ "flag", value ])
+                      (Error "argument-type-unexpected:flag")
+                      $"%A{value}"
+
+              Expect.equal
+                  (token [ ServerConstraintClause.Required "flag" ] [ "flag", JFloat 2.0 ])
+                  (Ok())
+                  "a whole float is given"
+          }
+
+          test "a shape on an argument no clause names refuses nothing" {
+              Expect.equal
+                  (token
+                      [ ServerConstraintClause.AtMost("n", 5); ServerConstraintClause.Ceiling 1000 ]
+                      [ "n", JInt 3
+                        "flag", JBool true
+                        "meta", JObj [ "k", JStr "v" ]
+                        "ratio", JFloat 0.5 ])
+                  (Ok())
+                  "the unconstrained members pass, as every unconstrained member does"
+          }
+
+          test "a summed quantity saturates at the largest int64, never wraps to a negative that buys back a cap" {
+              let tenHuge = [ for _ in 1..10 -> "kwh", "999999999999999999" ]
+              Expect.equal (ArgumentPolicy.quantityOf tenHuge "kwh") (Ok System.Int64.MaxValue) "saturated"
+
+              let mutable seen = None
+
+              let limiter: WindowedLimiter =
+                  fun _ _ quantity ->
+                      seen <- Some quantity
+                      Ok()
+
+              let clauses = [ ServerConstraintClause.QuantityPerWindow("kwh", 100, 3600) ]
+
+              let arguments = JObj [ for _ in 1..10 -> "kwh", JStr "999999999999999999" ]
+
+              ArgumentPolicy.check limiter "c" clauses (ArgumentPolicy.ofObject arguments) 0
+              |> ignore
+
+              Expect.equal seen (Some System.Int64.MaxValue) "the limiter sees the saturated sum, over every cap"
           } ]
 
 let private placement =
@@ -348,4 +517,4 @@ let private placement =
 let tests =
     testList
         "the argument-policy check beside its clauses (Phase 2440, D59)"
-        [ ceiling; floor; required; lists; windowed; placement ]
+        [ ceiling; floor; required; lists; windowed; shapes; placement ]

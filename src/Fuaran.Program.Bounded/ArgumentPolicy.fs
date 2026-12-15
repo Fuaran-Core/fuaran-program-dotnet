@@ -99,8 +99,8 @@ type ServerConstraintClause =
     /// Every value under the argument must be under at least one prefix, on
     /// `ArgumentPolicy.underPrefix`'s reading — ordinal on the value exactly as
     /// the effect carries it, the prefix ending at a `/` so `archive` does not
-    /// admit `archive-old/x`, and a value with a `..` segment refused rather
-    /// than normalised. Vacuously true where the effect names nothing under the
+    /// admit `archive-old/x`, and a value with a `..` segment, an empty segment
+    /// or a NUL refused rather than normalised (Phase 3031, D103). Vacuously true where the effect names nothing under the
     /// argument, on the allow-list's reading, and refused under the allow-list's
     /// token. An EMPTY list is a real declaration that admits no value.
     | AllowPrefix of argument: string * prefixes: string list
@@ -156,6 +156,33 @@ type ServerConstraintDefect =
     /// "no value was given" and "the value given is not admitted" are different
     /// remedies for the program's author, and neither names a value.
     | Missing of argument: string
+    /// The effect carries a value under a CONSTRAINED argument — one any
+    /// clause names, `Required` and a quantity included — in a shape no clause
+    /// can read (Phase 3031, D103): a boolean, an array, an object, or a
+    /// number that is not a whole value in the int64 range — a fraction, a
+    /// non-finite float, a magnitude past it. Refused rather than dropped,
+    /// because a dropped value is one every clause on its argument passes
+    /// vacuously. A token of its own, as `Missing` has: "the value is not a
+    /// value this bound can judge" is a different remedy from "the value is not
+    /// admitted". Names the argument, never the value or its shape.
+    | UnexpectedArgType of argument: string
+
+/// What one effect CARRIES, as the argument policy reads it (Phase 3031,
+/// D103): the `(argument, value)` pairs a clause judges, in the effect's
+/// order, and the arguments the effect names with a value no clause can read.
+/// Two members because the second is not a value: it must refuse every clause
+/// that names its argument, `Required` included, and never reach the demanded
+/// projection's reach as though it were a name. One record because a reading
+/// that could hand the check its pairs and lose the rest is the vacuous pass
+/// this type exists to remove: `ArgumentPolicy.ofObject` produces both.
+type EffectArguments =
+    {
+        /// The values a clause reads, as canonical text, in the effect's order.
+        Values: (string * string) list
+        /// The arguments named with a value no clause can read, in the
+        /// effect's order. Empty for every reading but a host call's object.
+        Uncheckable: string list
+    }
 
 /// The three limits over TIME one capability declares (Phase 2260, D52) —
 /// the windowed clauses of its argument policy, read together, because an
@@ -252,12 +279,14 @@ module WindowedLimiter =
 /// `ServerArgumentPolicy.check` reads an effect into this module's inputs (its
 /// arguments, its payload size) and calls `check` with the registry's limiter.
 ///
-/// What it is GIVEN rather than what it reads: the effect's `(argument, value)`
-/// pairs, in the effect's order, and its declarative payload's size in bytes of
-/// its canonical encoding. Reading those off an effect is the placement's
-/// business, because only the placement knows its effect vocabulary;
-/// `ofObject` is the one reading every placement shares, a host call's flat
-/// argument object.
+/// What it is GIVEN rather than what it reads: the effect's arguments as an
+/// `EffectArguments` — its `(argument, value)` pairs, in the effect's order,
+/// and the arguments it names with a value no clause can read — and its
+/// declarative payload's size in bytes of its canonical encoding. Reading
+/// those off an effect is the placement's business, because only the placement
+/// knows its effect vocabulary; `ofObject` is the one reading every placement
+/// shares, a host call's flat argument object, and `ofPairs` the reading of an
+/// effect whose arguments are already text.
 module ArgumentPolicy =
 
     /// An argument's value read as an integer, in its CANONICAL decimal
@@ -285,22 +314,58 @@ module ArgumentPolicy =
 
             Some(if negative then -magnitude else magnitude)
 
-    /// A host call's arguments, as `(argument, value)` pairs: the object's
-    /// top-level string AND integer members, the integer as its decimal text
-    /// (Phase 1982) — an `AtMost` declared on a numeric argument must see the
-    /// number, and a clause that could not see it would pass vacuously over
-    /// exactly the value it bounds. A boolean, a float or a nested value is not
-    /// read as an argument, and a value that is not an object names nothing.
-    let ofObject (arguments: JVal) : (string * string) list =
+    /// A whole number as its canonical decimal text (Phase 3031, D103): a
+    /// double that is integral and inside the int64 range, `[-2^63, 2^63)`, in
+    /// which the conversion is exact, so the text IS the number the wire
+    /// carried. A fraction, a non-finite value and a magnitude past the range
+    /// read as nothing; the comparisons are false for NaN and refuse both
+    /// infinities.
+    let private wholeText (number: float) : string option =
+        if
+            number >= -9223372036854775808.0
+            && number < 9223372036854775808.0
+            && System.Math.Floor number = number
+        then
+            Some(string (int64 number))
+        else
+            None
+
+    /// One member's value as a clause reads it: a string as itself, a number
+    /// as its canonical decimal text when it is a whole value in the int64
+    /// range — an `Int32` token or one the reader holds as a float, `3000000000`
+    /// and `100000.0` alike (Phase 3031) — and anything else as nothing.
+    let private readValue (value: JVal) : string option =
+        match value with
+        | JStr text -> Some text
+        | JInt number -> Some(string number)
+        | JFloat number -> wholeText number
+        | JBool _
+        | JArr _
+        | JObj _ -> None
+
+    /// An effect whose arguments are already text — a channel, a finding's
+    /// tokens, what an op reaches: every pair a value, nothing uncheckable.
+    let ofPairs (pairs: (string * string) list) : EffectArguments = { Values = pairs; Uncheckable = [] }
+
+    /// A host call's arguments: the object's top-level members, each read as
+    /// a value — a string as itself, a number in ANY JSON shape as its exact
+    /// decimal text when it is whole and in the int64 range (Phase 1982 read
+    /// the `Int32` token; Phase 3031 the rest) — or, where no clause could read
+    /// it, named as UNCHECKABLE: a boolean, an array, an object, a fraction, a
+    /// non-finite float, a magnitude past int64 (Phase 3031, D103). A clause on
+    /// an uncheckable argument refuses it; before, the member was dropped, and
+    /// every clause on its argument passed vacuously over exactly the value it
+    /// bounds. A value that is not an object names nothing.
+    let ofObject (arguments: JVal) : EffectArguments =
         match arguments with
         | JObj members ->
-            members
-            |> List.choose (fun (key, value) ->
-                match value with
-                | JStr text -> Some(key, text)
-                | JInt number -> Some(key, string number)
-                | _ -> None)
-        | _ -> []
+            { Values =
+                members
+                |> List.choose (fun (key, value) -> readValue value |> Option.map (fun text -> key, text))
+              Uncheckable =
+                members
+                |> List.choose (fun (key, value) -> if (readValue value).IsNone then Some key else None) }
+        | _ -> ofPairs []
 
     /// The value clauses' one reading (Phase 2830 gathered it from the four
     /// clauses that spelled it apart): VACUOUSLY TRUE when the effect carries no
@@ -308,13 +373,20 @@ module ArgumentPolicy =
     /// `admits`. A clause bounds what the effect REACHES under that name, and an
     /// effect naming nothing there reaches nothing there; a host that wants the
     /// argument mandatory declares `Required`. The refusal is the allow-list's
-    /// token, naming the argument and never the value.
+    /// token, naming the argument and never the value — or, where the effect
+    /// names the argument with a value no clause can read, `UnexpectedArgType`
+    /// before any value is judged (Phase 3031).
     let private everyValue
-        (arguments: (string * string) list)
+        (arguments: EffectArguments)
         (argument: string)
         (admits: string -> bool)
         : Result<unit, ServerConstraintDefect> =
-        if arguments |> List.forall (fun (name, value) -> name <> argument || admits value) then
+        if arguments.Uncheckable |> List.contains argument then
+            Error(ServerConstraintDefect.UnexpectedArgType argument)
+        elif
+            arguments.Values
+            |> List.forall (fun (name, value) -> name <> argument || admits value)
+        then
             Ok()
         else
             Error(ServerConstraintDefect.OffList argument)
@@ -326,7 +398,7 @@ module ArgumentPolicy =
     /// not read as one is refused under the allow-list's token, which names
     /// the argument and never the value.
     let private everyInteger
-        (arguments: (string * string) list)
+        (arguments: EffectArguments)
         (argument: string)
         (admits: int64 -> bool)
         : Result<unit, ServerConstraintDefect> =
@@ -353,11 +425,28 @@ module ArgumentPolicy =
     ///   that reads `\` as a separator would otherwise be handed an escape), is
     ///   under no prefix. Resolving it would make the gate a path resolver whose
     ///   answer the performer's own resolution need not share.
+    /// - **An empty segment and a NUL are refused, never cleaned** (Phase 3031,
+    ///   D103). Two adjacent separators (`//`, `\\`, `/\`, `\/`) are a second
+    ///   spelling of a path a resolver collapses — and at the head, a network
+    ///   path — so a value carrying them is under no prefix, on `..`'s
+    ///   reasoning: collapsing them would make the gate the resolver. A NUL
+    ///   ends the path a C-string performer opens, so the bytes the gate judged
+    ///   are not the bytes it reaches. A single separator at the head or the
+    ///   tail is not an empty segment, and is admitted on the other parts.
     let underPrefix (prefix: string) (value: string) : bool =
+        let separator (c: char) = c = '/' || c = '\\'
+
         let traverses =
             value.Split([| '/'; '\\' |]) |> Array.exists (fun segment -> segment = "..")
 
+        let emptySegment =
+            value
+            |> Seq.pairwise
+            |> Seq.exists (fun (left, right) -> separator left && separator right)
+
         not traverses
+        && not emptySegment
+        && not (value |> Seq.exists (fun c -> c = '\000'))
         && prefix.Length > 0
         && value.Length >= prefix.Length
         && value.Substring(0, prefix.Length) = prefix
@@ -373,7 +462,7 @@ module ArgumentPolicy =
     /// nothing here either: `check` decides them together, after every
     /// stateless clause, through the limiter it is given.
     let private checkClause
-        (arguments: (string * string) list)
+        (arguments: EffectArguments)
         (payloadBytes: int)
         (clause: ServerConstraintClause)
         : Result<unit, ServerConstraintDefect> =
@@ -406,7 +495,13 @@ module ArgumentPolicy =
             // and it decides presence alone: a present value is the other
             // clauses' to judge, so `Required` beside a floor refuses an
             // absent value here and a low one there, each under its own token.
-            if arguments |> List.exists (fun (name, _) -> name = argument) then
+            // A value no clause can read does not satisfy it (Phase 3031): it
+            // is refused under its own token, as every clause naming its
+            // argument refuses it, rather than read as absent (D55's reading
+            // refused it as `Missing`) or as given.
+            if arguments.Uncheckable |> List.contains argument then
+                Error(ServerConstraintDefect.UnexpectedArgType argument)
+            elif arguments.Values |> List.exists (fun (name, _) -> name = argument) then
                 Ok()
             else
                 Error(ServerConstraintDefect.Missing argument)
@@ -424,7 +519,12 @@ module ArgumentPolicy =
     /// integer, on `AtMost`'s reading and one bound tighter — a negative
     /// contribution would buy back a spent cap. An effect naming nothing under
     /// the argument carries zero. A value that does not read is refused under
-    /// the argument's name, never the value.
+    /// the argument's name, never the value. The sum SATURATES at
+    /// `Int64.MaxValue` (Phase 3031, D103), as the limiter's own arithmetic
+    /// does: ten eighteen-digit values used to wrap to a negative the limiter
+    /// admitted and that bought back the window's spent cap, and a saturated
+    /// sum is past every 32-bit quantity a clause can declare, so the limiter
+    /// refuses it under `OverQuantity`.
     let quantityOf (arguments: (string * string) list) (argument: string) : Result<int64, ServerConstraintDefect> =
         arguments
         |> List.filter (fun (name, _) -> name = argument)
@@ -433,7 +533,13 @@ module ArgumentPolicy =
                 sum
                 |> Result.bind (fun total ->
                     match integerOf value with
-                    | Some n when n >= 0L -> Ok(total + n)
+                    | Some n when n >= 0L ->
+                        Ok(
+                            if total > System.Int64.MaxValue - n then
+                                System.Int64.MaxValue
+                            else
+                                total + n
+                        )
                     | _ -> Error(ServerConstraintDefect.OffList argument)))
             (Ok 0L)
 
@@ -461,7 +567,7 @@ module ArgumentPolicy =
         (limiter: WindowedLimiter)
         (capability: string)
         (clauses: ServerConstraintClause list)
-        (arguments: (string * string) list)
+        (arguments: EffectArguments)
         (payloadBytes: int)
         : Result<unit, ServerConstraintDefect> =
         clauses
@@ -474,7 +580,10 @@ module ArgumentPolicy =
             | None -> Ok()
             | Some limit ->
                 (match limit.Quantity with
-                 | Some(argument, _, _) -> quantityOf arguments argument
+                 | Some(argument, _, _) when arguments.Uncheckable |> List.contains argument ->
+                     // A quantity no clause can read is never counted (Phase 3031).
+                     Error(ServerConstraintDefect.UnexpectedArgType argument)
+                 | Some(argument, _, _) -> quantityOf arguments.Values argument
                  | None -> Ok 0L)
                 |> Result.bind (fun quantity -> limiter capability limit quantity))
 
@@ -493,3 +602,4 @@ module ArgumentPolicy =
         | ServerConstraintDefect.Unjudgeable reason -> "limit-unjudgeable:" + reason
         | ServerConstraintDefect.Recorded token -> token
         | ServerConstraintDefect.Missing argument -> "argument-required:" + argument
+        | ServerConstraintDefect.UnexpectedArgType argument -> "argument-type-unexpected:" + argument

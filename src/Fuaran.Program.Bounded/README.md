@@ -145,8 +145,10 @@ A witness that gates its own leaves decides each one's arguments against the dec
 `ArgumentPolicy.check`, which lives here beside the clauses because it is a pure function of the
 clauses and what one effect carries (Phase 2440, `DECISIONS.md` D59). It takes a `WindowedLimiter`,
 the capability name, the clauses, the arguments as `ArgumentPolicy.ofObject` reads them (flat string
-and integer members; integers canonical only, a non-integer refused, an absent argument vacuous except
-under `Required`) and the payload's byte count, and answers admit or a `ServerConstraintDefect`, which
+and whole-number members, a number read exactly in any JSON shape; integers canonical only, a non-integer
+refused, an absent argument vacuous except under `Required`; a boolean, array, object or fraction under a
+constrained argument refused as `argument-type-unexpected`, never dropped — Phase 3031) and the payload's
+byte count, and answers admit or a `ServerConstraintDefect`, which
 `ArgumentPolicy.describe` spells. A witness with no clock passes `WindowedLimiter.unjudgeable`, under
 which a windowed clause refuses as `limit-unjudgeable:no-clock` rather than silently admitting. The
 server placement calls this same check from `ServerArgumentPolicy`, so a leaf-gating witness and the

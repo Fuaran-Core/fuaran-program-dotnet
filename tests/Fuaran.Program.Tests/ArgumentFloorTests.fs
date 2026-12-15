@@ -118,14 +118,18 @@ let private required =
                   Expect.isOk (checkArgs given [ "minutes", value ]) $"%A{value}"
           }
 
-          test "an argument the reader does not see is absent: a nested or boolean member is not given" {
+          test "a nested or boolean member does not satisfy Required: refused under its own token (Phase 3031)" {
               let given = bounded [ ServerConstraintClause.Required "minutes" ] "host:heat"
 
-              Expect.isError (checkArgs given [ "minutes", JBool true ]) "a boolean is not read as an argument"
+              Expect.equal
+                  (checkArgs given [ "minutes", JBool true ])
+                  (Error(ServerConstraintDefect.UnexpectedArgType "minutes"))
+                  "a boolean is not a value the clause reads"
 
-              Expect.isError
+              Expect.equal
                   (checkArgs given [ "minutes", JObj [ "value", JInt 5 ] ])
-                  "a nested value is not read as an argument"
+                  (Error(ServerConstraintDefect.UnexpectedArgType "minutes"))
+                  "a nested value is not a value the clause reads"
           }
 
           test "the acceptance: Required(minutes) and AtLeast(minutes, 1) refuse no minutes and 0, naming the clause" {

@@ -934,9 +934,10 @@ module ServerArgumentPolicy =
         (effect: ServerEffect<'Op>)
         : (string * string) list =
         match effect with
-        // A host call's top-level string AND integer members (Phase 1982), on
-        // the one reading every placement shares (Phase 2440).
-        | ServerEffect.HostCall(_, args, _) -> Fuaran.Program.Bounded.ArgumentPolicy.ofObject args
+        // A host call's top-level string AND number members (Phase 1982,
+        // Phase 3031), on the one reading every placement shares (Phase 2440).
+        // A member no clause can read is not a reach; `check` reads it.
+        | ServerEffect.HostCall(_, args, _) -> (Fuaran.Program.Bounded.ArgumentPolicy.ofObject args).Values
         | ServerEffect.Notify(channel, _) -> [ ChannelArgument, channel ]
         // A finding's code and severity (Phase 2195, D45): the two tokens the
         // host's vocabulary types, so an allow-list on each is how a host
@@ -992,11 +993,19 @@ module ServerArgumentPolicy =
         : Result<unit, Fuaran.Program.Bounded.ServerConstraintDefect> =
         let capability = ServerEffect.capability effect
 
+        // A host call's object read whole, so a member no clause can read
+        // refuses the clauses that name it (Phase 3031, D103); every other
+        // arm's arguments are text already.
+        let read =
+            match effect with
+            | ServerEffect.HostCall(_, args, _) -> Fuaran.Program.Bounded.ArgumentPolicy.ofObject args
+            | _ -> Fuaran.Program.Bounded.ArgumentPolicy.ofPairs (arguments ops effect)
+
         Fuaran.Program.Bounded.ArgumentPolicy.check
             registry.Limiter
             capability
             (ServerEffectRegistry.constraintsFor capability registry)
-            (arguments ops effect)
+            read
             (payloadBytes ops effect)
 
 // ============================================================================
