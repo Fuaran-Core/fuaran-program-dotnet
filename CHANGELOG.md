@@ -5,6 +5,7 @@ Historical release and draft-slot notes moved from `Directory.Build.props` (Phas
 ## 0.21.0 (draft)
 
 - **Phase 3031 (D103, breaking):** `ArgumentPolicy.ofObject` reads a host call's numbers in every JSON shape and names every member no clause can read (`EffectArguments`, with `ofPairs`); `ArgumentPolicy.check` takes the reading, and a clause naming an argument that holds such a member refuses it as `ServerConstraintDefect.UnexpectedArgType` (`argument-type-unexpected`); `quantityOf` saturates rather than wrapping; `underPrefix` refuses a NUL and two adjacent separators.
+- **Phase 3032 (D104, behavioural + additive):** `Budget.actionCascadeCost` charges every node at least one step (an empty `Sequence`, and an `Each` over nothing, cost one) and prices an `Each` as its elements times its body without lowering it; `Budget.loweredSize` and `Budget.maxLoweredActions` (65 536) are new, and `ProgramWire.checkActionShape` refuses an action whose lowered form passes the ceiling as `limit-exceeded` (`loweredActions`); `quantityCost` / `declaredQuantities` price such an action at the bound without lowering it; `satAdd` / `satMul` read a negative operand as nothing.
 
 ## 0.20.0 (`v0.20.0`)
 

@@ -525,7 +525,7 @@
       "id": "cascade-saturates-exact",
       "level": "proved",
       "phase": "fuaran#2018",
-      "claim": "The cascade cost of EVERY action shape the core accepts — a sequence, a selection, a bounded repeat with a literal or a parameter bound, a per-element iteration over its lowered elements, and the assignment, call, guard and leaf arms — is the exact price clipped at the saturation bound: a sequence sums its members, a selection is one plus its dearer arm, a repeat is one plus its body times its bound (a parameter bound at the top of its range), an iteration is its lowered elements summed, everything else is one. So the gate's figure never reads below the exact price, and a figure under the bound IS the exact price; a price is never negative and never above the bound.",
+      "claim": "The cascade cost of EVERY action shape the core accepts — a sequence, a selection, a bounded repeat with a literal or a parameter bound, a per-element iteration over its lowered elements, and the assignment, call, guard and leaf arms — is the exact price clipped at the saturation bound: a sequence sums its members and is never below one, a selection is one plus its dearer arm, a repeat is one plus its body times its bound (a parameter bound at the top of its range), an iteration is its lowered elements summed and never below one, everything else is one (Phase 3032: every node costs at least one step, so an empty composition is never free). So the gate's figure never reads below the exact price, and a figure under the bound IS the exact price; a price is never negative and never above the bound.",
       "evidence": {
         "theorem": "cascade_saturates_exact",
         "model": "proofs/Budget.fst",
@@ -548,7 +548,7 @@
           "exact_sum",
           "clip"
         ],
-        "note": "exact_cascade_cost is BoundedFold.fst's view_cost rule restated over this model's act, because the two models share no type (resource-bounds); fold_steps_within_cost bounds a run by the exact figure and this theorem says the gate compares that figure or the bound, never less. The model's act carries what the pricing reads of each shape and nothing else — a selection its two arms (not its condition or exit), a repeat its bound and body with a parameter's count expression dropped, an iteration its LOWERED elements exactly as VEach carries them — so it is exact over every tree the core accepts by construction, and the host's translation is what the differential checks. The fold over a sequence is kept as production's LEFT fold with an accumulator rather than a right recursion, so the oracle performs production's adds in production's order. The one non-linear step, a body whose own price already saturated multiplied by a positive bound, is sat_mul_clip, with the multiplication facts supplied"
+        "note": "exact_cascade_cost is BoundedFold.fst's view_cost rule restated over this model's act, because the two models share no type (resource-bounds), except that an empty sequence or iteration is priced one step where view_cost counts nothing (Phase 3032), so it is never below view_cost; fold_steps_within_cost bounds a run by view_cost and this theorem says the gate compares this figure or the bound, never less. The model's act carries what the pricing reads of each shape and nothing else — a selection its two arms (not its condition or exit), a repeat its bound and body with a parameter's count expression dropped, an iteration its LOWERED elements exactly as VEach carries them — so it is exact over every tree the core accepts by construction, and the host's translation is what the differential checks. The fold over a sequence is kept as production's LEFT fold with an accumulator rather than a right recursion, so the oracle performs production's adds in production's order. The one non-linear step, a body whose own price already saturated multiplied by a positive bound, is sat_mul_clip, with the multiplication facts supplied"
       }
     },
     {
@@ -570,7 +570,7 @@
       "id": "cascade-repeat-is-unrolling",
       "level": "proved",
       "phase": "fuaran#2018",
-      "claim": "A literal repeat is priced as its bound's one step plus the SEQUENCE of its body that many times — the unrolling repeat-is-unrolling says the run is — and a negative count unrolls to nothing and still costs its step. A parameter repeat is priced at or above the literal repeat of EVERY count up to the top of its range, so whatever the store answers within the range at run time, the run was paid for by a price read without consulting it.",
+      "claim": "A literal repeat is priced as its bound's one step plus the SEQUENCE of its body that many times — the unrolling repeat-is-unrolling says the run is — and a count of zero or below unrolls to the empty sequence — priced its one step since Phase 3032 while the repeat runs no pass — so there the repeat costs its bound's step alone, at most the unrolling's price. A parameter repeat is priced at or above the literal repeat of EVERY count up to the top of its range, so whatever the store answers within the range at run time, the run was paid for by a price read without consulting it.",
       "evidence": {
         "theorem": "repeat_literal_is_unrolling",
         "model": "proofs/Budget.fst",

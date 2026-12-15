@@ -451,17 +451,20 @@ let max_int (x: int) (y: int) : int = if x >= y then x else y
 /// priced as nothing, but still costs its one step.
 let clamp_nat (n: int) : nat = if n < 0 then 0 else n
 
-/// F#: `Budget.actionCascadeCost`'s inner `cost`, arm for arm.
+/// F#: `Budget.actionCascadeCost`'s inner `cost`, arm for arm. A sequence,
+/// and an iteration's lowered elements, cost at least the one step an empty
+/// one takes (Phase 3032): before it an empty composition priced nothing,
+/// so a repeat or an iteration over one ran a million passes priced as one.
 let rec action_cascade_cost (mx: int) (a: act) : Tot int (decreases %[a; 0]) =
   match a with
-  | AChain ops -> cascade_fold mx 0 ops
+  | AChain ops -> max_int 1 (cascade_fold mx 0 ops)
   | AChoose when_true when_false ->
     sat_add mx 1 (max_int (action_cascade_cost mx when_true) (action_cascade_cost mx when_false))
   | ARepeat (BLiteral count) body ->
     sat_add mx 1 (sat_mul mx (clamp_nat count) (action_cascade_cost mx body))
   | ARepeat (BParameter _ hi) body ->
     sat_add mx 1 (sat_mul mx (clamp_nat hi) (action_cascade_cost mx body))
-  | AEach elements -> cascade_fold mx 0 elements
+  | AEach elements -> max_int 1 (cascade_fold mx 0 elements)
   | ALeaf _ -> 1
 
 /// F#: `List.fold (fun acc x -> satAdd acc (cost x)) 0` — a LEFT fold with
@@ -495,12 +498,12 @@ let clip (mx: int) (x: int) : int = if x > mx then mx else x
 [@@ noextract_to "FSharp"]
 let rec exact_cascade_cost (a: act) : Tot int (decreases %[a; 0]) =
   match a with
-  | AChain ops -> exact_sum ops
+  | AChain ops -> max_int 1 (exact_sum ops)
   | AChoose when_true when_false ->
     1 + max_int (exact_cascade_cost when_true) (exact_cascade_cost when_false)
   | ARepeat (BLiteral count) body -> 1 + clamp_nat count * exact_cascade_cost body
   | ARepeat (BParameter _ hi) body -> 1 + clamp_nat hi * exact_cascade_cost body
-  | AEach elements -> exact_sum elements
+  | AEach elements -> max_int 1 (exact_sum elements)
   | ALeaf _ -> 1
 
 and exact_sum (ops: list act) : Tot int (decreases %[ops; 1]) =
@@ -529,6 +532,22 @@ and exact_sum_nonneg (ops: list act)
   match ops with
   | [] -> ()
   | x :: rest -> exact_nonneg x; exact_sum_nonneg rest
+
+/// Every node is priced at least one step (Phase 3032): an empty sequence
+/// and an iteration over nothing included, so no pass of a repeat or an
+/// iteration is ever free.
+let exact_pos (a: act) : Lemma (ensures 1 <= exact_cascade_cost a) =
+  match a with
+  | AChain _
+  | AEach _
+  | ALeaf _ -> ()
+  | AChoose when_true when_false -> exact_nonneg when_true; exact_nonneg when_false
+  | ARepeat (BLiteral count) body ->
+    exact_nonneg body;
+    FStar.Math.Lemmas.nat_times_nat_is_nat (clamp_nat count) (exact_cascade_cost body)
+  | ARepeat (BParameter _ hi) body ->
+    exact_nonneg body;
+    FStar.Math.Lemmas.nat_times_nat_is_nat (clamp_nat hi) (exact_cascade_cost body)
 
 /// The saturating multiply of a clipped operand is the clipped product.
 /// This is the one place the saturation inside a repeat's price is not
@@ -641,18 +660,25 @@ let rec exact_sum_replicate (n: nat) (x: act)
 /// **`repeat_literal_is_unrolling`.** A literal repeat is priced as its
 /// bound's one step plus the SEQUENCE of its body that many times — the
 /// unrolling `BoundedFold.fst`'s `repeat_is_unrolling` says the run IS.
-/// A negative count unrolls to nothing and still costs its step.
+/// A count of zero or below unrolls to the EMPTY sequence, which is priced
+/// its one step (Phase 3032) while the repeat runs no pass, so there the
+/// repeat's price is its bound's step alone and at most the unrolling's.
 let repeat_literal_is_unrolling (mx: int) (count: int) (body: act)
   : Lemma
       (requires mx >= 1)
       (ensures
-        action_cascade_cost mx (ARepeat (BLiteral count) body) ==
-          sat_add mx 1 (action_cascade_cost mx (AChain (replicate (clamp_nat count) body)))) =
+        action_cascade_cost mx (ARepeat (BLiteral count) body) <=
+          sat_add mx 1 (action_cascade_cost mx (AChain (replicate (clamp_nat count) body))) /\
+        (clamp_nat count >= 1 ==>
+          action_cascade_cost mx (ARepeat (BLiteral count) body) ==
+            sat_add mx 1 (action_cascade_cost mx (AChain (replicate (clamp_nat count) body))))) =
   cascade_saturates_exact mx (ARepeat (BLiteral count) body);
   cascade_saturates_exact mx (AChain (replicate (clamp_nat count) body));
   exact_sum_replicate (clamp_nat count) body;
   exact_nonneg body;
-  FStar.Math.Lemmas.nat_times_nat_is_nat (clamp_nat count) (exact_cascade_cost body)
+  exact_pos body;
+  FStar.Math.Lemmas.nat_times_nat_is_nat (clamp_nat count) (exact_cascade_cost body);
+  FStar.Math.Lemmas.lemma_mult_le_left (clamp_nat count) 1 (exact_cascade_cost body)
 
 /// **`repeat_parameter_covers_every_count`.** A parameter repeat is
 /// priced at or above the literal repeat of EVERY count up to the top of

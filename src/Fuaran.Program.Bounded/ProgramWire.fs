@@ -596,7 +596,10 @@ module ProgramWire =
     /// collection. The DECLARED form is measured, not the lowered one: an
     /// `Each` body counts once, whatever its extent — what a run costs is the
     /// budget's question (`Budget.actionCascadeCost`), and this is the size of
-    /// the document. The path is ordinal (`action/1/whenTrue/body`): a member's
+    /// the document. Beside §2.11, one host-declared limit (Phase 3032): the
+    /// LOWERED size (`Budget.loweredSize`) past `Budget.maxLoweredActions` is
+    /// refused `loweredActions` at the action's own path, before any walk
+    /// lowers it. The path is ordinal (`action/1/whenTrue/body`): a member's
     /// index in a sequence and the view's own arm names, never a wire string.
     /// Returns the count with this action's added.
     let checkActionShape
@@ -651,7 +654,17 @@ module ProgramWire =
                 | ActionView.Require _
                 | ActionView.Leaf _ -> Ok counted
 
+        // The LOWERED size, a host-declared limit (Phase 3032, D104): within
+        // §2.11 a document can still lower to 10^9 bodies, and every walk
+        // that lowers an `Each` downstream would build them. Measured from the
+        // declared form, in O(declared size), once the declared form is known
+        // to be within §2.11, and refused before anything is lowered.
         walk at 1 counted value
+        |> Result.bind (fun counted ->
+            if Budget.loweredSize action value > Budget.maxLoweredActions then
+                limitRefusal "loweredActions" Budget.maxLoweredActions at
+            else
+                Ok counted)
 
     /// A limit refusal raised inside a handler's compute stage, re-addressed
     /// from the action's own path to the handler's (`stages[2].action/…`).

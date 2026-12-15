@@ -8186,3 +8186,86 @@ empty segment were not.
 `ServerConstraintDefect.UnexpectedArgType`; `underPrefix`; `ServerArgumentPolicy.check` reads a host call whole.
 The version advances to `0.21.0` (breaking over the tagged `v0.20.0`); `STABILITY.md` records what a consumer
 pays. No `.fst`, no wire, no demanded-document version moves.
+
+## D104 — Admission charges every node and never lowers past a ceiling: an empty composition is one step, an `Each` is priced as its elements times its body without being lowered, a document whose LOWERED form passes `Budget.maxLoweredActions` is refused `limit-exceeded` (`loweredActions`) at the decoder, a quantity walk prices such an action at the bound without lowering it, and the budget's arithmetic reads a negative operand as nothing; the Rust port carries the same rule (2026-12-15)
+
+**2026-12-15. Phase 3032. Behavioural and additive, on the `0.21.0` draft.**
+
+**Context.** Three defects, each measured red before the change (`ExpansionCapTests`).
+
+1. *An empty composition was free.* `actionCascadeCost` folded a `Sequence` from 0, and an `Each` over a literal
+   collection was its lowered elements summed, so `Seq []` and `Each([], …)` cost nothing and a pass over one cost
+   nothing. `Repeat(1024, Each(1024, Seq []))` priced at ONE step (the repeat's bound) while its run walks a
+   million empty passes; four nested `Each`es over an empty body priced at zero.
+2. *Pricing lowered before it compared.* `actionCascadeCost`, `quantityCost` and `declaredQuantities` built
+   `ActionWitness.lowered` for every literal `Each`, so four nested `Each`es of 220 elements — a 2 KB document,
+   inside every §2.11 limit — lowered 220^4 bodies before any ceiling was read (the pricing test ran past its
+   5 s bound). The decoder measures the DECLARED form (§2.11), so it admitted the document in milliseconds, and
+   every walk downstream that lowers an `Each` (the demanded projection's iteration walk, the replay
+   classification, the handler outline, the undo walk, the quantity walks) met it unbounded.
+3. *The arithmetic clamped only from above.* `satAdd` / `satMul` saturated past `Int32.MaxValue` and passed a
+   negative operand through: `treeCost` under a `Walk.Cost` of −5 answered −16 for a four-node tree (each node
+   paid for its neighbours), and `satMul -65537 65536` truncated to −65 536. The shard's "underflow" was this:
+   not a wrap of the int64 sum, but no floor.
+
+**Decision.**
+
+1. **Every node costs at least one step.** A `Sequence` is `max 1` of its members' sum; an `Each` over a literal
+   collection is its lowered form's price, `max 1 (elements × body)`. Every other arm already cost at least one.
+   So a pass over an empty body is charged, and `Repeat(1024, Each(1024, Seq []))` prices at 1 048 577.
+   Quantities do not move: a quantity is what leaves spend, and an empty composition spends none of it.
+2. **The step price never lowers.** Substitution preserves shape (the witness's obligation, which the Rust port
+   already priced on), and the step price reads shape alone, so every lowered element prices as the body does.
+   `actionCascadeCost` is O(declared size) and a nested `Each` saturates without one body built.
+3. **`Budget.loweredSize` measures the lowered form from the declared one**, O(declared size), saturating: a
+   node is one; a sequence one plus its members; a selection one plus BOTH arms (a walk visits both); a repeat
+   one plus its body (no walk unrolls one); an `Each` over a literal collection one plus elements × body; over a
+   stored collection one plus its body. **`Budget.maxLoweredActions` = 65 536** — one full-extent iteration
+   (1 024) over a body of 64 nodes, the default `MaxActions`.
+4. **The decoder refuses past it.** `ProgramWire.checkActionShape`, once the declared form is within §2.11,
+   refuses an action whose lowered size passes the ceiling as `limit-exceeded`, detail
+   `limit loweredActions of 65536 exceeded at <path>` (`stages[i].action` in a handler). One choke point covers
+   every lowering walk downstream for every decoded document. It is a HOST-DECLARED limit in PROGRAM_WIRE.md's
+   sense ("Declared limits are deployment policy, never conformance"): refused `limit-exceeded`, naming the
+   limit and its value, and no vector of the corpus lies past it. The specification does not move.
+5. **A quantity walk asks first, per walked action.** `quantityCostThrough` prices an action (the event's, or a
+   called handler's compute stage) lowering past the ceiling at `Int32.MaxValue`, which every ceiling on the
+   pair refuses, without lowering it; `declaredQuantities` reads such an action's pairs off its declared form.
+   Asked once per walked action rather than per `Each`, so two sibling iterations each under the ceiling cannot
+   sum past it. This is defence in depth for an action built in process; the decoder is the boundary.
+6. **The arithmetic is non-negative.** `satAdd` and `satMul` read a negative operand as 0 before they saturate,
+   so no figure is ever below nothing and nothing truncates. Inside the model's domain (non-negative operands,
+   `sat_monotone`) nothing moves.
+7. **The model moves with production.** `proofs/Budget.fst`: `action_cascade_cost` and `exact_cascade_cost`
+   price `AChain` and `AEach` at `max_int 1`; `exact_pos` (every node is at least one) is new;
+   `cascade_saturates_exact`, `choose_covers_either_arm`, `each_is_elements` and both `*_member_within` laws are
+   re-proved unchanged in statement. `repeat_literal_is_unrolling` is RESTATED: for a count of zero or below the
+   repeat runs no pass but unrolls to the empty sequence, now one step, so the law is `<=` there and `==` for a
+   count of one or more. The extraction (`oracle/Budget.fs`) and the release asset's sha256 move with it; the
+   proof leg is green on the pinned prover. `BoundedFold.fst`'s `view_cost` keeps counting an empty composition as
+   nothing: `fold_steps_within_cost` bounds a run by it, and the price is never below it, so the chain from a
+   run's steps to the gate's figure holds as `<=` (`proofs.json` says so).
+8. **The Rust port (`fuaran-program-rs`, its D11) carries the same rule**: `action_cascade_cost` charges an empty
+   sequence and an empty iteration one step, `budget::lowered_size` and `budget::MAX_LOWERED_ACTIONS` are the
+   same measure and ceiling, a stage action past it is refused `limit-exceeded` under the same limit name
+   (`loweredActions`), and `quantity::cost` / `quantity::declared` ask first. The rows are mirrored, as D103's.
+
+**Rejected.**
+
+- *A second "work" figure beside the step price.* It would have left the gate's proved figure pricing a million
+  empty passes at one step and asked every placement to compare two numbers.
+- *Guarding each lowering walk where it sits* (the demanded iteration walk, the replay classification, the
+  outline, the undo walk): five files and five answers to one question, where the decoder answers it once.
+- *Lowering lazily under a running count.* Still O(ceiling) work per walk, and every walk would need it.
+- *A typed `CoverageFinding` for an over-ceiling action.* The saturated worst case already refuses against every
+  ceiling on the pair; a new finding arm would move the demanded document for no decision.
+
+**Not claimed.** An action built IN PROCESS (never decoded) still reaches the lowering walks this phase did not
+touch — `Demanded`'s iteration walk, `ProgramWire.replayDefectsOfActionIn`, `HandlerWire`'s outline and `Undo` —
+unbounded; a host that builds trees itself bounds them, as it bounds everything else it authors. A quantity pair
+named only by an element substituted into a leaf is not seen by `declaredQuantities` past the ceiling; the decoder
+refuses every such document first.
+
+**What moved.** `Budget.satAdd`, `satMul`, `actionCascadeCost`, `quantityCostThrough` (and so `quantityCost`),
+`declaredQuantities`; `Budget.loweredSize` and `Budget.maxLoweredActions` are new; `ProgramWire.checkActionShape`
+refuses `loweredActions`. Rides the open `0.21.0` draft; no wire, no demanded-document version moves.

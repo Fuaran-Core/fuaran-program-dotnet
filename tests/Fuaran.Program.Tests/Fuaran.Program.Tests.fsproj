@@ -114,6 +114,7 @@
     <Compile Include="HardeningRegressionTests.fs" />
     <!-- Phase 3042 (D96): O(E) durable replay equivalence and performance regressions. -->
     <Compile Include="DurableReplayPerfTests.fs" />
+    <Compile Include="ExpansionCapTests.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>
   <ItemGroup>

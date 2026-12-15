@@ -842,7 +842,9 @@ and nobody's gate.
   under the cap less the selection's own step. The run takes one arm; the price covered both.
 - **`repeat_literal_is_unrolling`** — a literal repeat is priced as its bound step plus the
   SEQUENCE of its body that many times, the unrolling `repeat_is_unrolling` says the run is; a
-  negative count unrolls to nothing and still costs its step. **`repeat_parameter_covers_every_count`**
+  count of zero or below unrolls to the empty sequence, priced its one step since Phase 3032 (every
+  node costs at least one), so there the repeat costs its bound's step alone, at most the unrolling's.
+  **`repeat_parameter_covers_every_count`**
   — a parameter repeat is priced at or above the literal repeat of every count up to the top of
   its range, so whatever the store answers within the range, the run was paid for.
 - **`each_is_elements`** — an iteration is priced exactly as the sequence of its lowered

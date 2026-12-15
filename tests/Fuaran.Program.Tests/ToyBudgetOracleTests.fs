@@ -518,7 +518,8 @@ let private flowCases: (string * ToyAction * int) list =
     [ // Choose: one plus the dearer arm; the condition and the exit cost nothing.
       "a branch between a leaf and a pair", Pick(Const(JBool true), Beep 1, Seq [ Beep 1; Beep 2 ], None), 3
       "a branch with an exit, arms of equal price", Pick(Missing, Beep 1, Hush, Some(Read "k")), 2
-      "a branch whose arms are empty", Pick(Const(JBool false), Seq [], Seq [], None), 1
+      // An empty arm still takes its one step (Phase 3032).
+      "a branch whose arms are empty", Pick(Const(JBool false), Seq [], Seq [], None), 2
       "a branch nesting a branch in each arm",
       Pick(Missing, Pick(Missing, Beep 1, Seq [ Beep 1; Beep 2 ], None), Pick(Missing, Hush, Hush, None), None),
       4
@@ -532,7 +533,8 @@ let private flowCases: (string * ToyAction * int) list =
       "a repeat nesting a repeat", Times(Bound.Literal 2, Times(Bound.Literal 3, Beep 1)), 9
       // Each: the body once per element, no step for a bound.
       "an iteration over two elements", ForEach([ JInt 1; JInt 2 ], "x", Seq [ Beep 1; Hush ]), 4
-      "an iteration over nothing", ForEach([], "x", Beep 1), 0
+      // Its lowered form is the empty sequence, one step (Phase 3032).
+      "an iteration over nothing", ForEach([], "x", Beep 1), 1
       "an iteration whose body reads the element",
       ForEach([ JStr "a"; JStr "b"; JStr "c" ], "x", Put("last", None, Some(Hole "x"))),
       3

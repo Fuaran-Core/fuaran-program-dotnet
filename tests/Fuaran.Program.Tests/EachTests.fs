@@ -183,8 +183,10 @@ let dispatchTests =
 
                   Expect.equal
                       (Budget.actionCascadeCost witness each)
-                      (3 * List.length collection)
-                      (sprintf "%s: the body's three steps once per element, no step for a bound" label)
+                      (max 1 (3 * List.length collection))
+                      (sprintf
+                          "%s: the body's three steps once per element, no step for a bound, never below the empty sequence's one (Phase 3032)"
+                          label)
 
                   Expect.equal
                       (Demanded.ofAction witness each)
@@ -227,11 +229,17 @@ let dispatchTests =
               | other -> failtestf "expected a sequence, got %A" other
           }
 
-          test "an Each over an empty collection runs nothing, costs nothing and is in the fragment" {
+          test
+              "an Each over an empty collection runs nothing, costs the empty sequence's one step and is in the fragment" {
               let each = ForEach([], "x", Seq [ Beep 9; Ring("/answer", false, (fun () -> ())) ])
               let outcome = Toy.run each Map.empty
               Expect.equal outcome (Toy.run (Seq []) Map.empty) "the empty sequence"
-              Expect.equal (Budget.actionCascadeCost witness each) 0 "no element, no step"
+
+              Expect.equal
+                  (Budget.actionCascadeCost witness each)
+                  1
+                  "no element: its lowered form, the empty sequence, still takes its one step (Phase 3032)"
+
               Expect.isTrue (BoundedActions.reversible witness each) "a leaf never reached is not an effect"
               let _, trace, _, _ = Toy.thereAndBack each Map.empty
               Expect.equal trace (Trace.Each []) "no element ran"

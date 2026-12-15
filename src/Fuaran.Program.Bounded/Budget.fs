@@ -63,12 +63,15 @@ type CalledStage<'Action> =
 
 module Budget =
 
-    /// Saturating `int` arithmetic — a cost is a budget comparand, and an
-    /// overflow that wrapped NEGATIVE would read as "cheap" and admit the very
-    /// tree the budget exists to refuse. Public so a witness's `Walk.Cost`
-    /// composes its weights with the same arithmetic.
+    /// Saturating, NON-NEGATIVE `int` arithmetic — a cost is a budget
+    /// comparand, and an overflow that wrapped NEGATIVE would read as "cheap"
+    /// and admit the very tree the budget exists to refuse. A cost is a count,
+    /// so a negative operand is read as nothing (Phase 3032, D104): before it,
+    /// a negative `Walk.Cost` priced its node below nothing and paid for its
+    /// neighbours, and a product below `Int32.MinValue` truncated. Public so a
+    /// witness's `Walk.Cost` composes its weights with the same arithmetic.
     let satAdd (a: int) (b: int) : int =
-        let sum = int64 a + int64 b
+        let sum = int64 (max a 0) + int64 (max b 0)
 
         if sum > int64 System.Int32.MaxValue then
             System.Int32.MaxValue
@@ -76,35 +79,82 @@ module Budget =
             int sum
 
     let satMul (a: int) (b: int) : int =
-        let product = int64 a * int64 b
+        let product = int64 (max a 0) * int64 (max b 0)
 
         if product > int64 System.Int32.MaxValue then
             System.Int32.MaxValue
         else
             int product
 
+    /// The ceiling on an action's LOWERED size (Phase 3032, D104): the most
+    /// nodes a walk that lowers every `Each` over a literal collection may
+    /// build. §2.11 bounds the DECLARED form — 1 024 actions, an `Each` over
+    /// 1 024 elements, 32 deep — and lowering multiplies: four nested `Each`es
+    /// in a 2 KB document lower to 10^9 bodies. A walk that needs the lowered
+    /// form (a quantity whose amount reads the element, the replay and outline
+    /// classifications) is therefore asked `loweredSize` FIRST, and the decoder
+    /// refuses a document past this as `limit-exceeded` (`loweredActions`), a
+    /// host-declared limit in the specification's sense. 65 536 is one
+    /// full-extent iteration (1 024) over a body of 64 nodes — the default
+    /// `MaxActions` — and no more.
+    [<Literal>]
+    let maxLoweredActions = 65_536
+
+    /// The node count of an action's LOWERED form, computed from the DECLARED
+    /// form without building it, in saturating arithmetic: every node is one;
+    /// a sequence is one plus its members; a selection one plus BOTH arms (a
+    /// walk visits both); a repeat one plus its body (a repeat is not
+    /// unrolled); an `Each` over a literal collection is its lowered form — a
+    /// sequence of one substituted body per element, and substitution preserves
+    /// shape (the witness's obligation) — so one plus the elements times the
+    /// body; over a stored collection, one plus its body, which no static walk
+    /// lowers. O(declared size), and it allocates nothing it does not walk.
+    ///
+    /// Reads the action view and nothing else.
+    let loweredSize (action: ActionWitness<'Action, 'Expr, 'Store, 'Effect>) (a: 'Action) : int =
+        let rec size (a: 'Action) : int =
+            match action.View a with
+            | ActionView.Sequence xs -> xs |> List.fold (fun acc x -> satAdd acc (size x)) 1
+            | ActionView.Choose(_, whenTrue, whenFalse, _) -> satAdd 1 (satAdd (size whenTrue) (size whenFalse))
+            | ActionView.Repeat(_, body) -> satAdd 1 (size body)
+            | ActionView.Each(Collection.Literal elements, _, body) ->
+                satAdd 1 (satMul (List.length elements) (size body))
+            | ActionView.Each(Collection.Stored _, _, body) -> satAdd 1 (size body)
+            | ActionView.Assign _
+            | ActionView.Call _
+            | ActionView.Require _
+            | ActionView.Leaf _ -> 1
+
+        size a
+
     /// The step count of one bounded-action cascade — the price the budget
-    /// compares against `MaxActions` BEFORE the run. A `Sequence` sums its
-    /// members; a `Choose` is one step (its condition) plus the MORE EXPENSIVE
-    /// arm, because the price must bound the run whichever arm it takes; a
-    /// `Repeat` is one step (its bound) plus its body times the bound, a
-    /// parameter bound priced at the TOP of its range so the price needs no
-    /// store; an `Each` is its LOWERED form — the body's cost once per element
-    /// of its literal collection, each element substituted, summed, with no
-    /// step for a bound because a literal collection is not read (Phase
-    /// 1990), or — over a collection the STORE holds (Phase 1991) — one step
-    /// for the read plus the body at its declared CEILING, the parameter
-    /// bound's rule — so an `Each` whose lowered size exceeds the ceiling is refused
-    /// by the driver's gate before its first element, exactly as an
-    /// over-bound repeat is; every other shape costs 1. Read through the
-    /// witness's view, so what counts as composition is the fold's own notion
-    /// of it, and in saturating arithmetic. `fold_steps_within_cost` in
+    /// compares against `MaxActions` BEFORE the run. Every node costs at least
+    /// one step (Phase 3032, D104). A `Sequence` sums its members and is never
+    /// below one: an empty one still takes its step, so a repeat or an
+    /// iteration over nothing is charged per pass rather than priced free; a
+    /// `Choose` is one step (its condition) plus the MORE EXPENSIVE arm,
+    /// because the price must bound the run whichever arm it takes; a `Repeat`
+    /// is one step (its bound) plus its body times the bound, a parameter
+    /// bound priced at the TOP of its range so the price needs no store; an
+    /// `Each` is its LOWERED form — a sequence of the body once per element of
+    /// its literal collection, with no step for a bound because a literal
+    /// collection is not read (Phase 1990), priced as the elements times the
+    /// body WITHOUT building the lowered form, since substitution preserves
+    /// the shape this price reads — or, over a collection the STORE holds
+    /// (Phase 1991), one step for the read plus the body at its declared
+    /// CEILING, the parameter bound's rule — so an `Each` whose lowered size
+    /// exceeds the ceiling is refused by the driver's gate before its first
+    /// element, exactly as an over-bound repeat is; every other shape costs 1.
+    /// Read through the witness's view, so what counts as composition is the
+    /// fold's own notion of it, and in saturating arithmetic. O(declared
+    /// size): nothing is lowered to price it. `fold_steps_within_cost` in
     /// `proofs/BoundedFold.fst` is the statement that a run never takes more
-    /// steps than this prices (Phase 1976; over the lowered elements, Phase
-    /// 1990), and `cascade_saturates_exact` in `proofs/Budget.fst` is the
-    /// statement that THIS figure is that exact price clipped at the
-    /// saturation bound — never below it — over every shape above, with
-    /// one law per flow shape in a caller's terms beside it (Phase 2018).
+    /// steps than the view's cost (Phase 1976; over the lowered elements, Phase
+    /// 1990), which this price is never below, and `cascade_saturates_exact` in
+    /// `proofs/Budget.fst` is the statement that THIS figure is the exact
+    /// price clipped at the saturation bound — never below it — over every
+    /// shape above, with one law per flow shape in a caller's terms beside it
+    /// (Phase 2018; an empty composition at one step, Phase 3032).
     ///
     /// Reads the DISPATCH axis (the action view) and nothing else.
     let actionCascadeCost
@@ -115,13 +165,18 @@ module Budget =
 
         let rec cost (a: 'Action) : int =
             match fold.Action.View a with
-            | ActionView.Sequence xs -> xs |> List.fold (fun acc x -> satAdd acc (cost x)) 0
+            | ActionView.Sequence xs -> max 1 (xs |> List.fold (fun acc x -> satAdd acc (cost x)) 0)
             | ActionView.Choose(_, whenTrue, whenFalse, _) -> satAdd 1 (max (cost whenTrue) (cost whenFalse))
             | ActionView.Repeat(Bound.Literal count, body) -> satAdd 1 (satMul (max count 0) (cost body))
             | ActionView.Repeat(Bound.Parameter(_, _, hi), body) -> satAdd 1 (satMul (max hi 0) (cost body))
-            | ActionView.Each(Collection.Literal elements, placeholder, body) ->
-                ActionWitness.lowered fold.Action elements placeholder body
-                |> List.fold (fun acc x -> satAdd acc (cost x)) 0
+            // The LOWERED form's price, without lowering it (Phase 3032,
+            // D104): the lowered form is a sequence of one substituted body
+            // per element, substitution preserves shape, and this price reads
+            // the shape alone — so every element prices as the body does, and
+            // the figure is the elements times the body, never below the one
+            // step an empty sequence takes. O(declared size), so a nested
+            // `Each` is priced (and saturates) without one body being built.
+            | ActionView.Each(Collection.Literal elements, _, body) -> max 1 (satMul (List.length elements) (cost body))
             // A collection the store holds (Phase 1991, D36) is priced at its
             // CEILING without the store: one step for the read, plus the body
             // at the ceiling — the parameter-bound repeat's rule at the top of
@@ -171,9 +226,21 @@ module Budget =
         : int =
         let fold = DispatchPosition.fold witness.Dispatch
 
+        // A quantity reads the element, so its walk needs the lowered form —
+        // but never past `maxLoweredActions` (Phase 3032, D104): an action
+        // (the event's, or a called handler's compute stage) lowering past it
+        // is priced at the bound, which every ceiling refuses, without one
+        // body being built. Asked once per walked action, so siblings each
+        // under the ceiling cannot sum past it.
+        let rec priced (through: bool) (a: 'Action) : int =
+            if loweredSize fold.Action a > maxLoweredActions then
+                System.Int32.MaxValue
+            else
+                cost through a
+
         // `through` is false inside a called handler's compute stage: its
         // calls run against the inert arm, so they reach no handler.
-        let rec cost (through: bool) (a: 'Action) : int =
+        and cost (through: bool) (a: 'Action) : int =
             match fold.Action.View a with
             | ActionView.Sequence xs -> xs |> List.fold (fun acc x -> satAdd acc (cost through x)) 0
             | ActionView.Choose(_, whenTrue, whenFalse, _) -> max (cost through whenTrue) (cost through whenFalse)
@@ -197,14 +264,14 @@ module Budget =
                 |> List.fold
                     (fun acc stage ->
                         match stage with
-                        | CalledStage.Walked action -> satAdd acc (cost false action)
+                        | CalledStage.Walked action -> satAdd acc (priced false action)
                         | CalledStage.Spent amount -> satAdd acc (max amount 0))
                     0
             | ActionView.Assign _
             | ActionView.Call _
             | ActionView.Require _ -> 0
 
-        cost true a
+        priced true a
 
     /// The worst case of ONE named quantity over an action — the price a host's
     /// ceiling is compared against BEFORE the run. A `Sequence` sums its
@@ -212,7 +279,9 @@ module Budget =
     /// TOP of its bound; an `Each` over a literal collection is its lowered
     /// elements summed and over a stored collection its body at the ceiling;
     /// a `Leaf` is the amount it declares under the name, in the given unit,
-    /// or nothing; the assignment, the call and the guard spend nothing. No
+    /// or nothing; the assignment, the call and the guard spend nothing. An
+    /// action lowering past `maxLoweredActions` is the bound, with nothing
+    /// lowered (Phase 3032). No
     /// step anywhere: that is `actionCascadeCost`'s quantity, not this one.
     /// Saturating, through the witness's view, exactly as the cascade cost is.
     /// `quantityCostThrough` with no handler behind any call.
@@ -231,28 +300,33 @@ module Budget =
     /// action can spend; its worst case is `quantityCost`. Read through the
     /// LOWERED form of an `Each`, exactly as the price is, so an element
     /// substituted into a leaf's arguments reaches the declaration that reads
-    /// it.
+    /// it. An `Each` lowering past `maxLoweredActions` is read off its declared
+    /// body instead (Phase 3032), whose pairs `quantityCost` prices at the
+    /// bound; the decoder refuses such a document before either walk sees it.
     let declaredQuantities
         (witness: ProgramWitness<'Node, 'Op, 'Walk, #IDispatchPosition<'Action, 'Expr, 'Store, 'Effect>>)
         (a: 'Action)
         : (string * Fuaran.Core.UnitOfMeasure) list =
         let fold = DispatchPosition.fold witness.Dispatch
 
-        let rec declared (a: 'Action) : (string * Fuaran.Core.UnitOfMeasure) list =
+        // `lower` is false for an action lowering past `maxLoweredActions`
+        // (Phase 3032, D104): its pairs are read off the DECLARED form, no
+        // `Each` lowered, and `quantityCost` prices each at the bound.
+        let rec declared (lower: bool) (a: 'Action) : (string * Fuaran.Core.UnitOfMeasure) list =
             match fold.Action.View a with
-            | ActionView.Sequence xs -> xs |> List.collect declared
-            | ActionView.Choose(_, whenTrue, whenFalse, _) -> declared whenTrue @ declared whenFalse
-            | ActionView.Repeat(_, body) -> declared body
-            | ActionView.Each(Collection.Literal elements, placeholder, body) ->
+            | ActionView.Sequence xs -> xs |> List.collect (declared lower)
+            | ActionView.Choose(_, whenTrue, whenFalse, _) -> declared lower whenTrue @ declared lower whenFalse
+            | ActionView.Repeat(_, body) -> declared lower body
+            | ActionView.Each(Collection.Literal elements, placeholder, body) when lower ->
                 ActionWitness.lowered fold.Action elements placeholder body
-                |> List.collect declared
-            | ActionView.Each(Collection.Stored _, _, body) -> declared body
+                |> List.collect (declared lower)
+            | ActionView.Each(_, _, body) -> declared lower body
             | ActionView.Leaf declaration -> declaration.Quantities |> List.map (fun q -> q.Name, q.Unit)
             | ActionView.Assign _
             | ActionView.Call _
             | ActionView.Require _ -> []
 
-        declared a |> List.distinct
+        declared (loweredSize fold.Action a <= maxLoweredActions) a |> List.distinct
 
     // ─── Per-node render cost ────────────────────────────────────────────────
     //

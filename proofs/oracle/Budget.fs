@@ -383,7 +383,7 @@ if (n < (Prims.parse_int "0")) then begin
 
 let rec action_cascade_cost : Prims.int  ->  act  ->  Prims.int = (fun ( mx  :  Prims.int ) ( a  :  act ) -> (match (a) with
 | AChain (ops) -> begin
-     (cascade_fold mx (Prims.parse_int "0") ops)
+     (max_int (Prims.parse_int "1") (cascade_fold mx (Prims.parse_int "0") ops))
      end
 | AChoose (when_true, when_false) -> begin
      (sat_add mx (Prims.parse_int "1") (max_int (action_cascade_cost mx when_true) (action_cascade_cost mx when_false)))
@@ -395,7 +395,7 @@ let rec action_cascade_cost : Prims.int  ->  act  ->  Prims.int = (fun ( mx  :  
      (sat_add mx (Prims.parse_int "1") (sat_mul mx (clamp_nat hi) (action_cascade_cost mx body)))
      end
 | AEach (elements) -> begin
-     (cascade_fold mx (Prims.parse_int "0") elements)
+     (max_int (Prims.parse_int "1") (cascade_fold mx (Prims.parse_int "0") elements))
      end
 | ALeaf (uu___) -> begin
      (Prims.parse_int "1")
