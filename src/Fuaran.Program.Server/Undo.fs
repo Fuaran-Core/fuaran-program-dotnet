@@ -113,8 +113,10 @@ module UndoCode =
     let UndecidableStep = "undo-undecidable-step"
 
     /// A plan of exact inverses whose inverses do not fold back to the recorded
-    /// entry state: the witness's inverse breaks its law. Refused rather than
-    /// performed.
+    /// entry state (step 0), or, in a plan with a compensation, an exact
+    /// inverse that does not restore its own edit's recorded pre-state (that
+    /// edit's ordinal): the witness's inverse breaks its law. Refused rather
+    /// than performed.
     [<Literal>]
     let InverseDrift = "undo-inverse-drift"
 
@@ -424,6 +426,57 @@ module Undo =
             | UndoStep.Reached _
             | UndoStep.Emitted _ -> true)
 
+    /// K9 at ONE recorded edit: the op, applied to the pre-state the trail
+    /// recorded with it, then its declared exact inverse computed from that
+    /// pre-state, answers the pre-state byte for byte through `Canonical`. A
+    /// compensation and a one-way op obey no law and pass. The model's
+    /// `edit_lawful`.
+    let private editLawful (state: StateWitness<'Node, 'Op>) (pre: 'Node) (op: 'Op) : bool =
+        match state.Undo op with
+        | UndoClass.Inverse inverse ->
+            match state.Stream.Apply op pre with
+            | Error _ -> false
+            | Ok post ->
+                match foldInverses state (inverse pre) post with
+                | Error _ -> false
+                | Ok back -> state.Canonical back = state.Canonical pre
+        | UndoClass.Compensate _
+        | UndoClass.OneWay _ -> true
+
+    /// The drift check, before anything performs. A plan of exact inverses is
+    /// folded whole against the recorded entry state, and a drift names step
+    /// 0. A plan with a compensation in it has no entry state to fold back
+    /// to, so each of its exact inverses is checked at its own recorded
+    /// pre-state and the first that breaks K9 is named by its ordinal:
+    /// without it, an inverse that cannot be derived and answers nothing
+    /// would run as nothing and be reported undone (D105). The model's `drift`.
+    let private drift
+        (state: StateWitness<'Node, 'Op>)
+        (entry: 'Node)
+        (steps: UndoStep<'Node, 'Op, 'Action> list)
+        (inverses: 'Op list)
+        (post: 'Node)
+        : UndoRefusal option =
+        if allInverse state steps then
+            match foldInverses state inverses post with
+            | Ok restored when state.Canonical restored = state.Canonical entry -> None
+            | _ ->
+                Some
+                    { Code = UndoCode.InverseDrift
+                      Step = 0
+                      Reason = "the declared inverses do not fold back to the recorded entry state" }
+        else
+            steps
+            |> List.indexed
+            |> List.tryPick (fun (k, step) ->
+                match step with
+                | UndoStep.Edit(pre, op) when not (editLawful state pre op) ->
+                    Some
+                        { Code = UndoCode.InverseDrift
+                          Step = k
+                          Reason = "an exact inverse does not restore the state its edit was applied to" }
+                | _ -> None)
+
     /// The compute stages' binding writes reversed, in reverse stage order, by
     /// the fold's own inverse (Phase 1976): each stage's `reverse` over its
     /// trace, folded by `runReversed` on the bindings the later stages' undo
@@ -456,7 +509,9 @@ module Undo =
     /// order: a plan that did not commit is refused (nothing to undo); the
     /// first step the undo cannot perform is refused, NAMED, before anything
     /// is undone; a plan of exact inverses is checked to fold back to the
-    /// recorded entry state before anything performs; then the inverse plan
+    /// recorded entry state, and in a plan with a compensation each exact
+    /// inverse is checked at its own recorded pre-state, before anything
+    /// performs; then the inverse plan
     /// runs as ONE `ApplyOps` effect through `Handler.runWith` — the gate, the
     /// argument policy, the registered performers and the two-phase staging
     /// the forward run went through — and, on commit, the compute stages'
@@ -506,18 +561,9 @@ module Undo =
                 let state = witness.State
                 let inverses = inversePlan state plan.Steps
 
-                let drifted =
-                    allInverse state plan.Steps
-                    && (match foldInverses state inverses post.Tree with
-                        | Error _ -> true
-                        | Ok restored -> state.Canonical restored <> state.Canonical plan.Entry)
-
-                if drifted then
-                    Error
-                        { Code = UndoCode.InverseDrift
-                          Step = 0
-                          Reason = "the declared inverses do not fold back to the recorded entry state" }
-                else
+                match drift state plan.Entry plan.Steps inverses post.Tree with
+                | Some refusal -> Error refusal
+                | None ->
                     let undoing: Handler<'Action, 'Op> =
                         { Name = plan.Handler
                           Stages = [ Effect(ServerEffect.ApplyOps inverses) ] }

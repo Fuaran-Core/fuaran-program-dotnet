@@ -621,7 +621,7 @@ anything is undone, and a failed undo step reports how far it got in the `Perfor
 because the undo is a handler run. A landed read is not undone and contributes no reason: a read
 reaches nothing, and the query slot is the host's cache. Proved: `undo_run_restores`,
 `undo_run_reaches_compensated`, `one_way_position_exact`, `refused_before_anything`,
-`undo_residual_is_prefix`, `run_planned_chain` (`proofs/Undo.fst`).
+`undo_residual_is_prefix`, `run_planned_chain`, `mixed_plan_unlawful_inverse_refused` (D105) (`proofs/Undo.fst`).
 
 ### 3.6 Effects and claims — dispatch axis
 
@@ -657,7 +657,7 @@ with the evidence that would show it to be wrong.
 | K6 | **Referenced vocabularies have one canonical encoder, and the core splices its output verbatim.** | Rule 1 of the wire specification's §3. It is the whole basis for the invariance claim in §6. | A witness whose encoder is not canonical. The composite documents stop being byte-stable, and the codec corpus goes red. |
 | K7 | **`Fuaran.Core`'s `Hash.sha256Hex` is byte-identical to `Fuaran.UI.Hashing.sha256Hex`.** | Both are SHA-256 over the UTF-8 bytes, rendered as lowercase hex. Taking Core's version removes a UI reference from `SignedEnvelope`. | An envelope signed before the cut that fails to verify after it. Phase 1896 pins one such envelope as a test before the swap. |
 | K8 | **An event is dispatched by the transport, not by the algebra.** | `Validation.validate` (its gate, its reject reasons, `LiveEvent`) is UI transport. The algebra begins at the point where an action has already been chosen. | None. This is where the line between the core and the adapter is drawn. |
-| K9 | **An op's declared EXACT inverse restores the state it was applied to.** _(Phase 1977, D22.)_ `StateWitness.Undo` answers `Inverse f` for an edit; applied to the state the op produced, `f pre` — computed from the state `pre` the op was applied to — restores `pre`, byte for byte through `Canonical`. | The undo run is a theorem about a witness that keeps it (`undo_run_restores`, `proofs/Undo.fst`) and nothing else; a compensation obeys no law and is the honest word for an inverse that cannot be checked. | A witness whose inverse does not fold back: the undo run folds a plan of exact inverses against the recorded entry state before anything performs and refuses it (`undo-inverse-drift`), so the falsifier is caught at the one place it can be. |
+| K9 | **An op's declared EXACT inverse restores the state it was applied to.** _(Phase 1977, D22.)_ `StateWitness.Undo` answers `Inverse f` for an edit; applied to the state the op produced, `f pre` — computed from the state `pre` the op was applied to — restores `pre`, byte for byte through `Canonical`. | The undo run is a theorem about a witness that keeps it (`undo_run_restores`, `proofs/Undo.fst`) and nothing else; a compensation obeys no law and is the honest word for an inverse that cannot be checked. | A witness whose inverse does not fold back: the undo run folds a plan of exact inverses against the recorded entry state before anything performs, and in a plan with a compensation checks each exact inverse at its own recorded pre-state (D105), and refuses it (`undo-inverse-drift`), so the falsifier is caught at the one place it can be. |
 
 **Read against three witnesses (Phase 1974).** The table above was written with one witness; the
 verb and the document pipeline have read it since. What each assumption is now a fact about:

@@ -1925,6 +1925,24 @@ let private classedWitness: ToyWitness =
                             | other -> other
                         | _ -> witness.State.Undo op } }
 
+/// The classed composition with the one exact inverse left, `refresh`'s,
+/// unable to answer: it answers nothing. A plan holding it beside the
+/// compensated `readout` has no entry state to fold back to, so only the
+/// per-edit check can catch it (the undo's drift check in a mixed plan).
+/// The toy's `Canonical` reads ids and structure alone, so no relabel could
+/// drift under it; this composition reads through the fuller rendering the
+/// comparisons use, so a label left unrestored is seen, on both sides.
+let private underivableWitness: ToyWitness =
+    { classedWitness with
+        State =
+            { classedWitness.State with
+                Canonical = render
+                Undo =
+                    fun op ->
+                        match op with
+                        | Relabel("refresh", label) when not (checks label) -> UndoClass.Inverse(fun _ -> [])
+                        | _ -> classedWitness.State.Undo op } }
+
 let private projectStep (step: UndoStep<ToyNode, ToyOp, ToyAction>) : string =
     match step with
     | UndoStep.Edit(pre, op) -> "edit " + witness.State.Stream.Encode op + " before " + render pre
@@ -2098,8 +2116,11 @@ let private modelEffectReplayReasons (query: Staging.query_posture) (stages: Toy
         | Compute _ -> [])
     |> List.concat
 
-let private runUndoCase (u: UndoCase) (failAt: int option) : UndoRun =
-    let w = undoWitnessOf u
+let rec private runUndoCase (u: UndoCase) (failAt: int option) : UndoRun =
+    runUndoCaseWith (undoWitnessOf u) u failAt
+
+/// `runUndoCase` under a witness the case does not name.
+and private runUndoCaseWith (w: ToyWitness) (u: UndoCase) (failAt: int option) : UndoRun =
     let c = u.Case
     let cls = modelUndoClass w
 
@@ -2313,6 +2334,22 @@ let undoOracleTests =
 
           test "the oracle agrees with production on the undo cases at every failure position of the undo" {
               expectNoDivergence "the extracted model and production" (undoDivergences undoCases)
+          }
+
+          test "an exact inverse that answers nothing, beside a compensation, is refused on both sides at its step" {
+              let u =
+                  undoCases |> List.find (fun u -> u.Case.Name.StartsWith "a compensable edit")
+
+              let run = runUndoCaseWith underivableWitness u None
+              Expect.isNone (undoDivergence u None run) "production and the oracle disagree"
+
+              match run.Production with
+              | Ok _ -> failtest "an underivable inverse was reported as undone"
+              | Error refusal ->
+                  Expect.equal refusal.Code UndoCode.InverseDrift "refused for drift"
+                  Expect.equal refusal.Step 0 "naming the refresh, the plan's first step"
+
+              Expect.isEmpty run.ProductionLog "no performer was asked"
           }
 
           test

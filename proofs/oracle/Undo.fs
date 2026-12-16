@@ -570,6 +570,72 @@ let rec apply_all = (fun ( w  :  Staging.witness<'t, 'b, 'v, 'o, 'q, 'a, 'eff, '
      end))
 
 
+let edit_lawful = (fun ( w  :  Staging.witness<'t, 'b, 'v, 'o, 'q, 'a, 'eff, 'd> ) ( cls  :  'o  ->  undo_class<'t, 'o> ) ( canonical  :  't  ->  Prims.string ) ( pre  :  't ) ( op  :  'o ) -> (match ((cls op)) with
+| Inverse (f) -> begin
+     (match ((w.w_apply op pre)) with
+| Staging.RErr (uu___) -> begin
+     false
+     end
+| Staging.ROk (post) -> begin
+     (match ((apply_all w (f pre) post)) with
+| Staging.RErr (uu___) -> begin
+     false
+     end
+| Staging.ROk (back) -> begin
+     (Prims.op_Equals (canonical back) (canonical pre))
+     end)
+     end)
+     end
+| Compensate (uu___) -> begin
+     true
+     end
+| OneWay (uu___) -> begin
+     true
+     end))
+
+
+let rec first_unlawful = (fun ( w  :  Staging.witness<'t, 'b, 'v, 'o, 'q, 'a, 'eff, 'd> ) ( cls  :  'o  ->  undo_class<'t, 'o> ) ( canonical  :  't  ->  Prims.string ) ( steps  :  Prims.list<Staging.step<'t, 'b, 'o>> ) ( k  :  Prims.nat ) -> (match (steps) with
+| [] -> begin
+     Staging.ONone
+     end
+| (Staging.TEdit (pre, op))::rest -> begin
+      
+if (edit_lawful w cls canonical pre op) then begin
+     (first_unlawful w cls canonical rest (k + (Prims.parse_int "1")))
+     end else begin
+     Staging.OSome (k)
+     end
+     end
+| (uu___)::rest -> begin
+     (first_unlawful w cls canonical rest (k + (Prims.parse_int "1")))
+     end))
+
+
+let drift = (fun ( w  :  Staging.witness<'t, 'b, 'v, 'o, 'q, 'a, 'eff, 'd> ) ( cls  :  'o  ->  undo_class<'t, 'o> ) ( canonical  :  't  ->  Prims.string ) ( entry  :  't ) ( steps  :  Prims.list<Staging.step<'t, 'b, 'o>> ) ( inv  :  Prims.list<'o> ) ( post  :  't ) ->  
+if (all_inverse cls steps) then begin
+     (match ((apply_all w inv post)) with
+| Staging.RErr (uu___) -> begin
+     Staging.OSome ({rf_code = "undo-inverse-drift"; rf_step = (Prims.parse_int "0"); rf_reason = "the declared inverses do not fold back to the recorded entry state"})
+     end
+| Staging.ROk (restored) -> begin
+      
+if (Prims.op_Equals (canonical restored) (canonical entry)) then begin
+     Staging.ONone
+     end else begin
+     Staging.OSome ({rf_code = "undo-inverse-drift"; rf_step = (Prims.parse_int "0"); rf_reason = "the declared inverses do not fold back to the recorded entry state"})
+     end
+     end)
+     end else begin
+     (match ((first_unlawful w cls canonical steps (Prims.parse_int "0"))) with
+| Staging.ONone -> begin
+     Staging.ONone
+     end
+| Staging.OSome (k) -> begin
+     Staging.OSome ({rf_code = "undo-inverse-drift"; rf_step = k; rf_reason = "an exact inverse does not restore the state its edit was applied to"})
+     end)
+     end)
+
+
 let rec restore = (fun ( steps  :  Prims.list<Staging.step<'t, 'b, 'o>> ) ( bindings  :  'b ) -> (match (steps) with
 | [] -> begin
      bindings
@@ -594,19 +660,11 @@ if (not (committed)) then begin
      (
 
 let inv = (inverse_plan cls (Staging.rev steps))
-in (
-
-let drifted = ((all_inverse cls steps) && (match ((apply_all w inv post.st_tree)) with
-| Staging.RErr (uu___) -> begin
-     true
+in (match ((drift w cls canonical entry steps inv post.st_tree)) with
+| Staging.OSome (r) -> begin
+     Staging.RErr ((render r))
      end
-| Staging.ROk (restored) -> begin
-     (not ((Prims.op_Equals (canonical restored) (canonical entry))))
-     end))
-in  
-if drifted then begin
-     Staging.RErr ((render {rf_code = "undo-inverse-drift"; rf_step = (Prims.parse_int "0"); rf_reason = "the declared inverses do not fold back to the recorded entry state"}))
-     end else begin
+| Staging.ONone -> begin
      (
 
 let out = (Staging.run w reg node_id ((Staging.SEffect (Staging.ApplyOps (inv)))::[]) post)

@@ -1612,6 +1612,23 @@
       }
     },
     {
+      "id": "undo-mixed-plan-unlawful-inverse-refused",
+      "level": "proved",
+      "phase": "D105",
+      "claim": "In a plan with a compensation in it, which has no entry state the whole inverse plan could be folded back to, every exact inverse is checked at its own recorded pre-state before anything performs: the first edit whose exact inverse breaks K9 there is refused undo-inverse-drift naming that edit's ordinal, and the undo run is that refusal under every registry at once, running no handler, gate or performer. An exact inverse that cannot be derived and answers nothing, for an edit that moved the state, is such an inverse, so it is never reported undone.",
+      "evidence": {
+        "theorem": "mixed_plan_unlawful_inverse_refused",
+        "model": "proofs/Undo.fst",
+        "prover": "proofs/fstar-pin.json",
+        "definitions": [
+          "edit_lawful",
+          "first_unlawful",
+          "drift",
+          "undo_run"
+        ]
+      }
+    },
+    {
       "id": "undo-trail-is-the-plan",
       "level": "proved",
       "phase": "Phase 1977",
@@ -1656,7 +1673,7 @@
       "evidence": {
         "assumption": "inverse_law in proofs/Undo.fst, a parameter of undo_run_restores; filled by StateWitness.Undo at every witness"
       },
-      "mitigation": "the undo run folds a plan of exact inverses against the recorded entry state before anything performs and refuses a witness whose inverse breaks the law (undo-inverse-drift); the verb witness's tests pin the refusal with a lying inverse, and the UI, toy, verb and document witnesses are each exercised against the law at least once"
+      "mitigation": "the undo run folds a plan of exact inverses against the recorded entry state before anything performs, and in a plan with a compensation checks each exact inverse at its own recorded pre-state (D105), and refuses a witness whose inverse breaks the law (undo-inverse-drift); the verb witness's tests pin the refusal with a lying inverse and with an inverse that answers nothing beside a compensation, and the UI, toy, verb and document witnesses are each exercised against the law at least once"
     },
     {
       "id": "compute-restorer-is-reverse-run",

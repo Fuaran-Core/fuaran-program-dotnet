@@ -393,6 +393,65 @@ let rec apply_all (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#
      | RErr code -> RErr code
      | ROk tree' -> apply_all w rest tree')
 
+/// F#: `Undo.editLawful` — K9 at ONE recorded edit: the op, applied to
+/// the pre-state the trail recorded with it, then its declared exact
+/// inverse computed from that pre-state, answers the pre-state (through
+/// `canonical`). A compensation and a one-way op obey no law and pass.
+/// The check a plan with a compensation in it can still make of each of
+/// its exact inverses, since each is checkable against its own recorded
+/// pre-state where the whole plan has no entry state to fold back to.
+let edit_lawful (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a: Type0) (#eff: Type0) (#d: Type0)
+                (w: witness t b v o q a eff d) (cls: o -> undo_class t o) (canonical: t -> string)
+                (pre: t) (op: o)
+  : bool =
+  match cls op with
+  | Inverse f ->
+    (match w.w_apply op pre with
+     | RErr _ -> false
+     | ROk post ->
+       (match apply_all w (f pre) post with
+        | RErr _ -> false
+        | ROk back -> canonical back = canonical pre))
+  | Compensate _ -> true
+  | OneWay _ -> true
+
+/// F#: `Undo.firstUnlawful` — the ordinal of the first recorded edit
+/// whose exact inverse breaks K9 at its own pre-state, or `ONone`.
+let rec first_unlawful (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a: Type0) (#eff: Type0) (#d: Type0)
+                       (w: witness t b v o q a eff d) (cls: o -> undo_class t o) (canonical: t -> string)
+                       (steps: list (step t b o)) (k: nat)
+  : Tot (opt nat) (decreases steps) =
+  match steps with
+  | [] -> ONone
+  | TEdit pre op :: rest ->
+    if edit_lawful w cls canonical pre op then first_unlawful w cls canonical rest (k + 1) else OSome k
+  | _ :: rest -> first_unlawful w cls canonical rest (k + 1)
+
+/// F#: the drift check inside `Undo.run`. A plan of exact inverses is
+/// folded whole against the recorded entry state (the step named is 0:
+/// the whole plan drifted); a plan with a compensation in it has no
+/// entry state to fold back to, so each of its exact inverses is checked
+/// at its own recorded pre-state, and the first that breaks K9 is named
+/// by its ordinal. Without the second arm an exact inverse that answers
+/// nothing would run as nothing and be reported undone.
+let drift (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a: Type0) (#eff: Type0) (#d: Type0)
+          (w: witness t b v o q a eff d) (cls: o -> undo_class t o) (canonical: t -> string)
+          (entry: t) (steps: list (step t b o)) (inv: list o) (post: t)
+  : opt refusal =
+  if all_inverse cls steps then
+    (match apply_all w inv post with
+     | RErr _ -> OSome { rf_code = "undo-inverse-drift"; rf_step = 0;
+                         rf_reason = "the declared inverses do not fold back to the recorded entry state" }
+     | ROk restored ->
+       if canonical restored = canonical entry then ONone
+       else OSome { rf_code = "undo-inverse-drift"; rf_step = 0;
+                    rf_reason = "the declared inverses do not fold back to the recorded entry state" })
+  else
+    (match first_unlawful w cls canonical steps 0 with
+     | ONone -> ONone
+     | OSome k -> OSome { rf_code = "undo-inverse-drift"; rf_step = k;
+                          rf_reason = "an exact inverse does not restore the state its edit was applied to" })
+
 /// F#: `Undo.restoreBindings` — the compute stages' restorers applied in
 /// reverse stage order to the bindings the undo's handler run left.
 let rec restore (#t: Type0) (#b: Type0) (#o: Type0) (steps: list (step t b o)) (bindings: b)
@@ -407,8 +466,10 @@ let rec restore (#t: Type0) (#b: Type0) (#o: Type0) (steps: list (step t b o)) (
 /// `residual_is_prefix`'s to report, not this run's); the first step the
 /// undo cannot perform is refused, NAMED, before anything is undone; a
 /// plan whose every edit has an exact inverse is checked to fold back to
-/// the recorded entry state before anything performs — a witness whose
-/// inverse breaks its law is refused rather than performed; then the
+/// the recorded entry state, and in a plan with a compensation each exact
+/// inverse is checked at its own recorded pre-state (`drift`), before
+/// anything performs — a witness whose inverse breaks its law is refused
+/// rather than performed; then the
 /// inverse plan runs as ONE `ApplyOps` effect through `run` — the gate,
 /// the argument policy and the registered performers the forward run
 /// went through — and, on commit, the compute stages' restorers are
@@ -425,16 +486,9 @@ let undo_run (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a: Ty
     | OSome r -> RErr (render r)
     | ONone ->
       let inv = inverse_plan cls (rev steps) in
-      let drifted =
-        all_inverse cls steps &&
-        (match apply_all w inv post.st_tree with
-         | RErr _ -> true
-         | ROk restored -> not (canonical restored = canonical entry))
-      in
-      if drifted then
-        RErr (render { rf_code = "undo-inverse-drift"; rf_step = 0;
-                       rf_reason = "the declared inverses do not fold back to the recorded entry state" })
-      else
+      match drift w cls canonical entry steps inv post.st_tree with
+      | OSome r -> RErr (render r)
+      | ONone ->
         let out = run w reg node_id [SEffect (ApplyOps inv)] post in
         if out.oc_committed then
           ROk { out with oc_store = { out.oc_store with st_bindings = restore steps out.oc_store.st_bindings } }
@@ -1515,7 +1569,9 @@ let compensated (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a:
 /// compensation obeys none, and this is what "undone in effect but not
 /// in history" means. For a plan of exact inverses the drift check reads
 /// that fold against the entry state first; for one with a compensation
-/// there is nothing to read it against.
+/// there is no entry state to read it against, so each exact inverse is
+/// read at its own recorded pre-state instead, and the theorem takes
+/// that each passes.
 let undo_run_reaches_compensated (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a: Type0) (#eff: Type0) (#d: Type0) (#p: Type0)
                                  (w: witness t b v o q a eff d) (reg: registry t v o q p) (node_id: string)
                                  (cls: o -> undo_class t o) (canonical: t -> string)
@@ -1529,6 +1585,7 @@ let undo_run_reaches_compensated (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0)
          all_edits w inv /\
          ROk? (apply_all w inv post.st_tree) /\
          (all_inverse cls steps ==> canonical (ROk?.value (apply_all w inv post.st_tree)) = canonical entry) /\
+         (not (all_inverse cls steps) ==> first_unlawful w cls canonical steps 0 == ONone) /\
          all_ok reg.r_perf (rev (plan w reg node_id [SEffect (ApplyOps inv)] (start post)).ac_staged)))
       (ensures
         (let undone = undo_run w reg node_id cls canonical entry true steps post in
@@ -1642,6 +1699,31 @@ let refused_before_anything (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q:
         undo_run w reg node_id cls canonical entry true steps post ==
           undo_run w reg' node_id cls canonical entry true steps post) = ()
 
+/// **`mixed_plan_unlawful_inverse_refused`.** In a plan with a
+/// compensation in it — so no entry state the whole inverse plan could
+/// be folded back to — an exact inverse that breaks K9 at its own
+/// recorded pre-state is refused, `undo-inverse-drift` naming that
+/// edit's ordinal, and nothing runs: the undo run is that refusal under
+/// every registry at once. An inverse that cannot be derived and answers
+/// nothing, for an edit that moved the state, is such an inverse, and so
+/// is never reported undone.
+let mixed_plan_unlawful_inverse_refused (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q: Type0) (#a: Type0) (#eff: Type0) (#d: Type0) (#p: Type0)
+                                        (w: witness t b v o q a eff d) (reg: registry t v o q p) (reg': registry t v o q p) (node_id: string)
+                                        (cls: o -> undo_class t o) (canonical: t -> string)
+                                        (entry: t) (steps: list (step t b o)) (post: store t b)
+  : Lemma
+      (requires
+        first_refused cls steps 0 == ONone /\
+        not (all_inverse cls steps) /\
+        OSome? (first_unlawful w cls canonical steps 0))
+      (ensures
+        undo_run w reg node_id cls canonical entry true steps post ==
+          RErr (render { rf_code = "undo-inverse-drift";
+                         rf_step = OSome?.item (first_unlawful w cls canonical steps 0);
+                         rf_reason = "an exact inverse does not restore the state its edit was applied to" }) /\
+        undo_run w reg node_id cls canonical entry true steps post ==
+          undo_run w reg' node_id cls canonical entry true steps post) = ()
+
 /// **`undo_residual_is_prefix`.** When the undo's performer refuses at
 /// position `k` of the undo's own staged list, the undo run reports
 /// exactly the first `k` inverses performed, in order, and leaves the
@@ -1660,6 +1742,7 @@ let undo_residual_is_prefix (#t: Type0) (#b: Type0) (#v: Type0) (#o: Type0) (#q:
             (match apply_all w inv post.st_tree with
              | ROk restored -> canonical restored = canonical entry
              | RErr _ -> False)) /\
+         (not (all_inverse cls steps) ==> first_unlawful w cls canonical steps 0 == ONone) /\
          (let planned = plan w reg node_id [SEffect (ApplyOps inv)] (start post) in
           not planned.ac_halted /\ fails_at reg.r_perf (rev planned.ac_staged) k)))
       (ensures

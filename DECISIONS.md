@@ -8269,3 +8269,50 @@ refuses every such document first.
 **What moved.** `Budget.satAdd`, `satMul`, `actionCascadeCost`, `quantityCostThrough` (and so `quantityCost`),
 `declaredQuantities`; `Budget.loweredSize` and `Budget.maxLoweredActions` are new; `ProgramWire.checkActionShape`
 refuses `loweredActions`. Rides the open `0.21.0` draft; no wire, no demanded-document version moves.
+
+## D105 — The undo's drift check reaches a plan with a compensation in it: each exact inverse is checked at its own recorded pre-state, and the first that breaks K9 is refused `undo-inverse-drift` naming its edit, so an inverse that answers nothing is never reported undone (2026-12-16)
+
+**2026-12-16. Behavioural, on the `0.21.0` draft. Amends D22 §2 and §5.**
+
+**Context.** D22 §2 made the drift check the one place a broken inverse law (K9) is caught, and ran it only
+over a plan whose every edit has an exact inverse: such a plan folds back to the recorded entry state, and a plan
+with a compensation in it has no state to fold back to. So in a MIXED plan an exact inverse was never checked.
+`UndoClass.Inverse` is a function to an op list with no way to refuse, so a witness that cannot derive an inverse
+for some pre-state answers `[]`; beside a compensation that ran as nothing, and `Undo.run` answered a committed
+undo that had undone nothing the edit changed. Measured red before the change: the verb witness's write-and-publish
+plan with the write's inverse answering `[]` (`VerbWitnessTests`), and the same shape at the toy witness beside the
+extracted model (`ToyStagingOracleTests`), where the model answered the same false success.
+
+**Decision.** The drift check keeps its whole-plan reading for a plan of exact inverses, unchanged, refusals and
+ordinal included (step 0). For a plan with a compensation in it, every recorded edit whose class is an exact inverse
+is checked at its OWN recorded pre-state: the op applied to that pre-state, then the inverse computed from it,
+must answer the pre-state through `Canonical`. The first edit that fails is refused `undo-inverse-drift` with
+its ordinal in the plan and the reason "an exact inverse does not restore the state its edit was applied to",
+before anything performs. The check needs nothing the trail does not already hold: the plan phase records every
+edit with the state it was applied to and `Stream.Apply` is pure, so re-applying it is what the run did.
+
+**The model moved first** (`proofs/Undo.fst`, D14 applied again): `edit_lawful`, `first_unlawful` and `drift` are
+new, and `undo_run` reads `drift`. `undo_run_reaches_compensated` and `undo_residual_is_prefix` each take one more
+hypothesis, that a plan which is not all exact inverses has no unlawful edit; `undo_run_restores` is re-proved
+unchanged in statement, since its plan is all exact inverses and that branch did not move.
+`mixed_plan_unlawful_inverse_refused` is new: the refusal, its ordinal, and nothing run under every registry. The
+proof leg is green on the pinned prover; the extraction (`oracle/Undo.fs`) and the release asset's sha256 move
+with it.
+
+**Rejected.**
+
+- *Let an inverse refuse* (`Inverse of ('Node -> Result<'Op list, string>)`, or a new class case). It closes the
+  same hole at the source, but it breaks the public `UndoClass` union every witness implements, and a witness that
+  returned `[]` would still need the law check to be caught. Left open as a later ergonomic choice, not a fix.
+- *Check every exact inverse per step in every plan.* A plan of exact inverses is already checked whole, against
+  the entry state, which is the stronger statement of what the undo reaches; adding a per-step reading there would
+  change refusals for plans that undo correctly today, for no hole.
+
+**Not claimed.** A compensation obeys no law, so a compensation that answers `[]` is still performed as the
+declared nothing (D22 §2: `compensable` says the undo is declared, not verifiable). A witness whose `Canonical`
+does not read what an op changes cannot be checked by either reading; that is the witness's to fix.
+
+**What moved.** `Undo.run` and `Undo.runChecked` refuse where they answered a committed undo; the `UndoRefusal`
+shape, the codes and every public signature are unchanged. Rides the open `0.21.0` draft; no wire, no
+demanded-document version moves. Exposed before it: any caller of `Undo.run` or `Undo.runChecked` whose witness
+answers an exact inverse that does not restore its edit, in a plan that also holds a compensation.

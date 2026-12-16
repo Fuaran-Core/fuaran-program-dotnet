@@ -1842,8 +1842,9 @@ exactly the state the declared compensations and inverses, in reverse plan order
 state to. No inverse law: a compensation obeys none, and this is what "undone in effect but not in
 history" means. The two postures differ by the LAW and by what can be checked before anything
 performs: for a plan of exact inverses the undo run folds the inverses against the recorded entry
-state first and refuses a witness whose inverse breaks its law (`undo-inverse-drift`); for one with a
-compensation there is nothing to check it against.
+state first and refuses a witness whose inverse breaks its law (`undo-inverse-drift`); one with a
+compensation has no entry state to fold back to, so each of its exact inverses is checked at its own
+recorded pre-state (`drift`, D105), and the theorem takes that each passes.
 
 ### 3. `one_way_position_exact` / `refused_before_anything` — the first step the undo cannot perform is named, and nothing runs
 
@@ -1852,6 +1853,14 @@ that reached, an emitted patch, a compute stage with no restorer — with its or
 answers one the undo run is EQUAL to that refusal under every registry at once: no handler, no gate,
 no performer. When it answers none, every step can be performed. So "one-way after step k" is exact,
 and everything before k is undoable.
+
+### 3a. `mixed_plan_unlawful_inverse_refused` — an exact inverse beside a compensation is still checked (D105)
+
+In a plan with a compensation in it, an exact inverse that breaks K9 at its own recorded pre-state
+(`edit_lawful`, `first_unlawful`) is refused `undo-inverse-drift`, naming that edit's ordinal, and
+the undo run is that refusal under every registry at once. Before D105 the drift check ran only
+over a plan of exact inverses, so an exact inverse that could not be derived and answered nothing
+ran as nothing beside the compensations and the undo was reported committed.
 
 ### 4. `undo_residual_is_prefix` — a failed undo step reports how far it got
 
@@ -1891,6 +1900,8 @@ Everything the staging model keeps opaque stays so, and two more arrows join the
 3. **The first step the undo cannot perform is named exactly, and the undo runs nothing** —
    `one_way_position_exact`, `refused_before_anything`.
 4. **A failed undo step reports exactly the prefix that ran** — `undo_residual_is_prefix`.
+4a. **An exact inverse beside a compensation that breaks K9 at its own pre-state is refused before
+   anything runs** — `mixed_plan_unlawful_inverse_refused` (D105).
 5. **The trail the plan records is the trail of the plan it made, and chains entry to outcome** —
    `trail_agrees`, `run_planned_chain`.
 

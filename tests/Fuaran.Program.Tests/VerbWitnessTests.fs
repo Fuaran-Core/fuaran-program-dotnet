@@ -1111,6 +1111,55 @@ let undoTests =
               Expect.equal world.Invocations before "no performer was asked"
           }
 
+          test "an exact inverse that answers nothing is refused in a plan that also compensates" {
+              // A COMPENSABLE plan (a write and a publish) under a witness whose
+              // write inverse cannot be derived and answers []: the inverse plan
+              // is the retraction alone, so a run of it restores nothing the
+              // write changed. It must not be reported as undone.
+              let empty' =
+                  { witness with
+                      State =
+                          { witness.State with
+                              Undo =
+                                  fun op ->
+                                      match op with
+                                      | Write _ -> UndoClass.Inverse(fun _ -> [])
+                                      | other -> undo other } }
+
+              let world = seeded ()
+
+              let outcome, plan =
+                  Handler.runPlanned
+                      empty'
+                      undoRegistry
+                      (OpPerformance.performedWithDetail (world.Performer None))
+                      DataFrame.noResolve
+                      "verb"
+                      stage
+                      { Tree = { empty with Files = world.Files }
+                        Bindings = () }
+
+              Expect.isTrue outcome.Committed "the run commits"
+              let before = world.Invocations
+
+              match
+                  Undo.run
+                      empty'
+                      undoRegistry
+                      (OpPerformance.performedWithDetail (world.Performer None))
+                      DataFrame.noResolve
+                      "verb"
+                      plan
+                      outcome.Store
+              with
+              | Ok _ -> failtest "an underivable inverse was reported as undone"
+              | Error refusal ->
+                  Expect.equal refusal.Code UndoCode.InverseDrift "refused for drift"
+                  Expect.equal refusal.Step 0 "naming the write, the plan's first step"
+
+              Expect.equal world.Invocations before "no performer was asked"
+          }
+
           test "a plan that rolled back has nothing to undo, and says so" {
               let world = seeded ()
               let outcome, plan = planned world (Some 0) rewrite
