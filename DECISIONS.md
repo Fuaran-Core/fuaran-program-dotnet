@@ -8260,11 +8260,7 @@ pays. No `.fst`, no wire, no demanded-document version moves.
 - *A typed `CoverageFinding` for an over-ceiling action.* The saturated worst case already refuses against every
   ceiling on the pair; a new finding arm would move the demanded document for no decision.
 
-**Not claimed.** An action built IN PROCESS (never decoded) still reaches the lowering walks this phase did not
-touch — `Demanded`'s iteration walk, `ProgramWire.replayDefectsOfActionIn`, `HandlerWire`'s outline and `Undo` —
-unbounded; a host that builds trees itself bounds them, as it bounds everything else it authors. A quantity pair
-named only by an element substituted into a leaf is not seen by `declaredQuantities` past the ceiling; the decoder
-refuses every such document first.
+**Not claimed.** *(Amended by D106, Phase 3199.)* Every action-lowering walk (`Demanded`, `ProgramWire.replayDefectsOfActionIn`, `BoundedActions` and `Undo`) now measures `Budget.loweredSize` before lowering and refuses an over-ceiling action built in process without expanding it (D106). On the op axis (`OpView.Each` / `StateWitness.lowered` — `HandlerWire.outlineOf`, `Undo.defectsOfOps`, `ProgramWire.replayDefectsOfOp`, `OpView.beneath` and `Handler`'s op-loop planner), no lowered-op ceiling is declared yet. A quantity pair named only by an element substituted into a leaf is not seen by `declaredQuantities` past the ceiling; `quantityCost` prices every declared pair at `Int32.MaxValue` and `Demanded` refuses the action as `limit-exceeded` (`loweredActions`).
 
 **What moved.** `Budget.satAdd`, `satMul`, `actionCascadeCost`, `quantityCostThrough` (and so `quantityCost`),
 `declaredQuantities`; `Budget.loweredSize` and `Budget.maxLoweredActions` are new; `ProgramWire.checkActionShape`
@@ -8316,3 +8312,66 @@ does not read what an op changes cannot be checked by either reading; that is th
 shape, the codes and every public signature are unchanged. Rides the open `0.21.0` draft; no wire, no
 demanded-document version moves. Exposed before it: any caller of `Undo.run` or `Undo.runChecked` whose witness
 answers an exact inverse that does not restore its edit, in a plan that also holds a compensation.
+
+## D106 — Every walk that lowers an action's `Each` asks `Budget.loweredSize` first and refuses past `Budget.maxLoweredActions` without expanding it; the Rust port saturates its step price at `Int32.MaxValue` so both hosts report one price (2026-12-20)
+
+**2026-12-20. Phase 3199. Behavioural, no signature change, on the `0.21.0` draft. Amends D104.**
+
+**Context.** D104 capped an action's lowered size at `Budget.maxLoweredActions` (65 536) in `ProgramWire.checkActionShape`
+and in the two quantity walks (`Budget.quantityCostThrough` and `Budget.declaredQuantities`), leaving the remaining
+action-lowering walks unguarded for an action built IN PROCESS and never handed to a decoder. Measured red under a wall-clock
+bound before the change (`ExpansionCapTests`):
+
+1. `Demanded.ofAction`, `Demanded.ofTree`, `Demanded.check` and `ServerSession.initStrict` (over a tree or a registered
+   handler built in process) expanded every literal `Each` through `Demanded.demandsOfAction`.
+2. `ProgramWire.replayDefectsOfActionIn` (and `HandlerWire.replayReasons` / `HandlerWire.replaySafety`) expanded every
+   literal `Each`.
+3. `BoundedActions.run`, `runInert`, `runChecked` and `runTraced` (and `Handler.run` / `Durable.run`, which fold a
+   compute stage through `BoundedActions.runTraced` with no cascade-cost gate) expanded every literal `Each`, and
+   nested store-bound `Each` loops (`Collection.Stored`) whose static `Budget.loweredSize` is linear could still
+   accumulate past 65 536 lowered bodies at run time.
+4. `BoundedActions.reversible`, `BoundedActions.reverse`, `Undo.reasons`, `Undo.run` / `Undo.runChecked` and
+   `Undo.restoreBindings` expanded every `Each` of a compute stage whose leaves sit inside the reversible fragment.
+
+(`HandlerWire.outlineOf`, also named in D104's *Not claimed*, maps `Compute _ -> OutlineStage.Compute` without
+inspecting the action; its `Each` lowering at line 861 is `StateWitness.lowered` on the op axis, noted below.)
+
+**Decision.**
+
+1. **Every action-lowering walk measures `Budget.loweredSize` before it lowers, with no public signature change.**
+   - **`Demanded`:** `demandsOfTopAction` checks `Budget.loweredSize <= Budget.maxLoweredActions` once per walked
+     action (so sibling iterations each under the ceiling cannot sum past it). Over the ceiling it walks the declared
+     body once without lowering and records `{ Reason = "limit-exceeded"; Name = "loweredActions" }` in `OpaqueLeaves`,
+     which `Demanded.check`, `Demanded.checkProjection` and `ServerSession.initStrict` refuse by default-deny as
+     `CoverageFinding.UnacceptedOpaqueLeaf("limit-exceeded", "loweredActions")`.
+   - **`ProgramWire.replayDefectsOfActionIn`:** checks `Budget.loweredSize` at entry; over the ceiling it walks the
+     declared body once without lowering and includes `ReplayDefect.UndecidableAction` (`ReplaySafety.Unknown`), never
+     certifying an unlowered action `Safe`.
+   - **`BoundedActions.run` and `runTraced`:** refuse an action past `Budget.maxLoweredActions` at entry (ahead of the
+     first step, store untouched, trace empty) with `BoundedDiagnostic.Refused` naming
+     `limit-exceeded: limit loweredActions of 65536 exceeded at action`, and cap cumulative lowered elements across
+     `Collection.Stored` iterations at `Budget.maxLoweredActions` under the same refusal.
+   - **`BoundedActions.reversible`, `BoundedActions.reverse` and `Undo`:** `reversible` answers `false` past
+     `Budget.maxLoweredActions` without lowering (so `Undo.reasons` / `Undo.posture` report
+     `UndoDefect.ComputeOutsideFragment` / `UndoVerdict.Unknown`), `reverse` answers the empty `Reversed.Sequence`
+     (and caps cumulative `Collection.Stored` reversals at `Budget.maxLoweredActions`), `Undo.firstRefused` (and so
+     `Undo.run` / `Undo.runChecked`) refuses an over-ceiling compute step with `Code = "limit-exceeded"` and
+     `Reason = "limit loweredActions of 65536 exceeded at action"`, and `Undo.restoreBindings` refuses it with the
+     matching `BoundedDiagnostic.Refused` without lowering.
+   - `Budget.fs` compiles ahead of `BoundedActions.fs` in `Fuaran.Program.Bounded.fsproj` (`Budget.fs` depends only on
+     `Witness.fs`), so every walk shares `Budget.loweredSize`, `Budget.maxLoweredActions` and one internal spelling of
+     the refusal tokens.
+2. **One step price across hosts.** The Rust port (`fuaran-program-rs`, its D12) keeps summing `action_cascade_cost` in
+   `u64` and saturates at `i32::MAX` (`2 147 483 647`), matching `Budget.actionCascadeCost`, `quantity::SATURATION` and
+   `proofs/Budget.fst`. Neither `.NET`, its Fable build, nor any `.fst` model, extraction or proof asset moves.
+
+**Not claimed.** `OpView.Each` (`StateWitness.lowered` / `OpView.beneath` in `HandlerWire.outlineOf`,
+`Undo.defectsOfOps`, `ProgramWire.replayDefectsOfOp`, `ServerArgumentPolicy.reachOfOp` and `Handler`'s op-loop planner)
+operates over `'Op list`, which `Budget.loweredSize` does not measure; bounding lowered ops across the op axis is
+separate work.
+
+**What moved.** `BoundedActions.run`, `runInert`, `runChecked`, `runTraced`, `reversible`, `reverse`; `Demanded.ofAction`,
+`ofTree`, `check` (and callers including `ServerSession.initStrict`); `ProgramWire.replayDefectsOfActionIn` (and
+`HandlerWire.replayReasons` / `replaySafety`); `Undo.firstRefused`, `run`, `runChecked`, `restoreBindings`, `reasons`,
+`posture`; compile order of `Budget.fs` and `BoundedActions.fs` in `Fuaran.Program.Bounded.fsproj`. Zero public
+signature changes; rides the open `0.21.0` draft.

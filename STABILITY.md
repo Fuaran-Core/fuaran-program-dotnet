@@ -95,6 +95,17 @@ move (it carries no argument-policy vectors), the demanded document stays at ver
 `ServerArgumentPolicy.arguments` (what a handler's outline and demanded document show as reach: a member no clause
 can read is not a reach), the windowed limiter and its counters, the program wire, and every `.fst`.
 
+### Rides the draft: every action-lowering walk refuses past `Budget.maxLoweredActions` without expanding (Phase 3199)
+
+**Class: behavioural (breaking for over-ceiling actions built in process, no signature change) — rides `0.21.0`**,
+alongside Phase 3032 (D104) and D105. `DECISIONS.md` D106 records the ruling. Every walk that lowers an action's `Each`
+(`Demanded.ofAction`, `Demanded.ofTree` and `Demanded.check`; `ProgramWire.replayDefectsOfActionIn` and
+`HandlerWire.replayReasons` / `replaySafety`; `BoundedActions.run`, `runInert`, `runChecked`, `runTraced`, `reversible`
+and `reverse`; and `Undo.firstRefused`, `run`, `runChecked`, `restoreBindings`, `reasons` and `posture`) measures
+`Budget.loweredSize` first and refuses an action past `Budget.maxLoweredActions` (65 536) without building its lowered
+elements, so an action constructed in process without passing a decoder meets the same ceiling a decoded document meets.
+No public type or signature, no wire or demanded-document version, and no `.fst` model or extraction moves.
+
 ## 0.20.0 — a durable session checks its declared invariants (Phase 3018), and what rode the draft (Phases 3072, 3089)
 
 **Class: breaking since Phase 3072** (below), which gives `PlanRecorders` a field; Phase 3018 opened the slot

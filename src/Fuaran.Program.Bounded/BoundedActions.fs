@@ -395,6 +395,7 @@ module BoundedActions =
         (fold: DispatchFold<'Action, 'Expr, 'Store, 'Effect>)
         (arm: HandlerArm<'Store, 'Effect, 'Placement>)
         (tracing: bool)
+        (loweredBudget: int ref)
         (nodeId: string)
         (action: 'Action)
         (s: 'Store)
@@ -419,7 +420,7 @@ module BoundedActions =
                         if acc.Halted then
                             acc, p, traces
                         else
-                            let next, p', t = runFold fold arm tracing nodeId a acc.Store p
+                            let next, p', t = runFold fold arm tracing loweredBudget nodeId a acc.Store p
                             composed acc next, p', (if tracing then t :: traces else traces))
                     (store s, placement, [])
 
@@ -566,7 +567,7 @@ module BoundedActions =
                 let tookTrue = (jv = JBool true)
 
                 let armOutcome, armPlacement, armTrace =
-                    runFold fold arm tracing nodeId (if tookTrue then whenTrue else whenFalse) s placement
+                    runFold fold arm tracing loweredBudget nodeId (if tookTrue then whenTrue else whenFalse) s placement
 
                 let trace =
                     if tracing then
@@ -638,7 +639,7 @@ module BoundedActions =
                     if remaining <= 0 then
                         acc, p, traces
                     else
-                        let next, p', t = runFold fold arm tracing nodeId body acc.Store p
+                        let next, p', t = runFold fold arm tracing loweredBudget nodeId body acc.Store p
                         let traces' = if tracing then t :: traces else traces
                         let acc' = composed acc next
 
@@ -754,15 +755,23 @@ module BoundedActions =
                 | Ok extent when List.length extent > ceiling ->
                     halt "the collection's extent is over its declared ceiling"
                 | Ok extent ->
-                    let outcome, p, traces =
-                        many (ActionWitness.lowered fold.Action extent placeholder body)
+                    let stepCost =
+                        Budget.satMul (List.length extent) (Budget.loweredSize fold.Action body)
 
-                    outcome,
-                    p,
-                    (if tracing then
-                         Trace.EachOf(extent, traces)
-                     else
-                         Trace.Nothing)
+                    if stepCost > loweredBudget.Value then
+                        halt (Budget.loweredActionsRefusal "action")
+                    else
+                        loweredBudget.Value <- loweredBudget.Value - stepCost
+
+                        let outcome, p, traces =
+                            many (ActionWitness.lowered fold.Action extent placeholder body)
+
+                        outcome,
+                        p,
+                        (if tracing then
+                             Trace.EachOf(extent, traces)
+                         else
+                             Trace.Nothing)
 
     /// The SCOPE check at the fold's entry (Phase 1990): a program whose body
     /// reads a placeholder no enclosing `Each` binds, or rebinds one an
@@ -780,9 +789,12 @@ module BoundedActions =
         (action: 'Action)
         (s: 'Store)
         : BoundedOutcome<'Store, 'Effect> option =
-        match ActionWitness.scopeDefects fold.Action action with
-        | [] -> None
-        | defect :: _ -> Some(halted nodeId (fold.Action.Describe action) (ScopeDefect.describe defect) s)
+        if Budget.loweredSize fold.Action action > Budget.maxLoweredActions then
+            Some(halted nodeId (fold.Action.Describe action) (Budget.loweredActionsRefusal "action") s)
+        else
+            match ActionWitness.scopeDefects fold.Action action with
+            | [] -> None
+            | defect :: _ -> Some(halted nodeId (fold.Action.Describe action) (ScopeDefect.describe defect) s)
 
     /// The scope defects of an action, decided from the tree (Phase 1990):
     /// `ActionWitness.scopeDefects` through a composition's dispatch
@@ -814,7 +826,9 @@ module BoundedActions =
         match scopeRefusal fold nodeId action s with
         | Some refused -> refused, placement
         | None ->
-            let outcome, p, _ = runFold fold arm false nodeId action s placement
+            let outcome, p, _ =
+                runFold fold arm false (ref Budget.maxLoweredActions) nodeId action s placement
+
             settle fold s outcome, p
 
     /// Interpret one bounded action against the store at a placement that runs
@@ -896,7 +910,9 @@ module BoundedActions =
         match scopeRefusal fold nodeId action s with
         | Some refused -> refused, placement, Trace.Nothing
         | None ->
-            let outcome, p, trace = runFold fold arm true nodeId action s placement
+            let outcome, p, trace =
+                runFold fold arm true (ref Budget.maxLoweredActions) nodeId action s placement
+
             settle fold s outcome, p, trace
 
     /// Whether an action is in the REVERSIBLE FRAGMENT, decided from the tree
@@ -934,7 +950,10 @@ module BoundedActions =
             | ActionView.Call _
             | ActionView.Leaf _ -> false
 
-        go action
+        if Budget.loweredSize fold.Action action > Budget.maxLoweredActions then
+            false
+        else
+            go action
 
     /// The inverse of a RUN (Phase 1976) — a program in the fragment, built from
     /// the program and its trace, that the core itself folds (`runReversed`):
@@ -1012,6 +1031,7 @@ module BoundedActions =
         (trace: Trace)
         : Reversed<'Expr> =
         let fold = DispatchPosition.fold witness.Dispatch
+        let loweredBudget = ref Budget.maxLoweredActions
 
         let rec go (a: 'Action) (t: Trace) : Reversed<'Expr> =
             let d = fold.Action.Describe a
@@ -1031,7 +1051,14 @@ module BoundedActions =
             // The RECORDED extent (Phase 1991): the body is lowered over what
             // the run read, never over what the store holds now.
             | ActionView.Each(Collection.Stored _, placeholder, body), Trace.EachOf(extent, steps) ->
-                Reversed.Sequence(d, many (ActionWitness.lowered fold.Action extent placeholder body) steps)
+                let stepCost =
+                    Budget.satMul (List.length extent) (Budget.loweredSize fold.Action body)
+
+                if stepCost > loweredBudget.Value then
+                    Reversed.Sequence(d, [])
+                else
+                    loweredBudget.Value <- loweredBudget.Value - stepCost
+                    Reversed.Sequence(d, many (ActionWitness.lowered fold.Action extent placeholder body) steps)
             | _ -> Reversed.Sequence(d, [])
 
         // The members' inverses in REVERSE order: the last member that ran is
@@ -1041,7 +1068,10 @@ module BoundedActions =
             | a :: rest, t :: ts -> many rest ts @ [ go a t ]
             | _ -> []
 
-        go action trace
+        if Budget.loweredSize fold.Action action > Budget.maxLoweredActions then
+            Reversed.Sequence(fold.Action.Describe action, [])
+        else
+            go action trace
 
     /// Fold an inverse program: `run` over the inverse's own view, with the
     /// dispatch axis's expressions and store — so the inverse is interpreted
@@ -1079,5 +1109,7 @@ module BoundedActions =
               Expr = fold.Expr
               Store = fold.Store }
 
-        let outcome, _, _ = runFold inverseFold HandlerArm.inert false nodeId reversed s ()
+        let outcome, _, _ =
+            runFold inverseFold HandlerArm.inert false (ref Budget.maxLoweredActions) nodeId reversed s ()
+
         outcome

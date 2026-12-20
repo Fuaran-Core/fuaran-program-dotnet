@@ -662,7 +662,7 @@ module ProgramWire =
         walk at 1 counted value
         |> Result.bind (fun counted ->
             if Budget.loweredSize action value > Budget.maxLoweredActions then
-                limitRefusal "loweredActions" Budget.maxLoweredActions at
+                limitRefusal Budget.loweredActionsLimit Budget.maxLoweredActions at
             else
                 Ok counted)
 
@@ -799,36 +799,40 @@ module ProgramWire =
     ///
     /// `replayDefectsOfActionIn` is the same walk over the action witness alone
     /// (Phase 1982, H1); `replayDefectsOfAction` is it at a full dispatch axis.
-    let rec replayDefectsOfActionIn
+    let replayDefectsOfActionIn
         (witness: ActionWitness<'Action, 'Expr, 'Store, 'Effect>)
         (action: 'Action)
         : ReplayDefect list =
-        match witness.View action with
-        | ActionView.Call _ -> []
-        | ActionView.Sequence items -> items |> List.collect (replayDefectsOfActionIn witness) |> List.distinct
-        | ActionView.Assign(_, _, Some _) -> [ ReplayDefect.NonLiteralWrite ]
-        | ActionView.Assign(_, _, None) -> []
-        | ActionView.Require _ -> [ ReplayDefect.UndecidableAction ]
-        | ActionView.Choose(_, whenTrue, whenFalse, _) ->
-            ReplayDefect.UndecidableAction
-            :: (replayDefectsOfActionIn witness whenTrue
-                @ replayDefectsOfActionIn witness whenFalse)
-            |> List.distinct
-        | ActionView.Repeat(Bound.Literal _, body) -> replayDefectsOfActionIn witness body
-        | ActionView.Repeat(Bound.Parameter _, body) ->
-            ReplayDefect.UndecidableAction :: replayDefectsOfActionIn witness body
-            |> List.distinct
-        | ActionView.Each(Collection.Literal elements, placeholder, body) ->
-            ActionWitness.lowered witness elements placeholder body
-            |> List.collect (replayDefectsOfActionIn witness)
-            |> List.distinct
-        // A store-bound collection (Phase 1991) is resolved at dispatch, as a
-        // parameter bound is — undecidable from the declared form — beside
-        // the body's own defects, read once with the placeholder standing.
-        | ActionView.Each(Collection.Stored _, _, body) ->
-            ReplayDefect.UndecidableAction :: replayDefectsOfActionIn witness body
-            |> List.distinct
-        | ActionView.Leaf _ -> [ ReplayDefect.UndecidableAction ]
+        let rec walk (lower: bool) (a: 'Action) : ReplayDefect list =
+            match witness.View a with
+            | ActionView.Call _ -> []
+            | ActionView.Sequence items -> items |> List.collect (walk lower) |> List.distinct
+            | ActionView.Assign(_, _, Some _) -> [ ReplayDefect.NonLiteralWrite ]
+            | ActionView.Assign(_, _, None) -> []
+            | ActionView.Require _ -> [ ReplayDefect.UndecidableAction ]
+            | ActionView.Choose(_, whenTrue, whenFalse, _) ->
+                ReplayDefect.UndecidableAction :: (walk lower whenTrue @ walk lower whenFalse)
+                |> List.distinct
+            | ActionView.Repeat(Bound.Literal _, body) -> walk lower body
+            | ActionView.Repeat(Bound.Parameter _, body) ->
+                ReplayDefect.UndecidableAction :: walk lower body |> List.distinct
+            | ActionView.Each(Collection.Literal elements, placeholder, body) when lower ->
+                ActionWitness.lowered witness elements placeholder body
+                |> List.collect (walk lower)
+                |> List.distinct
+            | ActionView.Each(Collection.Literal _, _, body) ->
+                ReplayDefect.UndecidableAction :: walk false body |> List.distinct
+            // A store-bound collection (Phase 1991) is resolved at dispatch, as a
+            // parameter bound is — undecidable from the declared form — beside
+            // the body's own defects, read once with the placeholder standing.
+            | ActionView.Each(Collection.Stored _, _, body) ->
+                ReplayDefect.UndecidableAction :: walk lower body |> List.distinct
+            | ActionView.Leaf _ -> [ ReplayDefect.UndecidableAction ]
+
+        if Budget.loweredSize witness action > Budget.maxLoweredActions then
+            ReplayDefect.UndecidableAction :: walk false action |> List.distinct
+        else
+            walk true action
 
     let replayDefectsOfAction
         (witness: ProgramWitness<'Node, 'Op, 'Walk, DispatchWitness<'Node, 'Action, 'Expr, 'Store, 'Effect>>)

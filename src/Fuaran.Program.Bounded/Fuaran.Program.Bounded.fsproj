@@ -21,8 +21,8 @@
     <!-- The witness contract (DECISIONS.md D18) comes first: every file after it
          is written over a domain's witness rather than over one domain's types. -->
     <Compile Include="Witness.fs" />
-    <Compile Include="BoundedActions.fs" />
     <Compile Include="Budget.fs" />
+    <Compile Include="BoundedActions.fs" />
     <Compile Include="Resolve.fs" />
     <!-- Schema stands alone: the static query-schema walk depends on nothing in
          this package, and nothing here depends on it. The placements compose

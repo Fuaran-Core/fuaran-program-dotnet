@@ -100,6 +100,21 @@ module Budget =
     [<Literal>]
     let maxLoweredActions = 65_536
 
+    let internal limitExceededClass = "limit-exceeded"
+
+    let internal loweredActionsLimit = "loweredActions"
+
+    let internal loweredActionsDetail (at: string) : string =
+        "limit "
+        + loweredActionsLimit
+        + " of "
+        + string maxLoweredActions
+        + " exceeded at "
+        + at
+
+    let internal loweredActionsRefusal (at: string) : string =
+        limitExceededClass + ": " + loweredActionsDetail at
+
     /// The node count of an action's LOWERED form, computed from the DECLARED
     /// form without building it, in saturating arithmetic: every node is one;
     /// a sequence is one plus its members; a selection one plus BOTH arms (a

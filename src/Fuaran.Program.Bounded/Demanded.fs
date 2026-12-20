@@ -353,6 +353,7 @@ module Demanded =
     ///   - `Leaf` demands exactly what it declares, and an opaque leaf is
     ///     named among the opaque leaves (Phase 2130).
     let rec private demandsOfAction
+        (lower: bool)
         (fold: DispatchFold<'Action, 'Expr, 'Store, 'Effect>)
         (action: 'Action)
         : string list * HostCallDemand list * (string * bool) list * IterationDemand list * OpaqueLeaf list =
@@ -361,7 +362,7 @@ module Demanded =
             actions
             |> List.fold
                 (fun (accE, accH, accN, accI, accO) a ->
-                    let e, h, n, i, o = demandsOfAction fold a
+                    let e, h, n, i, o = demandsOfAction lower fold a
                     accE @ e, accH @ h, accN @ n, accI @ i, accO @ o)
                 ([], [], [], [], [])
 
@@ -408,8 +409,8 @@ module Demanded =
         // reads. In order: entry, true arm, false arm, exit.
         | ActionView.Choose(entry, whenTrue, whenFalse, exit) ->
             let entryCalls, entryReads = usesOf fold entry
-            let tE, tH, tN, tI, tO = demandsOfAction fold whenTrue
-            let fE, fH, fN, fI, fO = demandsOfAction fold whenFalse
+            let tE, tH, tN, tI, tO = demandsOfAction lower fold whenTrue
+            let fE, fH, fN, fI, fO = demandsOfAction lower fold whenFalse
 
             let exitCalls, exitReads =
                 match exit with
@@ -428,7 +429,7 @@ module Demanded =
                 | Bound.Parameter(count, _, _) -> usesOf fold count
                 | Bound.Literal _ -> [], []
 
-            let bE, bH, bN, bI, bO = demandsOfAction fold body
+            let bE, bH, bN, bI, bO = demandsOfAction lower fold body
             bE, boundCalls @ bH, boundReads @ bN, bI, bO
 
         // An `Each` demands what its LOWERED form demands (Phase 1990): the
@@ -436,13 +437,18 @@ module Demanded =
         // substituted — read exactly as a sequence of those bodies is, so a
         // name an element's substitution makes reachable is reached. A literal
         // collection reads nothing of its own; an empty one demands nothing.
-        | ActionView.Each(Collection.Literal elements, placeholder, body) ->
+        // An action lowering past `Budget.maxLoweredActions` is walked on its
+        // declared body without lowering and marked `limit-exceeded` /
+        // `loweredActions` at the root action (D106).
+        | ActionView.Each(Collection.Literal elements, placeholder, body) when lower ->
             ActionWitness.lowered fold.Action elements placeholder body
             |> List.fold
                 (fun (accE, accH, accN, accI, accO) a ->
-                    let e, h, n, i, o = demandsOfAction fold a
+                    let e, h, n, i, o = demandsOfAction lower fold a
                     accE @ e, accH @ h, accN @ n, accI @ i, accO @ o)
                 ([], [], [], [], [])
+
+        | ActionView.Each(Collection.Literal _, _, body) -> demandsOfAction false fold body
 
         // A store-bound `Each` (Phase 1991, D36) demands what its SOURCE reads
         // — an expression resolved at entry, as a parameter bound is — what
@@ -451,7 +457,7 @@ module Demanded =
         // the name the source's binding keys give it, and the ceiling.
         | ActionView.Each(Collection.Stored(source, ceiling), _, body) ->
             let sourceCalls, sourceReads = usesOf fold source
-            let bE, bH, bN, bI, bO = demandsOfAction fold body
+            let bE, bH, bN, bI, bO = demandsOfAction lower fold body
 
             bE,
             sourceCalls @ bH,
@@ -466,6 +472,24 @@ module Demanded =
         // that reads as demanding nothing.
         | ActionView.Leaf declaration ->
             declaration.EffectKinds, declaration.HostCalls, [], [], Option.toList declaration.Opaque
+
+    and private demandsOfTopAction
+        (fold: DispatchFold<'Action, 'Expr, 'Store, 'Effect>)
+        (action: 'Action)
+        : string list * HostCallDemand list * (string * bool) list * IterationDemand list * OpaqueLeaf list =
+        let withinCap = Budget.loweredSize fold.Action action <= Budget.maxLoweredActions
+
+        let effects, hostCalls, namespaces, iterations, opaqueLeaves =
+            demandsOfAction withinCap fold action
+
+        let overCap =
+            if withinCap then
+                []
+            else
+                [ { Reason = Budget.limitExceededClass
+                    Name = Budget.loweredActionsLimit } ]
+
+        effects, hostCalls, namespaces, iterations, overCap @ opaqueLeaves
 
     /// What an expression demands, through the witness's `Expr.Uses`: a state
     /// key is a namespace read, a query slot a `Query` host call.
@@ -680,7 +704,7 @@ module Demanded =
         (action: 'Action)
         : DemandedProjection =
         let effects, hostCalls, namespaces, iterations, opaqueLeaves =
-            demandsOfAction (DispatchPosition.fold witness.Dispatch) action
+            demandsOfTopAction (DispatchPosition.fold witness.Dispatch) action
 
         normalise
             { empty with
@@ -790,7 +814,7 @@ module Demanded =
                 actions
                 |> List.fold
                     (fun (accE, accH, accN, accI, accL) a ->
-                        let e, h, n, i, l = demandsOfAction fold a
+                        let e, h, n, i, l = demandsOfTopAction fold a
                         accE @ e, accH @ h, accN @ n, accI @ i, accL @ l)
                     ([], [], [], [], [])
 

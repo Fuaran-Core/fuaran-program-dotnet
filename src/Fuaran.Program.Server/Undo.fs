@@ -367,7 +367,17 @@ module Undo =
                 | UndoClass.Inverse _
                 | UndoClass.Compensate _ -> None
             | UndoStep.Compute(action, trace) ->
-                if BoundedActions.reversible witness action && Trace.restorable trace then
+                let fold = DispatchPosition.fold witness.Dispatch
+
+                if Budget.loweredSize fold.Action action > Budget.maxLoweredActions then
+                    match ProgramWire.limitRefusal "loweredActions" Budget.maxLoweredActions "action" with
+                    | Error refusal ->
+                        Some
+                            { Code = refusal.Class
+                              Step = k
+                              Reason = refusal.Detail }
+                    | Ok() -> None
+                elif BoundedActions.reversible witness action && Trace.restorable trace then
                     None
                 else
                     Some
@@ -495,10 +505,24 @@ module Undo =
             (fun (bindings, diagnostics) step ->
                 match step with
                 | UndoStep.Compute(action, trace) ->
-                    let reversed = BoundedActions.reverse witness action trace
-                    let outcome = BoundedActions.runReversed witness nodeId reversed bindings
+                    let fold = DispatchPosition.fold witness.Dispatch
 
-                    outcome.Store, diagnostics @ (outcome.Diagnostics |> List.map ServerDiagnostic.Bounded)
+                    if Budget.loweredSize fold.Action action > Budget.maxLoweredActions then
+                        let reason =
+                            match ProgramWire.limitRefusal "loweredActions" Budget.maxLoweredActions "action" with
+                            | Error refusal -> refusal.Class + ": " + refusal.Detail
+                            | Ok() -> ""
+
+                        bindings,
+                        diagnostics
+                        @ [ ServerDiagnostic.Bounded(
+                                BoundedDiagnostic.Refused(nodeId, fold.Action.Describe action, reason)
+                            ) ]
+                    else
+                        let reversed = BoundedActions.reverse witness action trace
+                        let outcome = BoundedActions.runReversed witness nodeId reversed bindings
+
+                        outcome.Store, diagnostics @ (outcome.Diagnostics |> List.map ServerDiagnostic.Bounded)
                 | UndoStep.Edit _
                 | UndoStep.Reached _
                 | UndoStep.Emitted _ -> bindings, diagnostics)
