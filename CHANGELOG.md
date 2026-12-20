@@ -2,7 +2,7 @@
 
 Historical release and draft-slot notes moved from `Directory.Build.props` (Phase 3042, `DECISIONS.md` D96). For API stability policy and detailed consumer migration tables from `0.6.0` onward, see [STABILITY.md](STABILITY.md).
 
-## 0.21.0 (draft)
+## 0.21.0 (`v0.21.0`)
 
 - **Phase 3031 (D103, breaking):** `ArgumentPolicy.ofObject` reads a host call's numbers in every JSON shape and names every member no clause can read (`EffectArguments`, with `ofPairs`); `ArgumentPolicy.check` takes the reading, and a clause naming an argument that holds such a member refuses it as `ServerConstraintDefect.UnexpectedArgType` (`argument-type-unexpected`); `quantityOf` saturates rather than wrapping; `underPrefix` refuses a NUL and two adjacent separators.
 - **Phase 3032 (D104, behavioural + additive):** `Budget.actionCascadeCost` charges every node at least one step (an empty `Sequence`, and an `Each` over nothing, cost one) and prices an `Each` as its elements times its body without lowering it; `Budget.loweredSize` and `Budget.maxLoweredActions` (65 536) are new, and `ProgramWire.checkActionShape` refuses an action whose lowered form passes the ceiling as `limit-exceeded` (`loweredActions`); `quantityCost` / `declaredQuantities` price such an action at the bound without lowering it; `satAdd` / `satMul` read a negative operand as nothing.

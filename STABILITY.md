@@ -54,7 +54,7 @@ first sweep.
 
 > **Note (superseded on the same `0.21.0` draft by Phase 3080 below):** Phase 3031 (D103) and Phase 3203 (D107) hardened and corpus-certified the internal eleven-clause evaluator before **Phase 3080 (D108)** retired `Fuaran.Program`'s internal clause/egress/window types altogether onto host-installed policy (such as `Fuaran.Policy`) over `Fuaran.Core.Function`'s context+grant registry seam. Consumers upgrading from `v0.20.0` to `0.21.0` migrate directly to Phase 3080's surface below while keeping every behavioural guarantee and §10.11 vector from Phases 3031, 3032, 3199 and 3203.
 
-**Class: breaking.** A draft slot over `v0.20.0`; untagged. `DECISIONS.md` D103–D108 record the rulings on this slot.
+**Class: breaking.** Released 2026-12-20 as `v0.21.0` (over `v0.20.0`). `DECISIONS.md` D103–D108 record the rulings on this slot.
 
 ### Phase 3031 baseline (superseded in surface by Phase 3080 below; behaviour preserved via `Fuaran.Policy`)
 
