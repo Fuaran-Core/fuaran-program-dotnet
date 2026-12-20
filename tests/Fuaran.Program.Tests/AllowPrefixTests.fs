@@ -1,11 +1,13 @@
 module Fuaran.Program.Tests.AllowPrefixTests
 
-// ─── A path bounded by its prefix (Phase 2830, D80) ──────────────────
+// ─── A path bounded by its prefix (Phase 2830, D80; Phase 3203, D107) ─
 //
 // `AllowPrefix(argument, prefixes)`: a deployer says "anything under
 // archive/" without listing a universe read before the run. The matching
-// rule is `ArgumentPolicy.underPrefix`: ordinal on the value as carried, the
-// prefix ending at a `/`, and a `..` segment refused rather than normalised.
+// rule (`ArgumentPolicy.underPrefix`, including `..`, empty-segment and NUL
+// refusals) and clause parity rows now live in the specification's shared
+// `wire-fixtures/argument-policy/vectors.json` corpus (`ArgumentPolicyConformanceTests`);
+// this file tests the server handler planning halt and the demanded document.
 
 open Expecto
 open Fuaran.Core
@@ -17,12 +19,6 @@ open Fuaran.Program.Tests.VerbDomain
 let private bounded (clauses: ServerConstraintClause list) (capability: string) : ServerEffectRegistry =
     ServerEffectRegistry.permissive ServerEffectRegistry.denyAll
     |> ServerEffectRegistry.constrain capability clauses
-
-let private archive =
-    bounded [ ServerConstraintClause.AllowPrefix("path", [ "archive/" ]) ] "host:store"
-
-let private checkArgs (registry: ServerEffectRegistry) (args: (string * JVal) list) =
-    ServerArgumentPolicy.check witness.State registry (ServerEffect.HostCall("store", JObj args, None))
 
 let private runIn (registry: ServerEffectRegistry) (world: World) (handler: Handler<Nothing, FileOp>) =
     Handler.runWith
@@ -39,108 +35,10 @@ let private handlerOf (ops: FileOp list) : Handler<Nothing, FileOp> =
     { Name = "file"
       Stages = [ Effect(ServerEffect.ApplyOps ops) ] }
 
-let private matching =
-    testList
-        "underPrefix — the matching rule"
-        [ test "a value under the prefix is admitted; a sibling, a traversal and an absent separator are not" {
-              for prefix, value, expected in
-                  [ "archive/", "archive/x", true
-                    "archive/", "archive/2026/x.md", true
-                    "archive/", "archive/", true
-                    "archive", "archive/x", true
-                    "archive", "archive", true
-                    "archive/", "archive", false
-                    "archive/", "archive-old/x", false
-                    "archive", "archive-old/x", false
-                    "archive", "archivex", false
-                    "archive/", "archive/../secrets/x", false
-                    "archive/", "archive/x/../../secrets", false
-                    "archive/", "archive/..", false
-                    "archive/", "archive/x\\..\\..\\secrets", false
-                    "archive/", "archive/..x/y", true
-                    "archive/", "Archive/x", false
-                    "archive/", "/archive/x", false
-                    "", "archive/x", false
-                    "", "", false ] do
-                  Expect.equal (ArgumentPolicy.underPrefix prefix value) expected $"%s{prefix} over %s{value}"
-          } ]
-
-/// Phase 3031: the two spellings `..` refusal did not reach. A NUL byte ends
-/// the path a C-string performer opens, and an empty segment (`//`) is a
-/// second spelling a resolver collapses; both are refused, never cleaned.
-/// The same rows are asserted against the Rust port (`tests/server_gate.rs`).
-let private canonical =
-    testList
-        "underPrefix refuses a NUL byte and an empty segment (Phase 3031)"
-        [ test "a value with a NUL or two adjacent separators is under no prefix" {
-              for prefix, value, expected in
-                  [ "/safe/", "/safe//../secret", false
-                    "/safe/", "/safe//secret", false
-                    "/safe/", "//safe/x", false
-                    "/safe/", "/safe/x//y", false
-                    "/safe/", "/safe/x\\\\y", false
-                    "/safe/", "/safe/x/\\y", false
-                    "/safe", "/safe//x", false
-                    "/safe/", "/safe/x\u0000", false
-                    "/safe/", "/safe/x\u0000/../../secret", false
-                    "/safe/", "/safe/\u0000", false
-                    "/safe/", "/safe/x/", true
-                    "/safe/", "/safe/x/y", true
-                    "/", "/x", true
-                    "/", "/", true ] do
-                  Expect.equal (ArgumentPolicy.underPrefix prefix value) expected $"%s{prefix} over %A{value}"
-          }
-
-          test "a NUL or an empty segment is refused under the allow-list's token, naming the argument" {
-              let safe =
-                  bounded [ ServerConstraintClause.AllowPrefix("path", [ "/safe/" ]) ] "host:store"
-
-              for value in [ "/safe//../secret"; "/safe//x"; "/safe/x\u0000.txt" ] do
-                  Expect.equal
-                      (checkArgs safe [ "path", JStr value ])
-                      (Error(ServerConstraintDefect.OffList "path"))
-                      value
-          } ]
-
 let private gate =
     testList
-        "AllowPrefix — decided in the argument policy's position"
-        [ test "under the prefix admits; outside it refuses naming the argument, never the value" {
-              Expect.isOk (checkArgs archive [ "path", JStr "archive/2026/x.md" ]) "under archive/"
-
-              for value in [ "archive-old/x"; "archive/../secrets/x"; "archives"; "secrets/x" ] do
-                  let verdict = checkArgs archive [ "path", JStr value ]
-                  Expect.equal verdict (Error(ServerConstraintDefect.OffList "path")) value
-
-                  match verdict with
-                  | Error defect ->
-                      let token = ArgumentPolicy.describe defect
-                      Expect.equal token "argument-not-allowed:path" "the argument's token"
-                      Expect.isFalse (token.Contains value) "the value is never named"
-                  | Ok() -> ()
-          }
-
-          test "an absent argument is vacuously satisfied, as for AllowList" {
-              Expect.isOk (checkArgs archive []) "nothing named"
-              Expect.isOk (checkArgs archive [ "other", JStr "secrets/x" ]) "another argument"
-          }
-
-          test "every value must be under some prefix; an empty declaration admits none" {
-              let two =
-                  bounded [ ServerConstraintClause.AllowPrefix("path", [ "archive/"; "inbox/" ]) ] "host:store"
-
-              Expect.isOk (checkArgs two [ "path", JStr "inbox/a"; "path", JStr "archive/b" ]) "both under one"
-
-              Expect.isError
-                  (checkArgs two [ "path", JStr "inbox/a"; "path", JStr "secrets/b" ])
-                  "one value outside refuses the effect"
-
-              let none = bounded [ ServerConstraintClause.AllowPrefix("path", []) ] "host:store"
-              Expect.isError (checkArgs none [ "path", JStr "archive/x" ]) "nothing is under no prefix"
-              Expect.isOk (checkArgs none []) "and an absent argument still passes"
-          }
-
-          test "a handler run refuses while planning, before anything performs" {
+        "AllowPrefix — decided in the handler's planning phase"
+        [ test "a handler run refuses while planning, before anything performs" {
               let registry =
                   bounded [ ServerConstraintClause.AllowPrefix("path", [ "notes/archive/" ]) ] "ApplyOps"
 
@@ -224,5 +122,4 @@ let private document =
           } ]
 
 [<Tests>]
-let tests =
-    testList "Phase 2830 - AllowPrefix" [ matching; canonical; gate; document ]
+let tests = testList "Phase 2830 - AllowPrefix" [ gate; document ]

@@ -286,7 +286,10 @@ module WindowedLimiter =
 /// those off an effect is the placement's business, because only the placement
 /// knows its effect vocabulary; `ofObject` is the one reading every placement
 /// shares, a host call's flat argument object, and `ofPairs` the reading of an
-/// effect whose arguments are already text.
+/// effect whose arguments are already text. Cross-host parity of this check
+/// and its eleven clauses is specified in `PROGRAM_WIRE.md` §10.11 and
+/// certified against the shared `argument-policy` corpus vector family (Phase
+/// 3203, D107).
 module ArgumentPolicy =
 
     /// An argument's value read as an integer, in its CANONICAL decimal

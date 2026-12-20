@@ -106,6 +106,16 @@ and `reverse`; and `Undo.firstRefused`, `run`, `runChecked`, `restoreBindings`, 
 elements, so an action constructed in process without passing a decoder meets the same ceiling a decoded document meets.
 No public type or signature, no wire or demanded-document version, and no `.fst` model or extraction moves.
 
+### Rides the draft: shared `argument-policy` corpus vectors and named `loweredActions` declared limit (Phase 3203)
+
+**Class: conformance and specification alignment (no public signature or wire byte change) — rides `0.21.0`**,
+superseding Phase 3031's note above that the specification carried no argument-policy vectors. `DECISIONS.md` D107
+records the ruling. `PROGRAM_WIRE.md` now specifies the eleven-clause argument-policy evaluator and its closed refusal
+vocabulary (§10.11), carries the shared vector family `wire-fixtures/argument-policy/vectors.json` (`manifest.json`
+`policyFamilies` / `policyVectors`), and names `loweredActions` (`65 536`, refused as `limit-exceeded` /
+`loweredActions`) beside §2.11. `ArgumentPolicyConformanceTests` certifies `ArgumentPolicy.check` and
+`ServerArgumentPolicy.check` against every corpus vector, and mirrored parity rows in the host test suites are retired.
+
 ## 0.20.0 — a durable session checks its declared invariants (Phase 3018), and what rode the draft (Phases 3072, 3089)
 
 **Class: breaking since Phase 3072** (below), which gives `PlanRecorders` a field; Phase 3018 opened the slot
