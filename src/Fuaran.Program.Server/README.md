@@ -72,137 +72,44 @@ engine, and before a performer is looked up as a callable, so no side effect of 
 the policy decision. Every refusal is recorded, and a refusal carries the capability only, never the
 payload it wanted to act on.
 
-## The gate decides on arguments, not only on the effect name
+## The gate decides on arguments, destinations, windows and approvals through a host-installed `PolicyGate`
 
 "`HostCall` allowed" is not "`HostCall` to `api.example.com` allowed". An admitted capability can
 still carry a value that came off the wire — an endpoint, a channel, a source name — and a gate that
 decided on the capability alone could not see where the call actually went.
 
-So a host declares an **argument policy** beside the registration, as data:
+Since Phase 3080 (`DECISIONS.md` D108), `Fuaran.Program.Server` holds **no internal policy-clause
+evaluator**: argument bounds, destination and egress rules, fixed-window counts/quantities, minimum
+dwell, and three-way single-use approval grants live in `Fuaran.Policy` (or any host evaluator) and
+install onto `ServerEffectRegistry` through Core's context-and-grant policy-gate seam
+(`Fuaran.Core.PolicyGate`, `Fuaran.Core.Grant`, `fuaran-core#638`):
 
 ```fsharp
 registry
 |> ServerEffectRegistry.register "fetch" performer
-|> ServerEffectRegistry.constrain
-       "host:fetch"
-       [ ServerConstraintClause.AllowList("url", [ "api.example.com" ])
-         ServerConstraintClause.Ceiling 65536
-         ServerConstraintClause.Label "pii" ]
+|> ServerEffectRegistry.withGate (fun capability -> capability = "host:fetch")
+|> ServerEffectRegistry.withPolicyGate policyGate
+|> ServerEffectRegistry.withPolicyDocument canonicalPolicyJson
 ```
 
-The first three clauses of a closed set: an **allow-list** over one named argument, a **ceiling** on the declarative
-payload's canonical bytes, and a **label** that is carried for a deployer and decides nothing. The
-check runs in the gate's own position — after the capability is admitted by name, and still before
-the pipeline, the apply engine and the performer lookup — so an off-list endpoint is refused with
-nothing having run. The refusal names the host's own declaration (`argument-not-allowed:url`,
-`payload-over-ceiling:65536`) and never the value or the size that met it: an argument check is the
-one place here that reads a wire-supplied string, and echoing it would be the leak the rest of this
-placement is shaped to avoid.
+For each admitted capability, `ServerEffectInvocation.ofEffect` extracts the capability name, the
+call's JSON arguments (normalising whole-integer floats in `[-2^63, 2^63)` to canonical decimal text
+while preserving uncheckable JSON shapes for fail-closed refusal), the `(argument, value)` reach pairs,
+and the canonical payload byte count. Core's `Seam` evaluates every installed `PolicyGate` under
+`ServerGateContext`, combines decisions monotonically (`Allow < NeedsApproval < Deny`), and lifts
+`NeedsApproval` to `Allow` only when a matching single-use `Grant` (`Grant.ofInvocation`) is presented.
 
-The two halves compose in **one direction**. A capability the gate refuses by name never has its
-arguments examined at all, and an argument bound can only ever narrow a capability the gate already
-admitted — it can never widen one it refused.
+When a host gate declares stateful limits over time (counts per window, summed quantities per window,
+minimum dwell), it installs a pure `ServerGateStateCheck` via `ServerEffectRegistry.withStateCheck`.
+Under `Durable.run`, the host clock (`DurableServices.withClock`) is read once per invocation and
+journaled under `ReadClock`, each state decision is journaled at its ordinal under `Limit`, and the
+opaque `JVal` counter state is persisted under `<reservedPrefix>limit/<capability>` whether or not the
+handler committed.
 
-**A capability nobody constrained is unconstrained**, exactly as a host that declares no call surface
-is not checked against one, so a host that declares nothing behaves as it did before this existed.
-Two limits are stated rather than assumed: a host call's arguments are read **one level deep** and
-string- or integer-valued only, so a bound belongs on the top-level argument the performer takes; and a ceiling
-bounds a **declarative payload** — a host call's arguments, a notification's payload, an op
-sequence's canonically encoded ops — never a query's pipeline.
-
-The declared policy travels in the capability envelope below, so a deployer reads *HTTP to
-api.example.com, ≤ 64 KB* rather than *HTTP*.
-
-### A floor, and an argument that must be given
-
-Every clause reads an argument the effect does not name as satisfied: an allow-list bounds what an
-effect reaches under a name, and an effect naming nothing there reaches nothing there. For a device
-that reading is a hole — "no duration given" must not mean "no limit" — so two clauses close it
-(Phase 2262):
-
-```fsharp
-registry
-|> ServerEffectRegistry.constrain
-       "host:heat"
-       [ ServerConstraintClause.Required "minutes"
-         ServerConstraintClause.AtLeast("minutes", 1)
-         ServerConstraintClause.AtMost("minutes", 30) ]
-```
-
-`AtLeast` is `AtMost`'s reading with the other end bounded — canonical decimal integers only, a
-value that is not one refused, an absent argument vacuously satisfied — so the pair is an inclusive
-range. `Required` is the one clause that is **not** vacuous over an absent argument, and it decides
-presence alone: a call with no `minutes` is refused `argument-required:minutes`, a call with `0`
-`argument-not-allowed:minutes`. It is opt-in; a policy that declares no `Required` reads exactly as
-it did.
-
-A path is bounded by its prefix (Phase 2830): `ServerConstraintClause.AllowPrefix("path", [ "archive/" ])`
-admits every value under `archive/` — including names a handler creates during the run, which an
-allow-list over the existing files cannot — and refuses `archive-old/x` and `archive/../secrets/x` as
-`argument-not-allowed:path`. The match is ordinal on the value as carried, the prefix ends at a `/`,
-and a `..` segment, an empty segment (`//`) and a NUL are refused rather than normalised
-(`ArgumentPolicy.underPrefix`; the last two since Phase 3031).
-
-A host call's member that no clause can read — a boolean, an array, an object, a fraction — is never
-dropped: every clause naming its argument refuses it as `argument-type-unexpected:<argument>`, and a
-number is read exactly in whatever JSON shape it arrived, so `3000000000` is over `AtMost(n, 100)`
-(Phase 3031).
-
-### One check, beside its clauses
-
-The check itself is not this package's. It is a pure function of the declared clauses and what one
-effect carries, so it lives in `Fuaran.Program.Bounded` beside `ServerConstraintClause`, as
-`ArgumentPolicy.check` (Phase 2440). This placement's `ServerArgumentPolicy.check` reads an effect
-into the check's inputs (its `arguments` and its `payloadBytes`) and decides it there, with the
-registry's limiter. A witness that gates its own leaves calls the same check with no server package
-referenced, and gets the same refusals token for token:
-
-```fsharp
-ArgumentPolicy.check
-    WindowedLimiter.unjudgeable          // no clock here: a windowed clause refuses
-    "host:heat"
-    clauses
-    (ArgumentPolicy.ofObject arguments)  // the host call's members: values, and what no clause can read
-    (UTF8.GetByteCount(ProgramWire.render arguments))
-|> Result.mapError ArgumentPolicy.describe
-```
-
-`ServerConstraintDefect`, `WindowedLimit` and `WindowedLimiter` moved with it, and live only in
-`Fuaran.Program.Bounded`: the forwarding names this package kept through 0.14.0 are removed
-(`DECISIONS.md` D59).
-
-### Limits over time: a count per window, a quantity per window, a dwell
-
-A gate that judges each command alone admits a legitimate command sent too often for too long. So
-three further clauses bound the **combined** effect of individually valid commands, over the host's
-clock (Phase 2260, D52):
-
-```fsharp
-registry
-|> ServerEffectRegistry.constrain
-       "host:actuate"
-       [ ServerConstraintClause.PerWindow(10, 60_000)                  // at most 10 admissions per minute
-         ServerConstraintClause.QuantityPerWindow("ml", 500, 3_600_000) // at most 500 ml, summed, per hour
-         ServerConstraintClause.Dwell 2_000 ]                           // at least two seconds apart
-```
-
-They are declared, carried and refused exactly where the other clauses are — in the demanded
-document (version 12), at the gate's own position, naming the declaration and never the value:
-`admissions-over-window:10/60000`, `quantity-over-window:ml:500/3600000`, `within-dwell:2000`. What
-is different is that they are decided from a **state**: a clock reading the host supplies through
-`DurableServices.withClock`, read **once per invocation** and journaled at its ordinal so a replay is
-served the same reading, and the capability's **counters**, which the store holds under the
-host-reserved prefix (`<prefix>limit/<capability>`) — state no program can write — read at entry and
-written back after the run whether or not the handler committed, because an admission the gate let
-through is spent whatever the handler did with it. Every decision is journaled too, so a resumed run
-reproduces each one from the record and a host reads admissions and refusals off the journal.
-
-Windows are **fixed**, anchored at the first admission: the N+1th inside one is refused and the first
-past it opens a fresh one. A placement with no clock — the direct interpreter, a durable one that
-supplied none — refuses a windowed clause rather than admitting it (`limit-unjudgeable:no-clock`): a
-bound nobody can judge admits nothing. `proofs/EffectGate.fst` proves the decision — the N+1th inside
-the window refused, the first past it admitted, the count and the sum never over their caps, the
-dwell kept — and the differential host runs its extraction beside the shipped function.
+When the host attaches its canonical policy JSON via `ServerEffectRegistry.withPolicyDocument`,
+`ServerDemanded.withPolicy` embeds that document as an opaque canonical JSON object (`server.policies`,
+`Demanded.Version = 17`) under the existing `SignedEnvelope` signature, so a deployer reads and
+evaluates the signed policy by value without `Fuaran.Program.Server` depending on `Fuaran.Policy`.
 
 ### What an effect spends, priced before the run
 

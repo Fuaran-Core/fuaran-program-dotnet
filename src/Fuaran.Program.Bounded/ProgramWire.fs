@@ -1068,3 +1068,28 @@ module ProgramWire =
         (value: JVal)
         : Result<'Effect, WireRefusal> =
         witness.Dispatch.Effect.Decode value
+
+    /// Parse a canonical base-10 integer string (optional leading `-` followed
+    /// by 1..18 ASCII digits, no `-0`, no leading zero, no whitespace) into an
+    /// `int64`. Used for canonical decimal timestamp and bound strings across
+    /// every runtime including Fable.
+    let tryParseCanonicalInt64 (value: string) : int64 option =
+        if isNull value then
+            None
+        else
+            let negative = value.StartsWith "-"
+            let digits = if negative then value.Substring 1 else value
+
+            if
+                digits.Length = 0
+                || digits.Length > 18
+                || not (digits |> Seq.forall (fun c -> c >= '0' && c <= '9'))
+                || (digits.Length > 1 && digits.[0] = '0')
+                || (negative && digits = "0")
+            then
+                None
+            else
+                let magnitude =
+                    digits |> Seq.fold (fun acc c -> acc * 10L + int64 (int c - int '0')) 0L
+
+                Some(if negative then -magnitude else magnitude)

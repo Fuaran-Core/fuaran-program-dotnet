@@ -68,7 +68,7 @@ let private reach (op: NoteOp) : OpReach =
     match op with
     | Note text ->
         { Arguments = [ "note", text ]
-          Destination = EffectDestination.Local }
+          Destination = Some "local" }
     | NoteEach _ -> OpReach.nothing
 
 let private view (op: NoteOp) : OpView<Notes, NoteOp> =

@@ -374,11 +374,11 @@ let apply (op: CellOp) (grid: Grid) : Result<Grid, string> =
 let reach (op: CellOp) : OpReach =
     let local arguments =
         { Arguments = arguments
-          Destination = EffectDestination.Local }
+          Destination = Some "local" }
 
     let reads cells =
         { Arguments = cells |> List.map (fun cell -> "cell", cell)
-          Destination = EffectDestination.Absent }
+          Destination = None }
 
     match op with
     | Set(cell, _)

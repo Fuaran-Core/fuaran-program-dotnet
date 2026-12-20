@@ -540,27 +540,18 @@ module Demanded =
               Read = r })
         |> List.sortBy _.Namespace
 
-    /// The canonical position of one policy clause within a capability's list.
-    ///
-    /// Sorted by CLAUSE KIND first and by the argument within the allow-lists,
-    /// not by the declaration order a host happened to write: two hosts with the
-    /// same policy must encode to the same bytes, which is the property the
-    /// whole document rests on. The ordinal is the clause's position in the DU's
-    /// own declaration, so adding a clause extends this match rather than
-    /// renumbering it, and the compiler says so.
-    let private clauseOrder (clause: ServerConstraintClause) : int * string =
-        match clause with
-        | ServerConstraintClause.AllowList(argument, _) -> 0, argument
-        | ServerConstraintClause.Ceiling _ -> 1, ""
-        | ServerConstraintClause.Label _ -> 2, ""
-        | ServerConstraintClause.DenyList(argument, _) -> 3, argument
-        | ServerConstraintClause.AtMost(argument, _) -> 4, argument
-        | ServerConstraintClause.PerWindow _ -> 5, ""
-        | ServerConstraintClause.QuantityPerWindow(argument, _, _) -> 6, argument
-        | ServerConstraintClause.Dwell _ -> 7, ""
-        | ServerConstraintClause.AtLeast(argument, _) -> 8, argument
-        | ServerConstraintClause.Required argument -> 9, argument
-        | ServerConstraintClause.AllowPrefix(argument, _) -> 10, argument
+    /// Put an opaque policy JSON value into `Rendering.CrossHost` canonical key
+    /// order at every object depth so structurally equivalent policy documents
+    /// compare equal and `nonCanonicalField` detects unsorted member keys.
+    let rec private canonicalisePolicyJson (value: JVal) : JVal =
+        match value with
+        | JObj fields ->
+            fields
+            |> List.map (fun (k, v) -> k, canonicalisePolicyJson v)
+            |> List.sortWith (fun (a, _) (b, _) -> System.String.CompareOrdinal(a, b))
+            |> JObj
+        | JArr items -> items |> List.map canonicalisePolicyJson |> JArr
+        | other -> other
 
     /// One entry per (name, unit), the worst cases of the same quantity SUMMED
     /// in saturating arithmetic, sorted by name then unit (Phase 2261). The sum
@@ -627,39 +618,17 @@ module Demanded =
                   // The undo postures, on the replay postures' terms: by name,
                   // the reasons within one left in stage order.
                   Undo = s.Undo |> List.distinct |> List.sortBy _.Handler
-                  // Sorted by CAPABILITY, and the permitted values within a
-                  // clause sorted too: a permitted set is a set, unlike a
-                  // posture's reasons, so leaving it in declaration order would
-                  // make two hosts with the same policy encode to different
-                  // bytes.
-                  Constraints =
-                    s.Constraints
-                    |> List.map (fun c ->
-                        { c with
-                            Clauses =
-                                c.Clauses
-                                |> List.map (fun clause ->
-                                    match clause with
-                                    | ServerConstraintClause.AllowList(argument, permitted) ->
-                                        ServerConstraintClause.AllowList(
-                                            argument,
-                                            permitted |> List.distinct |> List.sort
-                                        )
-                                    | ServerConstraintClause.DenyList(argument, refused) ->
-                                        ServerConstraintClause.DenyList(
-                                            argument,
-                                            refused |> List.distinct |> List.sort
-                                        )
-                                    | ServerConstraintClause.AllowPrefix(argument, prefixes) ->
-                                        ServerConstraintClause.AllowPrefix(
-                                            argument,
-                                            prefixes |> List.distinct |> List.sort
-                                        )
-                                    | other -> other)
-                                |> List.distinct
-                                |> List.sortBy clauseOrder })
-                    |> List.distinct
-                    |> List.sortBy _.Capability }) }
+                  // Opaque canonical policy documents carried by value, distinct
+                  // and sorted ordinally by their `Rendering.CrossHost` bytes.
+                  Policies =
+                    s.Policies
+                    |> List.map canonicalisePolicyJson
+                    |> List.distinctBy (Canonical.write Rendering.CrossHost)
+                    |> List.sortWith (fun a b ->
+                        System.String.CompareOrdinal(
+                            Canonical.write Rendering.CrossHost a,
+                            Canonical.write Rendering.CrossHost b
+                        )) }) }
 
     /// The projection that demands nothing. The identity of `union`, and what a
     /// tree with no reachable handler slot projects.
@@ -753,9 +722,9 @@ module Demanded =
                       Undo =
                         projections
                         |> List.collect (fun p -> p.Server |> Option.map _.Undo |> Option.defaultValue [])
-                      Constraints =
+                      Policies =
                         projections
-                        |> List.collect (fun p -> p.Server |> Option.map _.Constraints |> Option.defaultValue []) }
+                        |> List.collect (fun p -> p.Server |> Option.map _.Policies |> Option.defaultValue []) }
             else
                 None
 
@@ -875,39 +844,6 @@ module Demanded =
 
     [<Literal>]
     let Version = DemandedParser.Version
-
-    [<Literal>]
-    let ClauseAllowList = DemandedParser.ClauseAllowList
-
-    [<Literal>]
-    let ClauseCeiling = DemandedParser.ClauseCeiling
-
-    [<Literal>]
-    let ClauseLabel = DemandedParser.ClauseLabel
-
-    [<Literal>]
-    let ClauseDenyList = DemandedParser.ClauseDenyList
-
-    [<Literal>]
-    let ClauseAtMost = DemandedParser.ClauseAtMost
-
-    [<Literal>]
-    let ClausePerWindow = DemandedParser.ClausePerWindow
-
-    [<Literal>]
-    let ClauseQuantityPerWindow = DemandedParser.ClauseQuantityPerWindow
-
-    [<Literal>]
-    let ClauseDwell = DemandedParser.ClauseDwell
-
-    [<Literal>]
-    let ClauseAtLeast = DemandedParser.ClauseAtLeast
-
-    [<Literal>]
-    let ClauseRequired = DemandedParser.ClauseRequired
-
-    [<Literal>]
-    let ClauseAllowPrefix = DemandedParser.ClauseAllowPrefix
 
     let internal esc (s: string) : string = DemandedParser.esc s
 

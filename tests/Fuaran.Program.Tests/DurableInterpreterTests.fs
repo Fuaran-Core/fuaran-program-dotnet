@@ -957,7 +957,7 @@ let private kindedWitness =
                         match op with
                         | Relabel(id, _) ->
                             { Arguments = [ (if id = "title" then "write" else "push"), id ]
-                              Destination = EffectDestination.Absent } } }
+                              Destination = None } } }
 
 /// An op performer that performs the relabel of `victim` and then dies — the
 /// crash inside the indeterminate window.

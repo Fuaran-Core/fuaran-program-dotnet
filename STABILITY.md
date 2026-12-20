@@ -50,15 +50,17 @@ first sweep.
 | `integer-only` | profile, **PROPOSED** | 1 | `toy` |
 <!-- /witness-coverage -->
 
-## 0.21.0 — the argument policy reads every JSON shape or refuses it, and an AllowPrefix value carries no NUL and no empty segment (Phase 3031)
+## 0.21.0 — the argument policy reads every JSON shape or refuses it (Phase 3031), and what rides the draft (Phases 3032, 3199, 3203, 3080)
 
-**Class: breaking.** A draft slot over `v0.20.0`; untagged. `DECISIONS.md` D103 records the ruling. The change is
-to `Fuaran.Program.Bounded`'s argument policy, and through it to what `Fuaran.Program.Server`'s
-`ServerArgumentPolicy.check` refuses; no other package's surface moves. The program wire specification does not
-move (it carries no argument-policy vectors), the demanded document stays at version 16 (no clause is added), and no
-`.fst` moves: the argument policy reaches the staging model as the registry's assumed `r_policy` arrow.
+> **Note (superseded on the same `0.21.0` draft by Phase 3080 below):** Phase 3031 (D103) and Phase 3203 (D107) hardened and corpus-certified the internal eleven-clause evaluator before **Phase 3080 (D108)** retired `Fuaran.Program`'s internal clause/egress/window types altogether onto host-installed policy (such as `Fuaran.Policy`) over `Fuaran.Core.Function`'s context+grant registry seam. Consumers upgrading from `v0.20.0` to `0.21.0` migrate directly to Phase 3080's surface below while keeping every behavioural guarantee and §10.11 vector from Phases 3031, 3032, 3199 and 3203.
 
-### What a consumer gains
+**Class: breaking.** A draft slot over `v0.20.0`; untagged. `DECISIONS.md` D103–D108 record the rulings on this slot.
+
+### Phase 3031 baseline (superseded in surface by Phase 3080 below; behaviour preserved via `Fuaran.Policy`)
+
+`DECISIONS.md` D103 recorded the fail-closed JSON-shape, saturating-quantity, and `AllowPrefix` NUL/empty-segment rules first proved on the internal evaluator and now enforced identically when a host installs `Fuaran.Policy` (`0.1.0`) at the gate seam:
+
+### What a consumer gains (Phase 3031 behavioural rules, preserved under §10.11)
 
 - **No JSON shape passes a clause by being dropped.** `ArgumentPolicy.ofObject` reads a host call's number members
   in every JSON shape — `3000000000` and `100000.0` arrive as a float, and are now read as the whole numbers they
@@ -115,6 +117,25 @@ vocabulary (§10.11), carries the shared vector family `wire-fixtures/argument-p
 `policyFamilies` / `policyVectors`), and names `loweredActions` (`65 536`, refused as `limit-exceeded` /
 `loweredActions`) beside §2.11. `ArgumentPolicyConformanceTests` certifies `ArgumentPolicy.check` and
 `ServerArgumentPolicy.check` against every corpus vector, and mirrored parity rows in the host test suites are retired.
+
+### Rides the draft: retire internal clause evaluator onto host-installed policy over Core's context+grant seam (Phase 3080)
+
+**Class: breaking — rides `0.21.0`**, superseding Phase 3031's internal clause types (`ArgumentPolicy.fs`, `ServerConstraintClause`, `ServerConstraintDefect`, `EffectDestination`, `ServerArgumentPolicy`, `WindowedLimits`, `EgressPolicy`) and moving `Demanded.Version` from `16` to `17`. `DECISIONS.md` D108 records the ruling.
+
+**What a consumer gains.**
+
+- **One policy engine across the stack, with zero `Fuaran.Policy` coupling in shipping `Fuaran.Program` packages.** `Fuaran.Program`, `.Bounded`, `.Runtime`, `.Server` and `Fuaran.Program.Proofs.Oracle` depend only on `Fuaran.Core.*` (`0.48.0`, adding `Fuaran.Core.Function` on `.Runtime` and `.Server`) and `Fuaran.Compute.DataFrame` (`0.49.0`). A host that evaluates policy (such as `Fuaran.Policy` `0.1.0`) installs its `PolicyGate` (for example `Fuaran.Policy.PolicyEvaluator.toCoreGate`) directly on `ServerEffectRegistry` or `EffectRegistry`.
+- **Three-way `PolicyDecision` (`Allow | NeedsApproval | Deny`) and single-use Core `Grant`s (`fuaran-core#638`).** Both `ServerEffectRegistry` (`withContext`, `withGrants`, `withGrant`, `withPolicyGate`, `addPolicyGate`, `decideInvocation`, `decideEffect`) and `EffectRegistry<'Ctx, 'Effect>` (`withPolicyGate`, `addPolicyGate`, `decideWith`, `performWith`, `performAllWith`) run Core's `Seam`: multiple gates compose monotonically under `PolicyDecision.join` (`Allow < NeedsApproval < Deny`), `NeedsApproval` halts or refuses unless a single-use `Grant` bound to the exact invocation preimage (`ServerEffectInvocation.preimage` / `ClientEffectInvocation.preimage`) is presented, and a `Grant` never lifts a `Deny`.
+- **Opaque canonical policy documents carried by value under `SignedEnvelope` (`Demanded.Version = 17`).** `ServerDemand.Policies : JVal list` (`"policies":[...]`, each element a canonical JSON object rendered via `Canonical.write Rendering.CrossHost` with zero `null` tokens) and `ServerDemanded.withPolicy` replace `ServerDemand.Constraints` and `ServerDemanded.withConstraints`. `SignedEnvelope` continues to bind the host's canonical policy document by value under the existing signature and detects policy drift structurally without `Fuaran.Program.Bounded` holding a copy of any policy-clause union.
+
+**What a consumer pays (migration from `v0.20.0`).**
+
+- **Witness destination typing (`Fuaran.Program.Bounded`).** `EffectDestination` is removed; `OpReach.Destination` and `EffectWitness.Destination` are now `string option` (`EffectDestination.Absent` -> `None`, `EffectDestination.Local` -> `Some "local"`, `EffectDestination.Remote label` -> `Some label`). `ProgramWire.tryParseCanonicalInt64` replaces `ArgumentPolicy.integerOf`.
+- **Client registry (`Fuaran.Program.Runtime`).** `EffectRegistry<'Effect>` widens to `EffectRegistry<'Ctx, 'Effect>` (use `EffectRegistry<unit, 'Effect>` with `decide`, `perform`, `performAll` when no custom context or grant is needed, or `decideWith` / `performWith` / `performAllWith` with `'Ctx` and `Grant option`). `EgressOrigin`, `EgressRule`, `EgressPolicy` and `EffectRegistry.withEgress` are removed: install a Core `PolicyGate` (such as `Fuaran.Policy` egress rules via `PolicyEvaluator.toCoreGate`) with `EffectRegistry.withPolicyGate`; destination-grounded `[destination-*]` denials still map to `EffectDenial.DestinationRefused(capability, origin)` (§5.3 wire bytes unchanged).
+- **Server registry & durable windowing (`Fuaran.Program.Server`).** `ServerConstraintClause`, `ServerConstraintDefect`, `ArgumentPolicy`, `ServerArgumentPolicy`, `WindowCounter`, `WindowDecision`, `WindowedLimits`, `ServerEffectRegistry.constrain` and `ServerEffectRegistry.withLimiter` are removed. Hosts install stateless/3-way policy via `ServerEffectRegistry.withPolicyGate` / `addPolicyGate`, optional per-capability clock/state transitions via `ServerEffectRegistry.withStateCheck` (`ServerGateStateCheck.NeedsClockAndState(validate, step)` persisting opaque `JVal` state under `ServerGateStatePort.storeKey`), and canonical policy JSON documents via `ServerEffectRegistry.withPolicyDocument` / `withPolicyDocuments`. Reach/argument inspection moves from `ServerArgumentPolicy.arguments` to `ServerEffectInvocation.arguments` / `ServerEffectInvocation.ofEffect`.
+- **Demanded documents & signed envelopes (`Demanded.Version = 17`).** `Demanded.Version` advances from `16` to `17`, `ServerDemand.Constraints` becomes `ServerDemand.Policies : JVal list`, and `ServerDemanded.withConstraints` becomes `ServerDemanded.withPolicy`. Envelopes signed over v16 demanded documents report version drift and are re-signed over v17.
+
+**What did not move.** `EffectDenial` and §5.3 wire encoding, `SignedEnvelope`'s record versions (`1` and `2`) and signature preimage discipline, `Durable`'s journaled `ReadClock` and `Limit` step ordinals and replay discipline, `PROGRAM_WIRE.md` and all §10.11 `wire-fixtures/argument-policy/vectors.json` corpus vectors (all 226 now certified against host-installed `Fuaran.Policy` `0.1.0` in `ArgumentPolicyConformanceTests`), and all five F* proof models (`BoundedFold.fst`, `Budget.fst`, `Staging.fst`, `EffectGate.fst`, `Undo.fst`), their committed oracle extractions, and `proofs/asset.json`.
 
 ## 0.20.0 — a durable session checks its declared invariants (Phase 3018), and what rode the draft (Phases 3072, 3089)
 

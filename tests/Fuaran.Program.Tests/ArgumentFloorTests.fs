@@ -1,27 +1,21 @@
 module Fuaran.Program.Tests.ArgumentFloorTests
 
-// ─── A floor and an opt-in Required clause (Phase 2262, D55) ─────────
-//
-// `AtMost` gave a number a ceiling and nothing gave it a floor, and an
-// argument the effect never named passed every clause vacuously — so a device
-// read "no duration given" as "no limit". `AtLeast(argument, limit)` is
-// `AtMost`'s reading with the other end bounded; `Required(argument)` is the
-// one clause that is not vacuous over an absent argument, and it decides
-// presence alone.
+// ─── A floor and an opt-in Required clause via host-installed Fuaran.Policy (Phase 2262, D55; Phase 3080, D108) ───
 
 open Expecto
 open Fuaran.Core
 open Fuaran.Compute
+open Fuaran.Policy
 open Fuaran.Program.Bounded
 open Fuaran.Program.Server
 open Fuaran.Program.Tests.VerbDomain
 
-let private bounded (clauses: ServerConstraintClause list) (capability: string) : ServerEffectRegistry =
+let private bounded (clauses: PolicyClause list) (capability: string) : ServerEffectRegistry =
     ServerEffectRegistry.permissive ServerEffectRegistry.denyAll
-    |> ServerEffectRegistry.constrain capability clauses
+    |> PolicyHost.constrain capability clauses
 
 let private checkArgs (registry: ServerEffectRegistry) (args: (string * JVal) list) =
-    ServerArgumentPolicy.check witness.State registry (ServerEffect.HostCall("heat", JObj args, None))
+    ServerEffectRegistry.decideEffect witness.State registry (ServerEffect.HostCall("heat", JObj args, None))
 
 let private runIn (registry: ServerEffectRegistry) (world: World) (handler: Handler<Nothing, FileOp>) =
     Handler.runWith
@@ -40,13 +34,10 @@ let private handlerOf (ops: FileOp list) : Handler<Nothing, FileOp> =
 
 let private required =
     testList
-        "Required and AtLeast — decided in the handler's planning phase"
+        "Required and AtLeast — decided in the handler's planning phase via Fuaran.Policy"
         [ test "a handler run refuses while planning, before anything performs" {
               let registry =
-                  bounded
-                      [ ServerConstraintClause.Required "count"
-                        ServerConstraintClause.AtLeast("count", 2) ]
-                      "ApplyOps"
+                  bounded [ PolicyClause.Required "count"; PolicyClause.AtLeast("count", 2L) ] "ApplyOps"
 
               let world = World()
               let absent = runIn registry world (handlerOf [ Publish "origin" ])
@@ -76,83 +67,69 @@ let private required =
 
 let private document =
     testList
-        "the demanded document carries both clauses"
-        [ test "both ride the document at version 14 and read back clause for clause" {
+        "the demanded document carries both clauses inside server.policies"
+        [ test "both ride the document at version 17 and decode back through Fuaran.Policy.PolicyCodec" {
               let projection =
                   ServerDemanded.ofHandler witness (handlerOf [ Times(3, [ Publish "origin" ]) ])
-                  |> ServerDemanded.withConstraints (
-                      bounded
-                          [ ServerConstraintClause.Required "count"
-                            ServerConstraintClause.AtLeast("count", 1) ]
-                          "ApplyOps"
+                  |> ServerDemanded.withPolicy (
+                      bounded [ PolicyClause.Required "count"; PolicyClause.AtLeast("count", 1L) ] "ApplyOps"
                   )
 
               let encoded = Demanded.encode projection
 
-              Expect.equal
-                  Demanded.Version
-                  16
-                  "the version: 14 when the two clauses moved it, 16 since the prefix clause (Phase 2830)"
-
-              Expect.stringContains encoded "\"version\":16" "carried in the document"
+              Expect.equal Demanded.Version 17 "version 17 carries opaque canonical policy documents"
+              Expect.stringContains encoded "\"version\":17" "carried in the document"
 
               Expect.stringContains
                   encoded
-                  "[{\"clause\":\"atLeast\",\"argument\":\"count\",\"limit\":1},{\"clause\":\"required\",\"argument\":\"count\"}]"
-                  "both clauses, in the canonical clause order rather than the declared one"
+                  "{\"$type\":\"required\",\"argument\":\"count\"}"
+                  "Required clause canonically encoded"
+
+              Expect.stringContains
+                  encoded
+                  "{\"$type\":\"atLeast\",\"argument\":\"count\",\"limit\":1}"
+                  "AtLeast clause canonically encoded"
 
               match Demanded.decode encoded with
-              | Ok read -> Expect.equal read projection "read back to the same projection"
+              | Ok read ->
+                  Expect.equal read projection "read back to the same projection"
+
+                  match read.Server with
+                  | Some srv ->
+                      Expect.isOk (PolicyCodec.decodeDocument srv.Policies.[0]) "decodes cleanly through PolicyCodec"
+                  | None -> failtest "missing server tier"
               | Error failure -> failtestf "the document does not read back: %A" failure
           }
 
-          test "a malformed clause is refused at its member" {
+          test "a policy document containing null is refused by Demanded.decode" {
               let projection =
                   ServerDemanded.ofHandler witness (handlerOf [ Times(3, [ Publish "origin" ]) ])
-                  |> ServerDemanded.withConstraints (
-                      bounded
-                          [ ServerConstraintClause.Required "count"
-                            ServerConstraintClause.AtLeast("count", 1) ]
-                          "ApplyOps"
+                  |> ServerDemanded.withPolicy (
+                      bounded [ PolicyClause.Required "count"; PolicyClause.AtLeast("count", 1L) ] "ApplyOps"
                   )
 
               let encoded = Demanded.encode projection
+              let withNull = encoded.Replace("\"limit\":1}", "\"limit\":null}")
+              Expect.notEqual withNull encoded "probe replacement matched"
 
-              let stringLimit = encoded.Replace("\"limit\":1}", "\"limit\":\"1\"}")
-
-              match Demanded.decode stringLimit with
-              | Ok _ -> failtest "a floor that is not an integer was read"
-              | Error failure -> Expect.stringContains failure.Field "limit" "refused at the limit"
-
-              let strayMember =
-                  encoded.Replace(
-                      "{\"clause\":\"required\",\"argument\":\"count\"}",
-                      "{\"clause\":\"required\",\"argument\":\"count\",\"limit\":1}"
-                  )
-
-              match Demanded.decode strayMember with
-              | Ok _ -> failtest "a required clause carrying a limit was read"
-              | Error failure -> Expect.stringContains failure.Field "limit" "refused at the undeclared member"
+              match Demanded.decode withNull with
+              | Ok _ -> failtest "a policy carrying null was read"
+              | Error failure ->
+                  Expect.stringContains failure.Field "server.policies[0]" "refused inside server.policies"
           } ]
 
-/// Phase 2440 (D59): the server placement's check reads the effect and decides
-/// it with `Fuaran.Program.Bounded.ArgumentPolicy.check` — the check a leaf
-/// witness calls directly. Over every clause set below and every argument
-/// object, the two answer the same verdict, so the same token.
-let private sameCheck =
+let private sameDecision =
     testList
-        "the server placement decides with the check beside the clauses (Phase 2440)"
-        [ test "the server's verdict is the Bounded check's, clause set by clause set and argument by argument" {
+        "decideEffect and decideInvocation agree across every clause set and argument shape"
+        [ test "decideEffect matches decideInvocation over HostCall arguments" {
               let clauseSets =
-                  [ [ ServerConstraintClause.Required "minutes"
-                      ServerConstraintClause.AtLeast("minutes", 1) ]
-                    [ ServerConstraintClause.AtMost("minutes", 5)
-                      ServerConstraintClause.AtLeast("minutes", 2) ]
-                    [ ServerConstraintClause.AllowList("minutes", [ "1"; "3" ])
-                      ServerConstraintClause.DenyList("minutes", [ "3" ]) ]
-                    [ ServerConstraintClause.Ceiling 12; ServerConstraintClause.Label "heat" ]
-                    [ ServerConstraintClause.PerWindow(1, 60) ]
-                    [ ServerConstraintClause.Required "minutes"; ServerConstraintClause.Dwell 0 ] ]
+                  [ [ PolicyClause.Required "minutes"; PolicyClause.AtLeast("minutes", 1L) ]
+                    [ PolicyClause.AtMost("minutes", 5L); PolicyClause.AtLeast("minutes", 2L) ]
+                    [ PolicyClause.AllowList("minutes", [ "1"; "3" ])
+                      PolicyClause.DenyList("minutes", [ "3" ]) ]
+                    [ PolicyClause.ByteCeiling 12; PolicyClause.Label "heat" ]
+                    [ PolicyClause.CountPerWindow("host:heat", 1, 60) ]
+                    [ PolicyClause.Required "minutes"; PolicyClause.MinDwell("host:heat", 0) ] ]
 
               let argumentSets =
                   [ []
@@ -166,21 +143,20 @@ let private sameCheck =
                     [ "other", JStr "a long enough value" ] ]
 
               for clauses in clauseSets do
+                  let reg = bounded clauses "host:heat"
+
                   for args in argumentSets do
-                      let server = checkArgs (bounded clauses "host:heat") args
-                      let payload = JObj args
+                      let eff = ServerEffect.HostCall("heat", JObj args, None)
+                      let viaEffect = checkArgs reg args
 
-                      let core =
-                          ArgumentPolicy.check
-                              WindowedLimiter.unjudgeable
-                              "host:heat"
-                              clauses
-                              (ArgumentPolicy.ofObject payload)
-                              (System.Text.Encoding.UTF8.GetByteCount(ProgramWire.render payload))
+                      let viaInv =
+                          ServerEffectRegistry.decideInvocation reg (ServerEffectInvocation.ofEffect witness.State eff)
 
-                      Expect.equal server core $"%A{clauses} over %A{args}"
+                      Expect.equal viaEffect viaInv $"%A{clauses} over %A{args}"
           } ]
 
 [<Tests>]
 let tests =
-    testList "a floor and an opt-in Required clause (Phase 2262, D55)" [ required; document; sameCheck ]
+    testList
+        "a floor and an opt-in Required clause via Fuaran.Policy (Phase 2262, Phase 3080)"
+        [ required; document; sameDecision ]

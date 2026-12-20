@@ -9,16 +9,17 @@ open System.Threading
 open System.Threading.Tasks
 open Expecto
 open Fuaran.Core
+open Fuaran.Policy
 open Fuaran.Program.Bounded
 open Fuaran.Program.Server
 open Fuaran.Program.Tests.ToyDomain
 
-// ─── (a) WindowedLimits arithmetic overflows & negative counters ─────────────
+// ─── (a) Host-installed Fuaran.Policy windowed arithmetic overflows & negative counters ─
 
 let private windowedLimitsTests =
     testList
-        "WindowedLimits overflow and WindowCounter negative rejection (Phase 3039)"
-        [ test "WindowCounter.decode rejects negative count and negative quantity" {
+        "Fuaran.Policy window overflow and CounterCodec negative rejection (Phase 3039; Phase 3080)"
+        [ test "CounterCodec.decode rejects negative count and negative quantity" {
               let negativeCount =
                   JObj
                       [ "since", JStr "0"
@@ -35,106 +36,132 @@ let private windowedLimitsTests =
                         "quantity", JStr "-5"
                         "last", JObj [] ]
 
-              Expect.isError (WindowCounter.decode negativeCount) "negative count must fail closed"
-              Expect.isError (WindowCounter.decode negativeQuantity) "negative quantity must fail closed"
+              Expect.isError (PolicyHost.CounterCodec.decode negativeCount) "negative count must fail closed"
+              Expect.isError (PolicyHost.CounterCodec.decode negativeQuantity) "negative quantity must fail closed"
           }
 
-          test "WindowedLimits.decide refuses Int32.MaxValue count overflow instead of wrapping negative" {
-              let limit: WindowedLimit =
+          test "Fuaran.Policy evaluateWithCounters refuses Int32.MaxValue count overflow instead of wrapping negative" {
+              let limit: PolicyHost.FoldedWindow =
                   { Count = Some(Int32.MaxValue, 1000)
                     Quantity = None
                     Dwell = None }
 
-              let full: WindowCounter =
+              let full: Fuaran.Policy.WindowCounter =
                   { Since = 100L
                     Count = Int32.MaxValue
                     QuantitySince = 0L
                     Quantity = 0L
-                    Last = Some 100L }
+                    LastAt = Some 100L }
 
               Expect.equal
-                  (WindowedLimits.decide limit 200L 0L full)
-                  (WindowDecision.Refused(ServerConstraintDefect.OverWindow(Int32.MaxValue, 1000)))
+                  (PolicyHost.evaluateWindowThroughPolicy ServerGateContext.empty "host:audit" limit 0L 200L full)
+                  (Error($"admissions-over-window:%d{Int32.MaxValue}/1000"))
                   "count + 1 at Int32.MaxValue must refuse OverWindow, never wrap to Int32.MinValue"
           }
 
-          test "WindowedLimits.decide refuses Int64 quantity addition overflow instead of wrapping negative" {
-              let limit: WindowedLimit =
+          test
+              "Fuaran.Policy evaluateWithCounters refuses Int64 quantity addition overflow instead of wrapping negative" {
+              let limit: PolicyHost.FoldedWindow =
                   { Count = None
-                    Quantity = Some("amount", 100, 1000)
+                    Quantity = Some("amount", 100L, 1000)
                     Dwell = None }
 
-              let counter: WindowCounter =
+              let counter: Fuaran.Policy.WindowCounter =
                   { Since = 0L
                     Count = 0
                     QuantitySince = 100L
                     Quantity = 50L
-                    Last = Some 100L }
+                    LastAt = Some 100L }
 
               Expect.equal
-                  (WindowedLimits.decide limit 200L Int64.MaxValue counter)
-                  (WindowDecision.Refused(ServerConstraintDefect.OverQuantity("amount", 100, 1000)))
+                  (PolicyHost.evaluateWindowThroughPolicy
+                      ServerGateContext.empty
+                      "host:audit"
+                      limit
+                      Int64.MaxValue
+                      200L
+                      counter)
+                  (Error "quantity-over-window:amount:100/1000")
                   "sum + Int64.MaxValue must refuse OverQuantity, never wrap negative"
           }
 
-          test "WindowedLimits.decide handles extreme timestamp differences without int64 subtraction wrap" {
+          test "Fuaran.Policy evaluateWithCounters handles extreme timestamp differences without int64 subtraction wrap" {
               // now = Int64.MinValue, last = 100L: mathematically now - last is huge negative (< dwell),
               // so dwell must refuse. Unchecked int64 subtraction wraps to positive and falsely admits!
-              let dwellLimit: WindowedLimit =
+              let dwellLimit: PolicyHost.FoldedWindow =
                   { Count = None
                     Quantity = None
                     Dwell = Some 500 }
 
               let counterWithLast =
-                  { WindowCounter.fresh with
-                      Last = Some 100L }
+                  { Fuaran.Policy.WindowCounter.empty with
+                      LastAt = Some 100L }
 
               Expect.equal
-                  (WindowedLimits.decide dwellLimit Int64.MinValue 0L counterWithLast)
-                  (WindowDecision.Refused(ServerConstraintDefect.WithinDwell 500))
+                  (PolicyHost.evaluateWindowThroughPolicy
+                      ServerGateContext.empty
+                      "host:audit"
+                      dwellLimit
+                      0L
+                      Int64.MinValue
+                      counterWithLast)
+                  (Error "within-dwell:500")
                   "clock far behind last must refuse WithinDwell, never wrap positive"
 
               // now = Int64.MinValue, since = 100L: mathematically now - since < window (still inside window),
               // so count cap must refuse. Unchecked int64 subtraction wraps to positive and falsely opens a fresh window!
-              let countLimit: WindowedLimit =
+              let countLimit: PolicyHost.FoldedWindow =
                   { Count = Some(1, 1000)
                     Quantity = None
                     Dwell = None }
 
               let fullCounter =
-                  { WindowCounter.fresh with
+                  { Fuaran.Policy.WindowCounter.empty with
                       Since = 100L
                       Count = 1
-                      Last = Some 100L }
+                      LastAt = Some 100L }
 
               Expect.equal
-                  (WindowedLimits.decide countLimit Int64.MinValue 0L fullCounter)
-                  (WindowDecision.Refused(ServerConstraintDefect.OverWindow(1, 1000)))
+                  (PolicyHost.evaluateWindowThroughPolicy
+                      ServerGateContext.empty
+                      "host:audit"
+                      countLimit
+                      0L
+                      Int64.MinValue
+                      fullCounter)
+                  (Error "admissions-over-window:1/1000")
                   "now far behind since stays inside open window and refuses OverWindow"
 
               // now = Int64.MaxValue, since = Int64.MinValue: mathematically elapsed = 2^64 - 1 >= window,
               // so window rolled over and must admit. Unchecked int64 subtraction wraps to -1 (< window) and falsely refuses!
               let ancientCounter =
-                  { WindowCounter.fresh with
+                  { Fuaran.Policy.WindowCounter.empty with
                       Since = Int64.MinValue
                       Count = 1
-                      Last = Some Int64.MinValue }
+                      LastAt = Some Int64.MinValue }
 
-              match WindowedLimits.decide countLimit Int64.MaxValue 0L ancientCounter with
-              | WindowDecision.Admitted next ->
+              match
+                  PolicyHost.evaluateWindowThroughPolicy
+                      ServerGateContext.empty
+                      "host:audit"
+                      countLimit
+                      0L
+                      Int64.MaxValue
+                      ancientCounter
+              with
+              | Ok next ->
                   Expect.equal next.Count 1 "rolled over to fresh window"
                   Expect.equal next.Since Int64.MaxValue "anchored at now"
-              | WindowDecision.Refused defect ->
-                  failtestf "window elapsed by 2^64-1 should have rolled over, got %A" defect
+              | Error defect -> failtestf "window elapsed by 2^64-1 should have rolled over, got %s" defect
           } ]
 
 // ─── (b) Demanded.parseDocument strict JSON AST walk ─────────────────────────
 
 let private baseDemandedFields =
-    "\"kind\":\"demanded\",\"version\":16,\"effects\":[],\"hostCalls\":[],\"stateNamespaces\":[],\"opaqueHandlers\":[],\"iterations\":[],\"opaqueLeaves\":[],\"values\":[],\"quantities\":[],\"closure\":{\"inside\":0,\"exits\":0,\"shareBasisPoints\":10000}"
+    "\"kind\":\"demanded\",\"version\":17,\"effects\":[],\"hostCalls\":[],\"stateNamespaces\":[],\"opaqueHandlers\":[],\"iterations\":[],\"opaqueLeaves\":[],\"values\":[],\"quantities\":[],\"closure\":{\"inside\":0,\"exits\":0,\"shareBasisPoints\":10000}"
 
 let private emptyServerObject =
-    "{\"effects\":[],\"capabilities\":[],\"functions\":[],\"channels\":[],\"reach\":[],\"replay\":[],\"undo\":[],\"constraints\":[],\"closure\":{\"inside\":0,\"exits\":0,\"shareBasisPoints\":10000}}"
+    "{\"effects\":[],\"capabilities\":[],\"functions\":[],\"channels\":[],\"reach\":[],\"replay\":[],\"undo\":[],\"policies\":[],\"closure\":{\"inside\":0,\"exits\":0,\"shareBasisPoints\":10000}}"
 
 let private demandedParserTests =
     testList
@@ -176,7 +203,7 @@ let private demandedParserTests =
 
           test "nested member named server spelled null does not spoof absent top-level server tier" {
               let doc =
-                  "{\"kind\":\"demanded\",\"version\":16,\"effects\":[],\"hostCalls\":[],\"stateNamespaces\":[],\"opaqueHandlers\":[],\"iterations\":[],\"opaqueLeaves\":[],\"values\":[],\"quantities\":[],\"closure\":{\"inside\":0,\"exits\":0,\"shareBasisPoints\":10000,\"server\":null}}"
+                  "{\"kind\":\"demanded\",\"version\":17,\"effects\":[],\"hostCalls\":[],\"stateNamespaces\":[],\"opaqueHandlers\":[],\"iterations\":[],\"opaqueLeaves\":[],\"values\":[],\"quantities\":[],\"closure\":{\"inside\":0,\"exits\":0,\"shareBasisPoints\":10000,\"server\":null}}"
 
               match Demanded.decode doc with
               | Error failure ->
@@ -538,7 +565,7 @@ let private denialDetectorConcurrencyTests =
                             Reach = []
                             Replay = []
                             Undo = []
-                            Constraints = [] } }
+                            Policies = [] } }
 
               let detector =
                   DenialDetector.create controls

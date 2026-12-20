@@ -138,30 +138,17 @@ it is `run`. The breach is host-side: `BoundedOutcome` gains nothing, and the na
 echoed into a document a caller receives. `proofs/BoundedFold.fst` proves both endings and that there is no
 third (`run_checked_preserves_invariants`). The server placements are in `Fuaran.Program.Server`.
 
-## Deciding a leaf's arguments: `ArgumentPolicy`
-
-A witness that gates its own leaves decides each one's arguments against the declared
-`ServerConstraintClause` set (`AtMost`, `AtLeast`, `Required`, and the windowed clauses) with
-`ArgumentPolicy.check`, which lives here beside the clauses because it is a pure function of the
-clauses and what one effect carries (Phase 2440, `DECISIONS.md` D59). It takes a `WindowedLimiter`,
-the capability name, the clauses, the arguments as `ArgumentPolicy.ofObject` reads them (flat string
-and whole-number members, a number read exactly in any JSON shape; integers canonical only, a non-integer
-refused, an absent argument vacuous except under `Required`; a boolean, array, object or fraction under a
-constrained argument refused as `argument-type-unexpected`, never dropped — Phase 3031) and the payload's
-byte count, and answers admit or a `ServerConstraintDefect`, which
-`ArgumentPolicy.describe` spells. A witness with no clock passes `WindowedLimiter.unjudgeable`, under
-which a windowed clause refuses as `limit-unjudgeable:no-clock` rather than silently admitting. The
-server placement calls this same check from `ServerArgumentPolicy`, so a leaf-gating witness and the
-server give the same refusals token for token with no server package referenced.
-
 ## Asking before running: the demanded-effect projection
 
 `Demanded.ofTree` answers, for any program tree, **what that program can ever ask for** — the client
 effects it can cause, the host calls it names, the state namespaces it touches — by a total static
 walk over the closed action vocabulary. It needs no type inference and reaches no fixpoint: the
 vocabulary is closed and the tree carries no code, so the walk enumerates rather than analyses. The
-result is a self-describing document (`Demanded.encode`), not a view onto a tree, so it can be
-emitted, stored and checked somewhere the tree never travels.
+result is a self-describing document (`Demanded.encode`, version 17), not a view onto a tree, so it can
+be emitted, stored and checked somewhere the tree never travels. When a server host attaches its
+canonical policy document (such as a `Fuaran.Policy` document), the server tier carries that policy by
+value as an opaque canonical JSON object (`server.policies`) under the same `SignedEnvelope` signature
+(Phase 3080, `DECISIONS.md` D108), while leaving policy-clause evaluation to the host's installed gate.
 
 `Demanded.check coverage tree` turns that into a verdict against one host, naming every demand the
 host cannot cover — before any event runs. It separates the two facts a host effect registry already

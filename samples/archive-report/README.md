@@ -61,14 +61,14 @@ is not repeated here.
 ### C. The demanded document, with the host's policy joined on
 
 What the program can ever ask for, read off the document before anything runs, with the
-deployer's allow-lists joined on. This is the part to read before deciding to load a document.
-(Printed in full by the run; the `constraints` array repeats the `reach` array as allow-lists and is
-elided here.)
+deployer's canonical policy document joined on by value (`server.policies`). This is the part to
+read before deciding to load a document. (Printed in full by the run; `policies` carries the
+canonical policy JSON object and is elided here.)
 
 ```text
 {
   "kind": "demanded",
-  "version": 16,
+  "version": 17,
   "effects": [],
   ...
   "server": {
@@ -81,7 +81,7 @@ elided here.)
       { "capability": "ApplyOps", "argument": "read",        "name": "reports/q3.txt" },
       { "capability": "ApplyOps", "argument": "write",       "name": "archive/q3.txt" }
     ],
-    "constraints": [ ... ],
+    "policies": [ ... ],
     ...
   }
 }

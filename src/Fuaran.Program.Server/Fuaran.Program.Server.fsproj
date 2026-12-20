@@ -72,6 +72,7 @@
     <PackageReference Include="FSharp.Core" />
     <PackageReference Include="Fuaran.Core.Wire" />
     <PackageReference Include="Fuaran.Core.Column" />
+    <PackageReference Include="Fuaran.Core.Function" />
     <PackageReference Include="Fuaran.Compute.DataFrame" />
   </ItemGroup>
 </Project>

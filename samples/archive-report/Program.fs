@@ -175,7 +175,7 @@ type ArchiveWitness = ProgramWitness<Model, Step, Unfilled, Unfilled>
 module Witness =
     let private local (arguments: (string * string) list) : OpReach =
         { Arguments = arguments
-          Destination = EffectDestination.Local }
+          Destination = Some "local" }
 
     /// What each step can touch, read statically off the step.
     let reach (step: Step) : OpReach =
@@ -251,17 +251,56 @@ let archiveReport (name: string) : Handler<Nothing, Step> =
 
 // ═══ 3. THE RECEIVING HOST ══════════════════════════════════════════════════
 
-/// The deployer's policy: default deny, `ApplyOps` admitted, and bounded to exactly these paths.
+/// The deployer's policy: default deny, `ApplyOps` admitted, and bounded to
+/// exactly these paths through Core's `PolicyGate` seam, with the canonical
+/// policy document attached by value.
 let policyFor (name: string) : ServerEffectRegistry =
+    let allowed =
+        Map.ofList
+            [ "read", [ "reports/" + name ]
+              "write", [ "archive/" + name ]
+              "delete", [ "reports/" + name ]
+              "append", [ "archive/index.txt" ]
+              ServerEffectInvocation.DestinationArgument, [ "local" ] ]
+
+    let gate: PolicyGate<ServerGateContext, string, ServerEffectInvocation> =
+        PolicyGate.ignoringContext "archive-report-policy" (fun _ inv ->
+            let violation =
+                [ "read"
+                  "write"
+                  "delete"
+                  "append"
+                  ServerEffectInvocation.DestinationArgument ]
+                |> List.tryFind (fun arg ->
+                    let permitted = Map.find arg allowed
+
+                    inv.Pairs
+                    |> List.exists (fun (k, v) -> k = arg && not (List.contains v permitted)))
+
+            match violation with
+            | Some arg -> PolicyDecision.deny ("argument-not-allowed:" + arg)
+            | None -> PolicyDecision.Allow)
+
+    let policyDoc =
+        JObj
+            [ "actions",
+              JArr
+                  [ JObj
+                        [ "actionId", JStr "ApplyOps"
+                          "allowLists",
+                          JObj(
+                              allowed
+                              |> Map.toList
+                              |> List.sortBy fst
+                              |> List.map (fun (k, vs) -> k, JArr(vs |> List.map JStr))
+                          ) ] ]
+              "formatVersion", JInt 1
+              "policyId", JStr "archive-report-policy" ]
+
     ServerEffectRegistry.denyAll
     |> ServerEffectRegistry.withGate (fun capability -> capability = "ApplyOps")
-    |> ServerEffectRegistry.constrain
-        "ApplyOps"
-        [ ServerConstraintClause.AllowList("read", [ "reports/" + name ])
-          ServerConstraintClause.AllowList("write", [ "archive/" + name ])
-          ServerConstraintClause.AllowList("delete", [ "reports/" + name ])
-          ServerConstraintClause.AllowList("append", [ "archive/index.txt" ])
-          ServerConstraintClause.AllowList(ServerArgumentPolicy.DestinationArgument, [ "local" ]) ]
+    |> ServerEffectRegistry.withPolicyGate gate
+    |> ServerEffectRegistry.withPolicyDocument policyDoc
 
 /// The performer: the only code that touches the disk. Handed the planned state and one step.
 let performer (root: string) (log: string -> unit) (state: Model) (step: Step) : Result<OpReceipt, string> =
@@ -382,7 +421,7 @@ let main _ =
     printfn "== C. the demanded document, with the policy joined on"
 
     let demanded =
-        ServerDemanded.withConstraints (policyFor name) (ServerDemanded.ofHandler witness handler)
+        ServerDemanded.withPolicy (policyFor name) (ServerDemanded.ofHandler witness handler)
         |> Demanded.encode
 
     printfn "%s" (pretty demanded)

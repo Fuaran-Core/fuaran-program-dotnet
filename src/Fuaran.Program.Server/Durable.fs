@@ -668,9 +668,9 @@ module Durable =
     /// and in declaration order — what `PerformerFacets.opFacetOf` is keyed
     /// by.
     let opKinds (state: StateWitness<'Node, 'Op>) (op: 'Op) : string list =
-        ServerArgumentPolicy.reachOfOp state op
+        ServerEffectInvocation.reachOfOp state op
         |> List.map fst
-        |> List.filter (fun name -> name <> ServerArgumentPolicy.DestinationArgument)
+        |> List.filter (fun name -> name <> ServerEffectInvocation.DestinationArgument)
         |> List.distinct
 
     /// **Run one handler under deterministic replay, performing its ops as the
@@ -962,16 +962,16 @@ module Durable =
         let channel =
             (witness.Dispatch :> IDispatchPosition<'Action, 'Expr, 'Store, 'Effect>).Fold
 
-        let mutable clockReading: Result<int64, ServerConstraintDefect> option = None
-        let mutable counters: Map<string, WindowCounter> = Map.empty
+        let mutable clockReading: Result<int64, string> option = None
+        let mutable gateStates: Map<string, Fuaran.Core.JVal> = Map.empty
 
-        let readClock () : Result<int64, ServerConstraintDefect> =
+        let readClock () : Result<int64, string> =
             match clockReading with
             | Some reading -> reading
             | None ->
                 let reading =
                     match services.Clock with
-                    | None -> Error(ServerConstraintDefect.Unjudgeable "no-clock")
+                    | None -> Error "limit-unjudgeable:no-clock"
                     | Some clock ->
                         match
                             wrapAt
@@ -983,52 +983,44 @@ module Durable =
                                 (Fuaran.Core.JObj [])
                         with
                         | Ok(Fuaran.Core.JStr text) ->
-                            match ArgumentPolicy.integerOf text with
+                            match ProgramWire.tryParseCanonicalInt64 text with
                             | Some now -> Ok now
-                            | None -> Error(ServerConstraintDefect.Unjudgeable "clock-malformed")
-                        | Ok _ -> Error(ServerConstraintDefect.Unjudgeable "clock-malformed")
-                        | Error code -> Error(ServerConstraintDefect.Recorded code)
+                            | None -> Error "limit-unjudgeable:clock-malformed"
+                        | Ok _ -> Error "limit-unjudgeable:clock-malformed"
+                        | Error code -> Error code
 
                 clockReading <- Some reading
                 reading
 
-        let journalLimit: WindowedLimiter =
-            fun capability limit quantity ->
+        let journalGateState: ServerGateStatePort =
+            fun capability validate step ->
                 match channel with
-                | None -> Error(ServerConstraintDefect.Unjudgeable "no-store")
+                | None -> Error "limit-unjudgeable:no-store"
                 | Some fold ->
                     readClock ()
                     |> Result.bind (fun now ->
-                        let key = WindowCounter.key fold.Store.ReservedPrefix capability
+                        let key = ServerGateStatePort.storeKey fold.Store.ReservedPrefix capability
 
-                        let entry =
-                            match Map.tryFind capability counters with
-                            | Some counter -> Ok counter
-                            | None ->
-                                match fold.Store.Read key store.Bindings with
-                                | None -> Ok WindowCounter.fresh
-                                | Some held ->
-                                    WindowCounter.decode held |> Result.mapError ServerConstraintDefect.Unjudgeable
+                        let current =
+                            match Map.tryFind capability gateStates with
+                            | Some held -> Some held
+                            | None -> fold.Store.Read key store.Bindings
 
-                        entry
-                        |> Result.bind (fun counter ->
+                        validate current
+                        |> Result.bind (fun () ->
                             match
                                 wrapAt
                                     LimitCapability
                                     (Some capability)
                                     IdempotencyFacet.Idempotent
                                     (fun () -> None)
-                                    (fun _ ->
-                                        match WindowedLimits.decide limit now quantity counter with
-                                        | WindowDecision.Admitted next -> Ok(WindowCounter.encode next)
-                                        | WindowDecision.Refused defect -> Error(ArgumentPolicy.describe defect))
+                                    (fun _ -> step now current)
                                     (Fuaran.Core.JObj [])
                             with
                             | Ok served ->
-                                WindowCounter.decode served
-                                |> Result.mapError ServerConstraintDefect.Unjudgeable
-                                |> Result.map (fun next -> counters <- Map.add capability next counters)
-                            | Error token -> Error(ServerConstraintDefect.Recorded token)))
+                                validate (Some served)
+                                |> Result.map (fun () -> gateStates <- Map.add capability served gateStates)
+                            | Error token -> Error token))
 
 
         let journalling =
@@ -1037,7 +1029,7 @@ module Durable =
                 QueryEvaluator = registry.QueryEvaluator |> Option.map (QueryEvaluator.through journalQuery)
                 ReadExtent = journalExtent
                 RecordFinding = journalFinding
-                Limiter = journalLimit }
+                StatePort = journalGateState }
 
         // The op performer, through the same wrapper. The plan phase stages
         // `fun _ -> perform state op` per edit (`Handler.stagedOp`), so this
@@ -1160,17 +1152,17 @@ module Durable =
         // through, and a window that forgot it would be breached by failing.
         let outcome =
             match channel with
-            | Some fold when not (Map.isEmpty counters) ->
+            | Some fold when not (Map.isEmpty gateStates) ->
                 { outcome with
                     Store =
                         { outcome.Store with
                             Bindings =
-                                counters
+                                gateStates
                                 |> Map.fold
-                                    (fun bindings capability counter ->
+                                    (fun bindings capability stateVal ->
                                         fold.Store.Assign
-                                            (WindowCounter.key fold.Store.ReservedPrefix capability)
-                                            (WindowCounter.encode counter)
+                                            (ServerGateStatePort.storeKey fold.Store.ReservedPrefix capability)
+                                            stateVal
                                             bindings)
                                     outcome.Store.Bindings } }
             | _ -> outcome

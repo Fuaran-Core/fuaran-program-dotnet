@@ -54,9 +54,9 @@ namespace Fuaran.Program.Server
 /// A finding a program reports (Phase 2195, D45): the host's own tokens, carried
 /// and never interpreted. `Code` and `Severity` are the HOST's vocabulary — a
 /// host declares which it has as an allow-list on the `Report` capability's
-/// `code` and `severity` arguments (`ServerArgumentPolicy`), so a program cannot
-/// report one the host does not have, and the host types the tokens with its
-/// own decoder when it reads the trace. Program fixes no code and no severity.
+/// `code` and `severity` arguments in its installed policy gate, so a program
+/// cannot report one the host does not have, and the host types the tokens with
+/// its own decoder when it reads the trace. Program fixes no code and no severity.
 /// `Message` is the finding's text, which is payload: it is what the program
 /// says, and like a notification's payload it never reaches a refusal.
 type Finding =
@@ -570,129 +570,314 @@ module QueryEvaluatorLaws =
     let certify (evaluator: QueryEvaluator) (fixtures: QueryFixture list) : QueryLawFinding list =
         fixtures |> List.choose (check evaluator)
 
-/// One capability's counters (Phase 2260): what the store holds under the
-/// host-reserved prefix, read at entry and written back after the run.
-/// `Since` is the instant the open count window began and is read only while
-/// `Count > 0`; `QuantitySince` likewise for the quantity window while
-/// `Quantity > 0`; `Last` is the last admission's instant. Instants are the
-/// host clock's, as `int64`, in whatever unit the host reads it.
-type WindowCounter =
-    { Since: int64
-      Count: int
-      QuantitySince: int64
-      Quantity: int64
-      Last: int64 option }
+/// Extracted, domain-independent invocation view of one `ServerEffect<'Op>`
+/// handed to Core's context+grant policy-gate seam (`PolicyGate<ServerGateContext, string, ServerEffectInvocation>`,
+/// `fuaran-core#638`; Phase 3080, DECISIONS.md D108), and shared by
+/// `ServerDemanded`, `HandlerWire.outline`, and `Durable`.
+type ServerEffectInvocation =
+    {
+        /// The capability name (`"RunQuery"`, `"ApplyOps"`, `"host:<fn>"`, …).
+        Capability: string
+        /// For `HostCall`, the call's argument `JVal` (with whole-integer
+        /// `JFloat` values in `[-2^63, 2^63)` normalized to canonical decimal
+        /// `JStr` so downstream integer bounds see exact 64-bit decimal text
+        /// while uncheckable JSON shapes remain untouched); `JObj []` for
+        /// pair-extracted effects.
+        Arguments: Fuaran.Core.JVal
+        /// `true` when `Arguments` came from a `HostCall` JSON object; `false`
+        /// when the effect's arguments are pre-extracted text `Pairs`.
+        IsHostObject: bool
+        /// Extracted `(argument, value)` reach pairs in effect order.
+        Pairs: (string * string) list
+        /// Canonical UTF-8 payload size in bytes (`0` for `RunQuery`).
+        PayloadBytes: int
+    }
 
-/// What the windowed gate decided about one effect (Phase 2260): admitted,
-/// with the counter as the admission leaves it, or refused, naming the
-/// declaration. A refusal carries no counter because a refusal is not an
-/// admission — the counter the next decision reads is the one this one read.
+module ServerEffectInvocation =
+
+    /// Argument name under which a query's by-reference sources are extracted.
+    [<Literal>]
+    let SourceArgument = "source"
+
+    /// Argument name under which a notification's channel is extracted.
+    [<Literal>]
+    let ChannelArgument = "channel"
+
+    /// Reserved argument name under which an op's log-safe destination label is extracted.
+    [<Literal>]
+    let DestinationArgument = "destination"
+
+    let private wholeInt64Text (number: float) : string option =
+        if
+            not (System.Double.IsNaN number)
+            && not (System.Double.IsInfinity number)
+            && number >= -9223372036854775808.0
+            && number < 9223372036854775808.0
+            && System.Math.Floor number = number
+        then
+            Some(string (int64 number))
+        else
+            None
+
+    let private readScalar (value: Fuaran.Core.JVal) : string option =
+        match value with
+        | Fuaran.Core.JStr text -> Some text
+        | Fuaran.Core.JInt number -> Some(string number)
+        | Fuaran.Core.JFloat number -> wholeInt64Text number
+        | Fuaran.Core.JBool _
+        | Fuaran.Core.JArr _
+        | Fuaran.Core.JObj _ -> None
+
+    /// Normalize top-level whole-integer `JFloat` values in `[-2^63, 2^63)` on a
+    /// `HostCall` argument object to canonical decimal `JStr` while preserving
+    /// every uncheckable JSON shape (`JBool`, `JArr`, `JObj`, fractional or
+    /// out-of-range `JFloat`) verbatim for fail-closed policy refusal.
+    let normalizeHostArguments (arguments: Fuaran.Core.JVal) : Fuaran.Core.JVal =
+        match arguments with
+        | Fuaran.Core.JObj members ->
+            members
+            |> List.map (fun (key, value) ->
+                match value with
+                | Fuaran.Core.JFloat number ->
+                    match wholeInt64Text number with
+                    | Some text -> key, Fuaran.Core.JStr text
+                    | None -> key, value
+                | _ -> key, value)
+            |> Fuaran.Core.JObj
+        | other -> other
+
+    /// What one op reaches, as `(argument, value)` pairs: its declared
+    /// arguments plus its destination label where it names one, across the op
+    /// itself and every op beneath it in its view.
+    let reachOfOp (ops: Fuaran.Program.Bounded.StateWitness<'Node, 'Op>) (op: 'Op) : (string * string) list =
+        let ofOne (op: 'Op) =
+            let reach = ops.Reach op
+
+            match reach.Destination with
+            | None -> reach.Arguments
+            | Some destination -> reach.Arguments @ [ DestinationArgument, destination ]
+
+        op :: Fuaran.Program.Bounded.OpView.beneath ops.View ops.Substitute op
+        |> List.collect ofOne
+
+    /// The by-reference source names a data source reads.
+    let internal refsOfSource (source: Fuaran.Core.DataSource) : string list =
+        match source with
+        | Fuaran.Core.Embedded _ -> []
+        | Fuaran.Core.Ref name -> [ name ]
+
+    /// The by-reference source names one pipeline stage reads besides the table
+    /// it is handed (`Transform.sourcesOf`).
+    let internal refsOfTransform (transform: Fuaran.Compute.Transform) : string list =
+        Fuaran.Compute.Transform.sourcesOf transform |> List.collect refsOfSource
+
+    /// The effect's named readable arguments, as `(argument, value)` pairs.
+    let arguments
+        (ops: Fuaran.Program.Bounded.StateWitness<'Node, 'Op>)
+        (effect: ServerEffect<'Op>)
+        : (string * string) list =
+        match effect with
+        | ServerEffect.HostCall(_, args, _) ->
+            match args with
+            | Fuaran.Core.JObj members ->
+                members
+                |> List.choose (fun (key, value) -> readScalar value |> Option.map (fun text -> key, text))
+            | _ -> []
+        | ServerEffect.Notify(channel, _) -> [ ChannelArgument, channel ]
+        | ServerEffect.Report finding -> [ Finding.CodeMember, finding.Code; Finding.SeverityMember, finding.Severity ]
+        | ServerEffect.RunQuery(_, source, pipeline) ->
+            (refsOfSource source @ (pipeline |> List.collect refsOfTransform))
+            |> List.map (fun name -> SourceArgument, name)
+        | ServerEffect.ApplyOps opList
+        | ServerEffect.EmitPatch opList -> opList |> List.collect (reachOfOp ops)
+
+    /// The size of the effect's declarative payload, in bytes of its canonical encoding.
+    let payloadBytes (ops: Fuaran.Program.Bounded.StateWitness<'Node, 'Op>) (effect: ServerEffect<'Op>) : int =
+        let sizeOf (value: Fuaran.Core.JVal) =
+            System.Text.Encoding.UTF8.GetByteCount(Fuaran.Program.Bounded.ProgramWire.render value)
+
+        match effect with
+        | ServerEffect.HostCall(_, args, _) -> sizeOf args
+        | ServerEffect.Notify(_, payload) -> sizeOf payload
+        | ServerEffect.Report finding -> sizeOf (Fuaran.Core.JStr finding.Message)
+        | ServerEffect.ApplyOps opList
+        | ServerEffect.EmitPatch opList ->
+            opList
+            |> List.sumBy (fun op -> System.Text.Encoding.UTF8.GetByteCount(ops.Stream.Encode op))
+        | ServerEffect.RunQuery _ -> 0
+
+    /// Extract the policy-gate invocation view of one `ServerEffect<'Op>`.
+    let ofEffect
+        (ops: Fuaran.Program.Bounded.StateWitness<'Node, 'Op>)
+        (effect: ServerEffect<'Op>)
+        : ServerEffectInvocation =
+        let capability = ServerEffect.capability effect
+        let pairs = arguments ops effect
+        let bytes = payloadBytes ops effect
+
+        match effect with
+        | ServerEffect.HostCall(_, args, _) ->
+            { Capability = capability
+              Arguments = normalizeHostArguments args
+              IsHostObject = true
+              Pairs = pairs
+              PayloadBytes = bytes }
+        | _ ->
+            { Capability = capability
+              Arguments = Fuaran.Core.JObj []
+              IsHostObject = false
+              Pairs = pairs
+              PayloadBytes = bytes }
+
+    /// Injective canonical JSON identity of one `ServerEffectInvocation` for
+    /// Core's `Grant` binding (`fuaran-core#638`): two invocations with one
+    /// preimage carry the exact same capability, argument structure, reach
+    /// pairs, and payload byte count.
+    let preimage (capability: string) (inv: ServerEffectInvocation) : string =
+        let encodeArgValue (v: Fuaran.Core.JVal) : Fuaran.Core.JVal =
+            let rec sanitize (node: Fuaran.Core.JVal) =
+                match node with
+                | Fuaran.Core.JFloat f when System.Double.IsNaN f ->
+                    Fuaran.Core.JObj [ "$nonFinite", Fuaran.Core.JStr "NaN" ]
+                | Fuaran.Core.JFloat f when System.Double.IsPositiveInfinity f ->
+                    Fuaran.Core.JObj [ "$nonFinite", Fuaran.Core.JStr "+Infinity" ]
+                | Fuaran.Core.JFloat f when System.Double.IsNegativeInfinity f ->
+                    Fuaran.Core.JObj [ "$nonFinite", Fuaran.Core.JStr "-Infinity" ]
+                | Fuaran.Core.JArr xs -> Fuaran.Core.JArr(xs |> List.map sanitize)
+                | Fuaran.Core.JObj fields -> Fuaran.Core.JObj(fields |> List.map (fun (k, x) -> k, sanitize x))
+                | other -> other
+
+            sanitize v
+
+        let encodedPairs =
+            inv.Pairs
+            |> List.map (fun (a, v) -> Fuaran.Core.JObj [ "argument", Fuaran.Core.JStr a; "value", Fuaran.Core.JStr v ])
+            |> Fuaran.Core.JArr
+
+        Fuaran.Core.Canonical.write
+            Fuaran.Core.Rendering.CrossHost
+            (Fuaran.Core.JObj
+                [ "arguments", encodeArgValue inv.Arguments
+                  "capability", Fuaran.Core.JStr capability
+                  "isHostObject", Fuaran.Core.JBool inv.IsHostObject
+                  "pairs", encodedPairs
+                  "payloadBytes", Fuaran.Core.JInt inv.PayloadBytes ])
+
+/// Decision context passed into Core's `PolicyGate<ServerGateContext, string, ServerEffectInvocation>`
+/// (`fuaran-core#638`). Carries optional host-supplied entity references, clock
+/// instant, and opaque metadata without coupling this package to any policy vocabulary.
+type ServerGateContext =
+    { Principal: (string * string) option
+      Resource: (string * string) option
+      ProgramAuthor: (string * string) option
+      Clock: int64 option
+      Metadata: Map<string, Fuaran.Core.JVal> }
+
+module ServerGateContext =
+
+    /// Default empty decision context.
+    let empty: ServerGateContext =
+        { Principal = None
+          Resource = None
+          ProgramAuthor = None
+          Clock = None
+          Metadata = Map.empty }
+
+/// What a host-installed stateful gate transition answers for one admitted
+/// capability invocation:
+///   - `NoState`: no per-capability clock/counter state applies (neither clock
+///     nor reserved store is consulted or journaled);
+///   - `PreClockError`: a declaration or argument defect caught before
+///     consulting the clock or journaling a limit record;
+///   - `NeedsClockAndState`: `validate` checks any persisted `JVal` state under
+///     the host-reserved prefix before journaling, and `step now current`
+///     computes the updated opaque `JVal` state or a log-safe refusal token.
 [<RequireQualifiedAccess>]
-type WindowDecision =
-    | Admitted of counter: WindowCounter
-    | Refused of defect: Fuaran.Program.Bounded.ServerConstraintDefect
+type ServerGateStateCheck =
+    | NoState
+    | PreClockError of reason: string
+    | NeedsClockAndState of
+        validate: (Fuaran.Core.JVal option -> Result<unit, string>) *
+        step: (int64 -> Fuaran.Core.JVal option -> Result<Fuaran.Core.JVal, string>)
+
+/// Placement port executing a `NeedsClockAndState` transition: defaults on
+/// `ServerEffectRegistry.denyAll` to refusing `"limit-unjudgeable:no-clock"`;
+/// replaced by `Durable.run` with once-per-invocation journaled `ReadClock`,
+/// per-decision journaled `Limit`, and `ReservedPrefix + "limit/" + capability`
+/// persistence across runs.
+type ServerGateStatePort =
+    string
+        -> (Fuaran.Core.JVal option -> Result<unit, string>)
+        -> (int64 -> Fuaran.Core.JVal option -> Result<Fuaran.Core.JVal, string>)
+        -> Result<unit, string>
+
+module ServerGateStatePort =
+
+    /// Default port for placements without a clock: refuses every stateful
+    /// windowed transition fail-closed.
+    let unjudgeable: ServerGateStatePort =
+        fun _ _ _ -> Error "limit-unjudgeable:no-clock"
+
+    /// Reserved binding-store key holding a capability's opaque gate state.
+    let storeKey (reservedPrefix: string) (capability: string) : string = reservedPrefix + "limit/" + capability
 
 /// A closed, default-deny registry of the server placement's effect
-/// permissions, plus the performers for the one arm that needs them.
+/// permissions, backed by Core's context+grant policy-gate seam (`fuaran-core#638`),
+/// plus the performers for `HostCall`.
 type ServerEffectRegistry =
     {
-        /// Performers for `HostCall`, by function name. A call naming an absent
-        /// function is `Unregistered` — never performed, always recorded. The
-        /// performer returns a value or a reason; the reason is the HOST's own
-        /// text, so unlike an engine error it is safe to surface verbatim.
+        /// Performers for `HostCall`, by function name.
         HostFunctions: Map<string, Fuaran.Core.JVal -> Result<Fuaran.Core.JVal, string>>
-        /// The policy gate, consulted BEFORE any effect runs and before any
-        /// performer is looked up. Takes the capability (`ServerEffect.capability`)
-        /// so a host can permit reads and refuse mutations without inspecting a
-        /// single payload.
+        /// Capability-level permission predicate (`EffectGate.fst`'s `Π`),
+        /// consulted first before inspecting arguments or looking up performers.
         Gate: string -> bool
-        /// The declared ARGUMENT policy, by capability — what the gate decides
-        /// about once it has admitted the capability itself.
-        ///
-        /// Declared DATA rather than a second predicate, and that is the whole
-        /// difference between this and `Gate`: a bound written down can be read
-        /// back, carried in the demanded document, and put in front of a deployer
-        /// before anything runs, where a closure can only ever be asked. It is
-        /// why "HTTP allowed" becomes "HTTP to api.example.com, ≤ 64 KB" in the
-        /// envelope rather than staying a promise the host makes to itself.
-        ///
-        /// **A capability absent from this map is UNCONSTRAINED** — exactly as a
-        /// host that declares no call surface is not checked against one — so a
-        /// host that declares nothing behaves as it did before this existed. The
-        /// gate remains the default-deny half; this half narrows a capability the
-        /// gate has already admitted and can never widen one it refused.
-        Constraints: Map<string, Fuaran.Program.Bounded.ServerConstraintClause list>
-        /// Denial sink. Fired for every refusal, so a denied effect is
-        /// observable rather than a silent nothing.
+        /// Decision context passed to every installed Core `PolicyGate`.
+        Context: ServerGateContext
+        /// Single-use Core `Grant`s presented for this run (`fuaran-core#638`).
+        Grants: Fuaran.Core.Grant list
+        /// Installed Core `PolicyGate`s evaluated through Core's `Seam` and
+        /// combined under monotone three-way `PolicyDecision.join`
+        /// (`Allow < NeedsApproval < Deny`).
+        PolicyGates: Fuaran.Core.PolicyGate<ServerGateContext, string, ServerEffectInvocation> list
+        /// Optional host-installed pure stateful gate check (such as
+        /// `Fuaran.Policy`'s fixed-window / dwell counter evaluator), run only
+        /// after all `PolicyGates` admit (`Allow`).
+        StateCheck: string -> ServerEffectInvocation -> ServerGateStateCheck
+        /// Placement port executing `NeedsClockAndState` transitions.
+        StatePort: ServerGateStatePort
+        /// Opaque canonical JSON policy documents attached by value for
+        /// `ServerDemanded` and `SignedEnvelope` (`Demanded.Version = 17`).
+        Policies: Fuaran.Core.JVal list
+        /// Denial sink fired for every capability-level or unregistered denial.
         OnDenied: ServerEffectDenial -> unit
-        /// The host's query evaluator (Phase 1905, D34), beside the host
-        /// functions because it is the same kind of thing: a host act,
-        /// registered, behind the gate. `None` is the in-memory fold — the
-        /// default and the reference, byte for byte as before the seam.
+        /// Optional host query evaluator (Phase 1905, D34).
         QueryEvaluator: QueryEvaluator option
-        /// How this placement READS the extent of a collection the store
-        /// holds (Phase 1991, D36): the one seam a store-bound `Each` on
-        /// either axis reads through — the op plan hands it the state
-        /// collection's name and its live read, a compute stage's fold the
-        /// binding keys its source reads and the resolution. `denyAll`
-        /// reads LIVE; the durable interpreter replaces it with a reader
-        /// that journals the read at its ordinal and serves the record on
-        /// replay. Reached only when a store-bound `Each` is met, so a
-        /// handler with none never asks it.
+        /// Placement extent reader for store-bound `Each` (Phase 1991, D36).
         ReadExtent: Fuaran.Program.Bounded.ExtentReader
-        /// How this placement RECORDS a finding a plan reports (Phase 2195,
-        /// D45): asked once per `Report` the plan reaches, after the gate and
-        /// the argument policy admitted it. `denyAll` records it as reported;
-        /// the durable interpreter replaces it with a recorder that journals
-        /// the finding at its ordinal and serves the record on replay, as it
-        /// replaces `ReadExtent`.
+        /// Placement finding recorder for `Report` (Phase 2195, D45).
         RecordFinding: FindingRecorder
-        /// How this placement DECIDES a windowed limit (Phase 2260, D52):
-        /// asked by the argument policy once per effect of a capability whose
-        /// clauses declare one, after the stateless clauses admitted it.
-        /// `denyAll` cannot judge one and refuses it; the durable interpreter
-        /// replaces it with a limiter over the host clock and the entry
-        /// store's counters that journals every decision, as it replaces
-        /// `ReadExtent` and `RecordFinding`.
-        Limiter: Fuaran.Program.Bounded.WindowedLimiter
-        /// The named QUANTITIES one performance of a capability spends, by
-        /// capability (Phase 2438, D58): API spend, egress, heater-minutes —
-        /// the shape a leaf declares (`QuantityDeclaration`, D54), read as ONE
-        /// performance's worst case. Declared DATA beside the argument policy,
-        /// for the same reason: the demanded document prices every effect stage
-        /// of the capability with it, and a host's ceiling refuses an
-        /// over-ceiling program before its first stage. A capability absent
-        /// from this map spends nothing a ceiling can see.
+        /// Worst-case declared quantities spent by one performance of each capability (Phase 2438, D58).
         Quantities: Map<string, Fuaran.Program.Bounded.QuantityDeclaration list>
     }
 
 module ServerEffectRegistry =
 
-    /// The empty registry: no host functions, gate refuses everything, denials
-    /// dropped. This is the DEFAULT, for the same reason it is the default at
-    /// the other placements — the tree that reached this handler is untrusted,
-    /// and a host that wires nothing must perform nothing.
+    /// The empty registry: no host functions, capability gate refuses everything,
+    /// no policy gates or policy documents attached, stateful transitions
+    /// unjudgeable (`no-clock`), denials dropped.
     let denyAll: ServerEffectRegistry =
         { HostFunctions = Map.empty
           Gate = fun _ -> false
-          // Empty is UNCONSTRAINED, not "nothing permitted", and that is not a
-          // hole in the default-deny posture: the gate above already refuses
-          // every capability, so there is nothing for an argument bound to
-          // narrow. Default-denying here as well would make the empty registry
-          // deny twice and say nothing more.
-          Constraints = Map.empty
+          Context = ServerGateContext.empty
+          Grants = []
+          PolicyGates = []
+          StateCheck = fun _ _ -> ServerGateStateCheck.NoState
+          StatePort = ServerGateStatePort.unjudgeable
+          Policies = []
           OnDenied = ignore
-          // The in-memory fold: an evaluator is a host act nobody performed.
           QueryEvaluator = None
-          // The live read: journaling it is the durable interpreter's act.
           ReadExtent = Fuaran.Program.Bounded.ExtentReader.live
-          // The finding as reported: journaling it is the durable
-          // interpreter's act.
           RecordFinding = FindingRecorder.live
-          // No clock, so no windowed clause can be judged: refused, never
-          // admitted. Supplying one is the durable interpreter's act.
-          Limiter = Fuaran.Program.Bounded.WindowedLimiter.unjudgeable
-          // Nothing declared: an effect spends no quantity a ceiling can see.
           Quantities = Map.empty }
 
     /// Register a `HostCall` performer under a function name. Registering does
@@ -705,11 +890,7 @@ module ServerEffectRegistry =
         { registry with
             HostFunctions = Map.add fn performer registry.HostFunctions }
 
-    /// Register a `HostCall` performer under a function name WITH a return
-    /// contract: the performer the registry holds is `ReturnContract.check
-    /// contract performer`, so a result the contract rejects reaches the
-    /// handler as a refusal and never as a value. Registering does NOT permit,
-    /// on exactly `register`'s terms.
+    /// Register a `HostCall` performer under a function name WITH a return contract.
     let registerChecked
         (fn: string)
         (contract: ReturnContract)
@@ -718,43 +899,85 @@ module ServerEffectRegistry =
         : ServerEffectRegistry =
         register fn (ReturnContract.check contract performer) registry
 
-    /// Replace the policy gate.
+    /// Replace the capability-level boolean gate.
     let withGate (gate: string -> bool) (registry: ServerEffectRegistry) : ServerEffectRegistry =
         { registry with Gate = gate }
 
-    /// Allow every capability. Named, not default — reaching permissive is a
-    /// deliberate act, and it still cannot reach an unregistered host function,
-    /// because that half of the vocabulary is closed by registration rather than
-    /// by policy.
+    /// Allow every capability at the capability-name gate (installed Core
+    /// `PolicyGate`s still decide arguments, destinations, approvals, and
+    /// windows, and unregistered host functions remain `Unregistered`).
     let permissive (registry: ServerEffectRegistry) : ServerEffectRegistry = withGate (fun _ -> true) registry
+
+    /// Replace the decision context passed to installed Core `PolicyGate`s (`fuaran-core#638`).
+    let withContext (context: ServerGateContext) (registry: ServerEffectRegistry) : ServerEffectRegistry =
+        { registry with Context = context }
+
+    /// Present single-use Core `Grant`s (`Grant.ofInvocation`) for `NeedsApproval`
+    /// invocations on this registry (`fuaran-core#638`).
+    let withGrants (grants: Fuaran.Core.Grant list) (registry: ServerEffectRegistry) : ServerEffectRegistry =
+        { registry with Grants = grants }
+
+    /// Present one single-use Core `Grant` on this registry (`fuaran-core#638`).
+    let withGrant (grant: Fuaran.Core.Grant) (registry: ServerEffectRegistry) : ServerEffectRegistry =
+        { registry with
+            Grants = registry.Grants @ [ grant ] }
+
+    /// Install a Core `PolicyGate` (such as `Fuaran.Policy`'s evaluator) as the
+    /// registry's primary effect-argument/destination/approval policy gate (`fuaran-core#638`).
+    let withPolicyGate
+        (gate: Fuaran.Core.PolicyGate<ServerGateContext, string, ServerEffectInvocation>)
+        (registry: ServerEffectRegistry)
+        : ServerEffectRegistry =
+        { registry with PolicyGates = [ gate ] }
+
+    /// Compose an additional tighten-only secondary Core `PolicyGate` via
+    /// `Seam.withGate` and monotone three-way `PolicyDecision.join`
+    /// (`Allow < NeedsApproval < Deny`).
+    let addPolicyGate
+        (gate: Fuaran.Core.PolicyGate<ServerGateContext, string, ServerEffectInvocation>)
+        (registry: ServerEffectRegistry)
+        : ServerEffectRegistry =
+        { registry with
+            PolicyGates = registry.PolicyGates @ [ gate ] }
+
+    /// Install a host's pure per-capability stateful gate transition (such as
+    /// `Fuaran.Policy`'s fixed-window / dwell counter step), evaluated only
+    /// after all `PolicyGates` admit (`Allow`).
+    let withStateCheck
+        (check: string -> ServerEffectInvocation -> ServerGateStateCheck)
+        (registry: ServerEffectRegistry)
+        : ServerEffectRegistry =
+        { registry with StateCheck = check }
+
+    /// Replace the placement's clock/state execution port for stateful gate transitions.
+    let withStatePort (port: ServerGateStatePort) (registry: ServerEffectRegistry) : ServerEffectRegistry =
+        { registry with StatePort = port }
+
+    /// Attach one opaque canonical JSON policy document by value so
+    /// `ServerDemanded` and `SignedEnvelope` carry it under the existing signature.
+    let withPolicyDocument (policyJson: Fuaran.Core.JVal) (registry: ServerEffectRegistry) : ServerEffectRegistry =
+        { registry with
+            Policies = [ policyJson ] }
+
+    /// Attach opaque canonical JSON policy documents by value so `ServerDemanded`
+    /// and `SignedEnvelope` carry them under the existing signature.
+    let withPolicyDocuments (policies: Fuaran.Core.JVal list) (registry: ServerEffectRegistry) : ServerEffectRegistry =
+        { registry with Policies = policies }
 
     /// Set the denial sink.
     let onDenied (sink: ServerEffectDenial -> unit) (registry: ServerEffectRegistry) : ServerEffectRegistry =
         { registry with OnDenied = sink }
 
-    /// Register the host's query evaluator (Phase 1905, D34). Registering does
-    /// NOT permit, on exactly `register`'s terms: the gate is still asked about
-    /// `RunQuery` and the argument policy still decides, before the evaluator
-    /// is. Construct it with `QueryEvaluator.reaching` unless the host can say
-    /// it is a pure read (`QueryEvaluator.pureRead`).
+    /// Register the host's query evaluator (Phase 1905, D34).
     let withQueryEvaluator (evaluator: QueryEvaluator) (registry: ServerEffectRegistry) : ServerEffectRegistry =
         { registry with
             QueryEvaluator = Some evaluator }
 
-    /// The query posture this registry declares: where the host's evaluator
-    /// declaration enters the static projection (D44). A host that publishes
-    /// its demanded document passes this to the posture derivations; `denyAll`
-    /// declares the fold, a pure read.
+    /// The query posture this registry declares (D44).
     let queryPosture (registry: ServerEffectRegistry) : QueryPosture =
         QueryEvaluator.postureOf registry.QueryEvaluator
 
-    /// The registry with the static query-schema check composed onto its
-    /// evaluator against `schemas` (`QueryEvaluator.checkedAgainst`) — what the
-    /// server placement does with the source schemas its host declared before
-    /// a handler runs. With no evaluator registered it is the registry
-    /// unchanged: the fold is the reference the check is derived from, so
-    /// nothing is checked against itself and an absent evaluator stays byte
-    /// for byte what it was.
+    /// Compose the static query-schema check onto any registered query evaluator.
     let checkingQueries
         (schemas: Fuaran.Program.Bounded.SourceSchemas)
         (registry: ServerEffectRegistry)
@@ -762,49 +985,11 @@ module ServerEffectRegistry =
         { registry with
             QueryEvaluator = registry.QueryEvaluator |> Option.map (QueryEvaluator.checkedAgainst schemas) }
 
-    /// Replace how windowed limits are decided (Phase 2260). The durable
-    /// interpreter's act; a host reaches for it only to judge a windowed clause
-    /// under the direct interpreter with a limiter of its own.
-    let withLimiter
-        (limiter: Fuaran.Program.Bounded.WindowedLimiter)
-        (registry: ServerEffectRegistry)
-        : ServerEffectRegistry =
-        { registry with Limiter = limiter }
-
     /// The registered host-function names, for host introspection.
     let registered (registry: ServerEffectRegistry) : string list =
         registry.HostFunctions |> Map.toList |> List.map fst
 
-    /// Declare the argument policy for one capability. Replaces any clause list
-    /// already declared for it, so the policy for a capability is one statement
-    /// rather than an accumulation a reader would have to fold.
-    ///
-    /// Declaring does NOT permit, on the same terms `register` does not: the gate
-    /// is still asked first, and a bound on a capability the gate refuses is
-    /// never reached.
-    let constrain
-        (capability: string)
-        (clauses: Fuaran.Program.Bounded.ServerConstraintClause list)
-        (registry: ServerEffectRegistry)
-        : ServerEffectRegistry =
-        { registry with
-            Constraints = Map.add capability clauses registry.Constraints }
-
-    /// What this host declared about a capability's arguments. An EMPTY list is
-    /// returned for a capability nobody constrained — the caller's check then
-    /// passes vacuously, which is "unconstrained" arriving as the absence of
-    /// clauses rather than as a special case anyone has to remember.
-    let constraintsFor
-        (capability: string)
-        (registry: ServerEffectRegistry)
-        : Fuaran.Program.Bounded.ServerConstraintClause list =
-        registry.Constraints |> Map.tryFind capability |> Option.defaultValue []
-
-    /// Declare the quantities ONE performance of a capability spends (Phase
-    /// 2438, D58), each at its worst case: a negative amount prices as nothing,
-    /// as a leaf's does (D54). Replaces any declaration already made for the
-    /// capability, on `constrain`'s terms. Declaring does NOT permit: the gate
-    /// is still asked first, and the policy still decides each performance.
+    /// Declare the quantities ONE performance of a capability spends (Phase 2438, D58).
     let spends
         (capability: string)
         (quantities: Fuaran.Program.Bounded.QuantityDeclaration list)
@@ -813,365 +998,84 @@ module ServerEffectRegistry =
         { registry with
             Quantities = Map.add capability quantities registry.Quantities }
 
-    /// What one performance of a capability spends, as declared. EMPTY for a
-    /// capability nobody declared, which spends nothing a ceiling can see.
+    /// What one performance of a capability spends, as declared.
     let quantitiesFor
         (capability: string)
         (registry: ServerEffectRegistry)
         : Fuaran.Program.Bounded.QuantityDeclaration list =
         registry.Quantities |> Map.tryFind capability |> Option.defaultValue []
 
-/// The ARGUMENT half of the policy gate: what an effect's arguments are, and
-/// whether a capability's declared clauses admit them.
-///
-/// ── Why this is a separate half ─────────────────────────────────────────────
-/// `ServerEffectRegistry.Gate` decides about a CAPABILITY — a name, derived from
-/// the effect's own discriminator. That is the whole decision for an effect
-/// whose arguments a host authored, and it is not the whole decision for one
-/// whose arguments carry a value that came off the wire: a permitted capability
-/// reaching an endpoint nobody permitted is the confused deputy, and "may this
-/// session call out" is a different question from "may it call out THERE".
-///
-/// ── What an allow-list (or a deny-list) ranges over ─────────────────────────
-/// The effect's NAMED arguments, as `arguments` below derives them. All five
-/// arms carry some: a host call's declarative argument object, a notification's
-/// channel, the by-reference sources a query reads, and — since Phase 1967 —
-/// what the ops of the two op-carrying arms REACH, read through the op
-/// witness's `Reach` (`StateWitness`, §3.1): each op's named arguments, plus its
-/// destination's class under the reserved `destination` argument where the op
-/// names one. Before that member existed an op sequence named nothing a policy
-/// could see, and a handler that wrote files and pushed a branch was bounded
-/// by nothing but the word `ApplyOps`; the second witness found that gap (W3,
-/// W4) and this is where it closes.
-///
-/// ── What is deliberately NOT claimed ────────────────────────────────────────
-/// A host call's arguments are read ONE LEVEL DEEP: a top-level member whose
-/// value is a string is a named argument, and since Phase 1982 so is one whose
-/// value is an integer, as its decimal text, so that an `AtMost` declared on a
-/// number sees the number. A value nested inside an object or an array is not,
-/// and neither is a boolean or a fractional number. A host whose performer reads a nested member cannot express
-/// an allow-list over it, and will get an admission rather than a refusal — so
-/// the bound belongs on the top-level argument the performer takes, or the
-/// performer belongs behind a narrower registration. An op's arguments are
-/// whatever its witness declares them to be, and a witness that declares none
-/// gets the same admission for the same reason.
-///
-/// A CEILING bounds the declarative payload a capability carries — a host call's
-/// arguments, a notification's payload, and, through the op witness's canonical
-/// encoder, the ops an op-carrying arm carries, measured as the sum of their
-/// encoded bytes. A query's pipeline is still not measured: it is a
-/// host-authored declaration, not a payload, and the sources it reaches are
-/// what the allow-list ranges over.
-module ServerArgumentPolicy =
+    let private buildPolicySeam
+        (capability: string)
+        (registry: ServerEffectRegistry)
+        : Fuaran.Core.Seam<ServerGateContext, string, ServerEffectInvocation, string> =
+        let vocab: Fuaran.Core.SeamVocabulary<string, ServerEffectInvocation, string> =
+            { Id = id
+              NoSuch = fun cap _ -> "unregistered:" + cap
+              Duplicate = fun cap -> "duplicate:" + cap
+              Admission = fun _ -> None
+              Validate = fun _ _ -> Ok()
+              Refused = fun _ guidance -> guidance.Message
+              Approval =
+                fun policyName ->
+                    if System.String.IsNullOrEmpty policyName then
+                        "approval-required"
+                    else
+                        "approval-required:" + policyName
+              Invocation = ServerEffectInvocation.preimage
+              Describe = id }
 
-    /// The argument name a query's by-reference sources are allow-listed under.
-    /// A constant rather than a spelling at each end, for the reason the
-    /// capability itself is computed rather than written twice.
-    [<Literal>]
-    let SourceArgument = "source"
+        let seeded =
+            match Fuaran.Core.Seam.register capability (Fuaran.Core.Seam.create vocab) with
+            | Ok s -> s
+            | Error _ -> Fuaran.Core.Seam.create vocab
 
-    /// The argument name a notification's channel is allow-listed under.
-    [<Literal>]
-    let ChannelArgument = "channel"
+        registry.PolicyGates
+        |> List.fold (fun s gate -> Fuaran.Core.Seam.withGate gate s) seeded
 
-    /// The argument name an op's DESTINATION CLASS is allow-listed under
-    /// (Phase 1967): the log-safe description of its `EffectDestination` —
-    /// `local`, a remote's host, a non-network scheme — so a policy can bound
-    /// where an op may reach without knowing how the domain names it.
-    /// Reserved: an op witness that declares an argument of this name itself
-    /// has the two read as one list, and an allow-list must admit both.
-    [<Literal>]
-    let DestinationArgument = "destination"
+    /// Evaluate an admitted capability's `ServerEffectInvocation` through Core's
+    /// context+grant `Seam` (`PolicyGates` joined under `PolicyDecision.join` +
+    /// single-use `Grant` lifting) followed by any host-installed stateful
+    /// window/counter transition (`StateCheck` / `StatePort`).
+    let decideInvocation (registry: ServerEffectRegistry) (inv: ServerEffectInvocation) : Result<unit, string> =
+        let seamDecision =
+            if List.isEmpty registry.PolicyGates then
+                Ok()
+            else
+                let seam = buildPolicySeam inv.Capability registry
+                let targetPreimage = ServerEffectInvocation.preimage inv.Capability inv
 
-    /// What one op reaches, as `(argument, value)` pairs: its declared
-    /// arguments, then its destination class where it names one — for the op
-    /// itself AND every op beneath it in its view (Phase 1976: a branch's
-    /// entry, both arms and exit, a repeat's body; Phase 1990: an `Each`'s
-    /// lowered elements, each with its element substituted, so the policy
-    /// sees every address a placeholder stands for), because an untaken arm's
-    /// reach is still reach, and a sequence that reaches an off-list path in
-    /// either arm has reached it. The one place an op's reach is read into
-    /// the policy's vocabulary, so the demanded projection reads it here too
-    /// rather than deriving its own.
-    let reachOfOp (ops: Fuaran.Program.Bounded.StateWitness<'Node, 'Op>) (op: 'Op) : (string * string) list =
-        let ofOne (op: 'Op) =
-            let reach = ops.Reach op
+                let matchingGrant =
+                    registry.Grants |> List.tryFind (fun g -> g.Invocation = targetPreimage)
 
-            match reach.Destination with
-            | Fuaran.Program.Runtime.EffectDestination.Absent -> reach.Arguments
-            | destination ->
-                reach.Arguments
-                @ [ DestinationArgument, Fuaran.Program.Runtime.EffectDestination.describe destination ]
+                match Fuaran.Core.Seam.decideNamed seam registry.Context matchingGrant inv.Capability inv with
+                | Ok(_, Fuaran.Core.PolicyDecision.Allow) -> Ok()
+                | Ok(policyName, Fuaran.Core.PolicyDecision.NeedsApproval) ->
+                    Error(
+                        if System.String.IsNullOrEmpty policyName then
+                            "approval-required"
+                        else
+                            "approval-required:" + policyName
+                    )
+                | Ok(_, Fuaran.Core.PolicyDecision.Deny guidance) -> Error guidance.Message
+                | Error reason -> Error reason
 
-        op :: Fuaran.Program.Bounded.OpView.beneath ops.View ops.Substitute op
-        |> List.collect ofOne
+        match seamDecision with
+        | Error reason -> Error reason
+        | Ok() ->
+            match registry.StateCheck inv.Capability inv with
+            | ServerGateStateCheck.NoState -> Ok()
+            | ServerGateStateCheck.PreClockError reason -> Error reason
+            | ServerGateStateCheck.NeedsClockAndState(validate, step) -> registry.StatePort inv.Capability validate step
 
-    /// The by-reference source names a data source reads. An embedded table
-    /// carries its own rows and asks the host for nothing.
-    let internal refsOfSource (source: Fuaran.Core.DataSource) : string list =
-        match source with
-        | Fuaran.Core.Embedded _ -> []
-        | Fuaran.Core.Ref name -> [ name ]
-
-    /// The by-reference source names one pipeline stage reads besides the table
-    /// it is handed: the evaluator package's own reading of the tables a step
-    /// reads (`Transform.sourcesOf`, total over its steps), so a stage whose
-    /// second source went unread here — a name reaching the host that neither
-    /// the allow-list nor the demanded projection could see — cannot arise from
-    /// a step this repository has not heard of.
-    let internal refsOfTransform (transform: Fuaran.Compute.Transform) : string list =
-        Fuaran.Compute.Transform.sourcesOf transform |> List.collect refsOfSource
-
-    /// The effect's named arguments, as `argument, value` pairs.
-    ///
-    /// Derived from the effect VALUE, so an allow-list is checked against what
-    /// the effect will actually carry rather than against a description of it.
-    /// An argument may appear more than once — a query reading three sources
-    /// yields three `source` pairs — and an allow-list must admit every one of
-    /// them, because a pipeline that reaches one off-list table has reached it.
-    let arguments
-        (ops: Fuaran.Program.Bounded.StateWitness<'Node, 'Op>)
-        (effect: ServerEffect<'Op>)
-        : (string * string) list =
-        match effect with
-        // A host call's top-level string AND number members (Phase 1982,
-        // Phase 3031), on the one reading every placement shares (Phase 2440).
-        // A member no clause can read is not a reach; `check` reads it.
-        | ServerEffect.HostCall(_, args, _) -> (Fuaran.Program.Bounded.ArgumentPolicy.ofObject args).Values
-        | ServerEffect.Notify(channel, _) -> [ ChannelArgument, channel ]
-        // A finding's code and severity (Phase 2195, D45): the two tokens the
-        // host's vocabulary types, so an allow-list on each is how a host
-        // declares which codes and severities it has — and the demanded
-        // projection reads them here, as it reads every arm's reach. The
-        // message is payload, bounded by a ceiling, never by a list.
-        | ServerEffect.Report finding -> [ Finding.CodeMember, finding.Code; Finding.SeverityMember, finding.Severity ]
-        | ServerEffect.RunQuery(_, source, pipeline) ->
-            (refsOfSource source @ (pipeline |> List.collect refsOfTransform))
-            |> List.map (fun name -> SourceArgument, name)
-        // Every op's reach, in op order: an arm carrying three writes yields
-        // three `path` pairs, and an allow-list must admit every one of them,
-        // because a sequence that reaches one off-list path has reached it.
-        | ServerEffect.ApplyOps opList
-        | ServerEffect.EmitPatch opList -> opList |> List.collect (reachOfOp ops)
-
-    /// The size of the effect's declarative payload, in bytes of its canonical
-    /// encoding — the same bytes the wire carries, so a ceiling a deployer reads
-    /// bounds the thing they would meet rather than an in-memory estimate of it.
-    /// Zero for the arms that carry no such payload; see the module header.
-    let payloadBytes (ops: Fuaran.Program.Bounded.StateWitness<'Node, 'Op>) (effect: ServerEffect<'Op>) : int =
-        let sizeOf (value: Fuaran.Core.JVal) =
-            System.Text.Encoding.UTF8.GetByteCount(Fuaran.Program.Bounded.ProgramWire.render value)
-
-        match effect with
-        | ServerEffect.HostCall(_, args, _) -> sizeOf args
-        | ServerEffect.Notify(_, payload) -> sizeOf payload
-        // The message, as the string the wire carries it as.
-        | ServerEffect.Report finding -> sizeOf (Fuaran.Core.JStr finding.Message)
-        // The ops' canonical bytes, summed — the same encoder that splices
-        // them into the handler's wire form (K6), so the ceiling bounds the
-        // bytes a handler document carries rather than an in-memory estimate.
-        | ServerEffect.ApplyOps opList
-        | ServerEffect.EmitPatch opList ->
-            opList
-            |> List.sumBy (fun op -> System.Text.Encoding.UTF8.GetByteCount(ops.Stream.Encode op))
-        | ServerEffect.RunQuery _ -> 0
-
-    /// Check an effect against the argument policy its capability declares:
-    /// the effect read into `Fuaran.Program.Bounded.ArgumentPolicy`'s inputs —
-    /// its `arguments` and its `payloadBytes` — and decided there, with the
-    /// registry's limiter judging any windowed clause (Phase 2440, D59: the
-    /// check lives beside its clauses, so this placement and a leaf-gating
-    /// witness call ONE check). Every stateless clause in declaration order,
-    /// the FIRST that refuses reported, then the windowed clauses together.
-    ///
-    /// An effect whose capability the registry does not constrain passes — the
-    /// list is empty, so the fold is vacuous.
-    let check
+    /// Evaluate an admitted capability's `ServerEffect<'Op>` through Core's
+    /// context+grant `Seam` (`decideInvocation`).
+    let decideEffect
         (ops: Fuaran.Program.Bounded.StateWitness<'Node, 'Op>)
         (registry: ServerEffectRegistry)
         (effect: ServerEffect<'Op>)
-        : Result<unit, Fuaran.Program.Bounded.ServerConstraintDefect> =
-        let capability = ServerEffect.capability effect
-
-        // A host call's object read whole, so a member no clause can read
-        // refuses the clauses that name it (Phase 3031, D103); every other
-        // arm's arguments are text already.
-        let read =
-            match effect with
-            | ServerEffect.HostCall(_, args, _) -> Fuaran.Program.Bounded.ArgumentPolicy.ofObject args
-            | _ -> Fuaran.Program.Bounded.ArgumentPolicy.ofPairs (arguments ops effect)
-
-        Fuaran.Program.Bounded.ArgumentPolicy.check
-            registry.Limiter
-            capability
-            (ServerEffectRegistry.constraintsFor capability registry)
-            read
-            (payloadBytes ops effect)
-
-// ============================================================================
-//  WINDOWED LIMITS (Phase 2260, D52): the one decision the gate takes from a
-//  STATE. A count per window, a quantity per window and a dwell, judged
-//  against a clock reading and the capability's counters; the model is
-//  `proofs/EffectGate.fst`'s `decide`, and this is it clause for clause.
-// ============================================================================
-
-module WindowCounter =
-
-    /// A capability never admitted.
-    let fresh: WindowCounter =
-        { Since = 0L
-          Count = 0
-          QuantitySince = 0L
-          Quantity = 0L
-          Last = None }
-
-    /// The store key a capability's counters live under: the host-reserved
-    /// prefix the state witness declares (K5), so no program can write it,
-    /// then `limit/` and the capability. Read at entry, written after the run.
-    let key (reservedPrefix: string) (capability: string) : string = reservedPrefix + "limit/" + capability
-
-    /// An instant as the wire carries it: canonical decimal text, because the
-    /// wire's integer is 32-bit and a clock reading is not.
-    let private instant (value: int64) : Fuaran.Core.JVal = Fuaran.Core.JStr(string value)
-
-    let private readInstant (value: Fuaran.Core.JVal) : Result<int64, string> =
-        match value with
-        | Fuaran.Core.JStr text ->
-            match Fuaran.Program.Bounded.ArgumentPolicy.integerOf text with
-            | Some n -> Ok n
-            | None -> Error "window-counter-malformed"
-        | _ -> Error "window-counter-malformed"
-
-    /// The counter as the store and the journal carry it.
-    let encode (counter: WindowCounter) : Fuaran.Core.JVal =
-        Fuaran.Core.JObj
-            [ "since", instant counter.Since
-              "count", Fuaran.Core.JInt counter.Count
-              "quantitySince", instant counter.QuantitySince
-              "quantity", instant counter.Quantity
-              "last",
-              (match counter.Last with
-               | Some last -> instant last
-               | None -> Fuaran.Core.JObj []) ]
-
-    /// The inverse. A value that is not a counter is refused, never read as a
-    /// fresh one: a store that holds something else under the reserved key is
-    /// a store the gate must not read a spent cap off as unspent.
-    let decode (value: Fuaran.Core.JVal) : Result<WindowCounter, string> =
-        match value with
-        | Fuaran.Core.JObj members ->
-            let field name =
-                members |> List.tryFind (fun (k, _) -> k = name) |> Option.map snd
-
-            match field "since", field "count", field "quantitySince", field "quantity", field "last" with
-            | Some since, Some(Fuaran.Core.JInt count), Some quantitySince, Some quantity, Some last when count >= 0 ->
-                readInstant since
-                |> Result.bind (fun since ->
-                    readInstant quantitySince
-                    |> Result.bind (fun quantitySince ->
-                        readInstant quantity
-                        |> Result.bind (fun quantity ->
-                            if quantity < 0L then
-                                Error "window-counter-malformed"
-                            else
-                                (match last with
-                                 | Fuaran.Core.JObj [] -> Ok None
-                                 | other -> readInstant other |> Result.map Some)
-                                |> Result.map (fun last ->
-                                    { Since = since
-                                      Count = count
-                                      QuantitySince = quantitySince
-                                      Quantity = quantity
-                                      Last = last }))))
-            | _ -> Error "window-counter-malformed"
-        | _ -> Error "window-counter-malformed"
-
-module WindowedLimits =
-
-    let private i128 (x: int64) : System.Int128 = System.Int128.op_Implicit x
-
-    /// Saturating `int64` addition: refuses wrap-around past either end of the
-    /// 64-bit signed range.
-    let private saturatingAdd64 (a: int64) (b: int64) : int64 =
-        let total = i128 a + i128 b
-
-        if total > i128 System.Int64.MaxValue then
-            System.Int64.MaxValue
-        elif total < i128 System.Int64.MinValue then
-            System.Int64.MinValue
-        else
-            int64 total
-
-    /// A window that began at `since` is still OPEN at `now`. Fixed windows,
-    /// anchored at the first admission: the window does not slide, and it
-    /// rolls over the instant `now - since` reaches the declared length. A
-    /// clock that ran backwards reads as "still inside", the conservative
-    /// side. Evaluated in `Int128` so extreme timestamps never wrap. Model: `within`.
-    let private within (since: int64) (window: int) (now: int64) : bool =
-        i128 now - i128 since < i128 (int64 window)
-
-    /// The count window as the decision sees it: the open one, or a fresh one
-    /// beginning now. Model: `count_window`.
-    let private countWindow (counter: WindowCounter) (window: int) (now: int64) : int64 * int =
-        if counter.Count > 0 && within counter.Since window now then
-            counter.Since, counter.Count
-        else
-            now, 0
-
-    /// The quantity window, on the same terms. Model: `quantity_window`.
-    let private quantityWindow (counter: WindowCounter) (window: int) (now: int64) : int64 * int64 =
-        if counter.Quantity > 0L && within counter.QuantitySince window now then
-            counter.QuantitySince, counter.Quantity
-        else
-            now, 0L
-
-    /// **ONE decision for one effect** — in the fixed order dwell, count,
-    /// quantity: the first clause that refuses names the refusal, and only
-    /// when every clause admits does the counter move, by one admission, by
-    /// `quantity`, to `now`. Pure, so a replay that re-reads the same clock
-    /// and counter decides the same; the durable interpreter serves the
-    /// recorded decision rather than trusting even that. Exact wider-width
-    /// comparisons and saturating updates ensure arithmetic never wraps to
-    /// admit past a cap. Model: `decide`.
-    let decide
-        (limit: Fuaran.Program.Bounded.WindowedLimit)
-        (now: int64)
-        (quantity: int64)
-        (counter: WindowCounter)
-        : WindowDecision =
-        let dwellAdmits =
-            match limit.Dwell, counter.Last with
-            | Some dwell, Some last -> i128 now - i128 last >= i128 (int64 dwell)
-            | _ -> true
-
-        let since, count =
-            match limit.Count with
-            | Some(_, window) -> countWindow counter window now
-            | None -> now, 0
-
-        let quantitySince, sum =
-            match limit.Quantity with
-            | Some(_, _, window) -> quantityWindow counter window now
-            | None -> now, 0L
-
-        match limit.Dwell, limit.Count, limit.Quantity with
-        | Some dwell, _, _ when not dwellAdmits ->
-            WindowDecision.Refused(Fuaran.Program.Bounded.ServerConstraintDefect.WithinDwell dwell)
-        | _, Some(cap, window), _ when int64 count + 1L > int64 cap ->
-            WindowDecision.Refused(Fuaran.Program.Bounded.ServerConstraintDefect.OverWindow(cap, window))
-        | _, _, Some(argument, cap, window) when i128 sum + i128 quantity > i128 (int64 cap) ->
-            WindowDecision.Refused(Fuaran.Program.Bounded.ServerConstraintDefect.OverQuantity(argument, cap, window))
-        | _ ->
-            WindowDecision.Admitted
-                { Since = since
-                  Count =
-                    if count = System.Int32.MaxValue then
-                        System.Int32.MaxValue
-                    else
-                        count + 1
-                  QuantitySince = quantitySince
-                  Quantity = saturatingAdd64 sum quantity
-                  Last = Some now }
+        : Result<unit, string> =
+        decideInvocation registry (ServerEffectInvocation.ofEffect ops effect)
 
 // ============================================================================
 //  A performed write's RECEIPT is the performer's RETURN VALUE, typed (Phase

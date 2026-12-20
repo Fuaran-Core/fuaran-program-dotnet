@@ -808,7 +808,7 @@ module HandlerWire =
     // the ops beneath a flow op are outlined beneath it rather than folded
     // into its line, and no second reading of a reach is written.
     let private ownReach (state: StateWitness<'Node, 'Op>) (op: 'Op) : (string * string) list =
-        ServerArgumentPolicy.reachOfOp { state with View = OpView.edits } op
+        ServerEffectInvocation.reachOfOp { state with View = OpView.edits } op
 
     /// A handler's OUTLINE: each stage, each op walked through the state
     /// witness's `View` — a branch with its condition, both arms and its exit
@@ -859,7 +859,7 @@ module HandlerWire =
                 // reach shown for the elements is that of every substituted op.
                 let lowered =
                     StateWitness.lowered state elements placeholder body
-                    |> List.collect (ServerArgumentPolicy.reachOfOp state)
+                    |> List.collect (ServerEffectInvocation.reachOfOp state)
 
                 OutlineStep.Each(
                     OutlineCollection.Literal(elements, lowered),
@@ -898,7 +898,7 @@ module HandlerWire =
                         match effect with
                         | ServerEffect.ApplyOps _
                         | ServerEffect.EmitPatch _ -> []
-                        | _ -> ServerArgumentPolicy.arguments state effect
+                        | _ -> ServerEffectInvocation.arguments state effect
                       Ops = ops |> List.map step }
 
         { Name = handler.Name

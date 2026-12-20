@@ -21,6 +21,7 @@ module Fuaran.Program.Tests.VerbWitnessTests
 open Expecto
 open Fuaran.Core
 open Fuaran.Compute
+open Fuaran.Policy
 open Fuaran.Program.Bounded
 open Fuaran.Program.Server
 open Fuaran.Program.Tests.VerbDomain
@@ -38,11 +39,11 @@ let private archive: VerbHandler = Handlers.archive
 /// else — the destination CLASS bound beside the named target (W4).
 let private registry: ServerEffectRegistry =
     ServerEffectRegistry.permissive ServerEffectRegistry.denyAll
-    |> ServerEffectRegistry.constrain
+    |> PolicyHost.constrain
         "ApplyOps"
-        [ ServerConstraintClause.AllowList("path", [ "notes/x.md"; "notes/archive/x.md" ])
-          ServerConstraintClause.AllowList("target", [ "origin" ])
-          ServerConstraintClause.AllowList(ServerArgumentPolicy.DestinationArgument, [ "local"; "origin" ]) ]
+        [ PolicyClause.AllowList("path", [ "notes/x.md"; "notes/archive/x.md" ])
+          PolicyClause.AllowList("target", [ "origin" ])
+          PolicyClause.AllowList(ServerEffectInvocation.DestinationArgument, [ "local"; "origin" ]) ]
 
 let private seeded () =
     let world = World()
@@ -89,12 +90,12 @@ let private runPerforming (world: World) (performance: OpPerformance<FileMap, Fi
 /// body may run, and an over-bound repeat is refused before anything performs.
 let private flowRegistry: ServerEffectRegistry =
     ServerEffectRegistry.permissive ServerEffectRegistry.denyAll
-    |> ServerEffectRegistry.constrain
+    |> PolicyHost.constrain
         "ApplyOps"
-        [ ServerConstraintClause.AllowList("path", [ "notes/x.md"; "notes/archive/x.md"; "notes/created.marker" ])
-          ServerConstraintClause.AllowList("target", [ "origin" ])
-          ServerConstraintClause.AllowList(ServerArgumentPolicy.DestinationArgument, [ "local"; "origin" ])
-          ServerConstraintClause.AllowList("count", [ "1"; "2"; "3" ]) ]
+        [ PolicyClause.AllowList("path", [ "notes/x.md"; "notes/archive/x.md"; "notes/created.marker" ])
+          PolicyClause.AllowList("target", [ "origin" ])
+          PolicyClause.AllowList(ServerEffectInvocation.DestinationArgument, [ "local"; "origin" ])
+          PolicyClause.AllowList("count", [ "1"; "2"; "3" ]) ]
 
 /// The verb's two-arm construct (`VerbDomain.Handlers.migrate`).
 let private migrate: VerbHandler = Handlers.migrate
@@ -166,7 +167,7 @@ let tests =
                    + "{\"capability\":\"ApplyOps\",\"argument\":\"path\",\"name\":\"notes/archive/x.md\"},"
                    + "{\"capability\":\"ApplyOps\",\"argument\":\"path\",\"name\":\"notes/x.md\"},"
                    + "{\"capability\":\"ApplyOps\",\"argument\":\"target\",\"name\":\"origin\"}],"
-                   + "\"replay\":[],\"undo\":[],\"constraints\":[],\"closure\":{\"inside\":1,\"exits\":0,\"shareBasisPoints\":10000}}}")
+                   + "\"replay\":[],\"undo\":[],\"policies\":[],\"closure\":{\"inside\":1,\"exits\":0,\"shareBasisPoints\":10000}}}")
                   "the document's bytes"
 
               // And read back: the reach survives the round trip, so a reader
@@ -175,12 +176,17 @@ let tests =
               | Ok read -> Expect.equal read projection "the document reads back as the projection"
               | Error failure -> failtestf "the document does not read back: %A" failure
 
-              // The policy travels beside the reach it bounds.
-              let withPolicy = ServerDemanded.withConstraints registry projection
+              // The canonical policy document travels beside the reach it bounds.
+              let withPolicy = ServerDemanded.withPolicy registry projection
 
               Expect.equal
                   (withPolicy.Server
-                   |> Option.map (fun s -> s.Constraints |> List.map _.Capability))
+                   |> Option.map (fun s ->
+                       s.Policies
+                       |> List.collect (fun p ->
+                           match PolicyCodec.decodeDocument p with
+                           | Ok doc -> doc.Actions |> List.map _.ActionId
+                           | Error _ -> [])))
                   (Some [ "ApplyOps" ])
                   "the host's bound on the arm rides the same document"
           }
@@ -213,9 +219,9 @@ let tests =
               // spells it.
               let byClass =
                   ServerEffectRegistry.permissive ServerEffectRegistry.denyAll
-                  |> ServerEffectRegistry.constrain
+                  |> PolicyHost.constrain
                       "ApplyOps"
-                      [ ServerConstraintClause.AllowList(ServerArgumentPolicy.DestinationArgument, [ "local" ]) ]
+                      [ PolicyClause.AllowList(ServerEffectInvocation.DestinationArgument, [ "local" ]) ]
 
               let world = seeded ()
 
@@ -235,7 +241,7 @@ let tests =
                   (outcome.Diagnostics |> List.last)
                   (ServerDiagnostic.Failed(
                       "ApplyOps",
-                      "argument-not-allowed:" + ServerArgumentPolicy.DestinationArgument
+                      "argument-not-allowed:" + ServerEffectInvocation.DestinationArgument
                   ))
                   "the local write passed; the remote publish is off the class list"
           }
@@ -243,7 +249,7 @@ let tests =
           test "a ceiling on the arm measures the ops' canonical bytes" {
               let bounded =
                   ServerEffectRegistry.permissive ServerEffectRegistry.denyAll
-                  |> ServerEffectRegistry.constrain "ApplyOps" [ ServerConstraintClause.Ceiling 64 ]
+                  |> PolicyHost.constrain "ApplyOps" [ PolicyClause.ByteCeiling 64 ]
 
               let world = World()
 
@@ -797,11 +803,11 @@ let tests =
 /// publish can be retracted from, and a path the reversible verb creates.
 let private undoRegistry: ServerEffectRegistry =
     ServerEffectRegistry.permissive ServerEffectRegistry.denyAll
-    |> ServerEffectRegistry.constrain
+    |> PolicyHost.constrain
         "ApplyOps"
-        [ ServerConstraintClause.AllowList("path", [ "notes/x.md"; "notes/archive/x.md"; "notes/y.md" ])
-          ServerConstraintClause.AllowList("target", [ "origin"; "staging" ])
-          ServerConstraintClause.AllowList(ServerArgumentPolicy.DestinationArgument, [ "local"; "origin"; "staging" ]) ]
+        [ PolicyClause.AllowList("path", [ "notes/x.md"; "notes/archive/x.md"; "notes/y.md" ])
+          PolicyClause.AllowList("target", [ "origin"; "staging" ])
+          PolicyClause.AllowList(ServerEffectInvocation.DestinationArgument, [ "local"; "origin"; "staging" ]) ]
 
 /// REVERSIBLE: writes and a delete, every one with an exact inverse.
 let private rewrite: VerbHandler =
@@ -1569,13 +1575,10 @@ let private dryRun: VerbHandler =
 /// flag the dry run asks about, all local.
 let private loadRegistry: ServerEffectRegistry =
     ServerEffectRegistry.permissive ServerEffectRegistry.denyAll
-    |> ServerEffectRegistry.constrain
+    |> PolicyHost.constrain
         "ApplyOps"
-        [ ServerConstraintClause.AllowList(
-              "path",
-              [ "notes/x.md"; "notes/a.md"; "notes/b.md"; "notes/c.md"; "notes/apply.flag" ]
-          )
-          ServerConstraintClause.AllowList(ServerArgumentPolicy.DestinationArgument, [ "local" ]) ]
+        [ PolicyClause.AllowList("path", [ "notes/x.md"; "notes/a.md"; "notes/b.md"; "notes/c.md"; "notes/apply.flag" ])
+          PolicyClause.AllowList(ServerEffectInvocation.DestinationArgument, [ "local" ]) ]
 
 /// The verb whose read LOADS the world into the plan through the run's entry
 /// reader (D39): the file's content, read under the path as the read's name,
@@ -1734,10 +1737,10 @@ let loadTests =
 
               let writesOnly =
                   ServerEffectRegistry.permissive ServerEffectRegistry.denyAll
-                  |> ServerEffectRegistry.constrain
+                  |> PolicyHost.constrain
                       "ApplyOps"
-                      [ ServerConstraintClause.AllowList("path", [ "notes/a.md"; "notes/b.md"; "notes/c.md" ])
-                        ServerConstraintClause.AllowList(ServerArgumentPolicy.DestinationArgument, [ "local" ]) ]
+                      [ PolicyClause.AllowList("path", [ "notes/a.md"; "notes/b.md"; "notes/c.md" ])
+                        PolicyClause.AllowList(ServerEffectInvocation.DestinationArgument, [ "local" ]) ]
 
               let outcome =
                   Handler.runWith

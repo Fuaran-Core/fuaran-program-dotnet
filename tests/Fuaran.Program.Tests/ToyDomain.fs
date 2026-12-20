@@ -314,7 +314,7 @@ let witness: FullWitness<ToyNode, ToyAction, ToyExpr, ToyStore, ToyOp, ToyEffect
                 match op with
                 | Relabel(id, _) ->
                     { Arguments = [ "target", id ]
-                      Destination = EffectDestination.Absent }
+                      Destination = None }
           Canonical = canonical
           View = OpView.edits
           // The toy's one op is never viewed as an `Each` (Phase 1990): the
@@ -375,7 +375,7 @@ let witness: FullWitness<ToyNode, ToyAction, ToyExpr, ToyStore, ToyOp, ToyEffect
               ReservedPrefix = ReservedPrefix }
           Effect =
             { Kind = fun _ -> "Sound"
-              Destination = fun _ -> EffectDestination.Absent
+              Destination = fun _ -> None
               Encode =
                 fun effect ->
                     match effect with

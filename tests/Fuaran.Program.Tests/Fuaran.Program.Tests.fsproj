@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="SmokeTests.fs" />
+    <Compile Include="PolicyHost.fs" />
     <!-- Phase 1896: the generic core at a NON-UI witness, and the boundary test
          that keeps the core UI-free. This project references the three core
          packages and no UI-tier package, so nothing UI-typed is in its graph. -->
@@ -133,5 +134,6 @@
   <ItemGroup>
     <PackageReference Include="FSharp.Core" />
     <PackageReference Include="Expecto" />
+    <PackageReference Include="Fuaran.Policy" />
   </ItemGroup>
 </Project>

@@ -1,29 +1,18 @@
 module Fuaran.Program.Tests.ArgumentPolicyConformanceTests
 
-// ─── Argument-policy conformance, certified from the specification corpus (Phase 3203, D107) ─
+// ─── Argument-policy conformance through host-installed Fuaran.Policy (Phase 3203, D107; Phase 3080, D108) ─
 //
 // `PROGRAM_WIRE.md` §10.11 specifies the eleven-clause argument-policy
-// evaluator, its fail-closed reading of every JSON shape, `underPrefix`'s
-// refusal of `..`, empty segments and NUL, saturating `quantityOf` arithmetic,
-// fixed-window precedence and the eight log-safe refusal tokens, and carries
-// the shared vectors in `wire-fixtures/argument-policy/vectors.json`
+// behaviour, its fail-closed reading of every JSON shape, `underPrefix`'s
+// refusal of `..`, empty segments and NUL, saturating quantity arithmetic,
+// fixed-window precedence and the log-safe refusal tokens, and carries the
+// shared vectors in `wire-fixtures/argument-policy/vectors.json`
 // (`manifest.json` `policyFamilies` / `policyVectors`).
 //
-// Every assertion here is driven by `manifest.json` and `vectors.json`:
-//
-//   1. the manifest declares `argument-policy` in `policyFamilies` and indexes
-//      `argument-policy/vectors.json` with its exact SHA-256 digest and vector
-//      count, with no trailing newline or CR;
-//   2. `vectors.json` parses through `ProgramWire.parseDocument` (§2 strict
-//      JSON + §2.5 no-null discipline);
-//   3. every vector reproduces the declared admission verdict, refusal token
-//      and probed `int64` quantity through `ArgumentPolicy.check` — and, for
-//      every host-call `args` vector, identically through
-//      `ServerArgumentPolicy.check`;
-//   4. the number of vectors run equals the manifest's `count`, every one of
-//      the eleven clauses and eight refusal-token prefixes is exercised, and
-//   5. mutating an expectation (flipping admission, altering a refusal token,
-//      or shifting an expected quantity) turns the certification red.
+// Phase 3080 (P29–P31, D108) retires `Fuaran.Program`'s internal clause
+// evaluator: every vector in `argument-policy/vectors.json` is certified here
+// by installing published `Fuaran.Policy` (`0.1.0`) at Core's context+grant
+// policy-gate seam on `ServerEffectRegistry` (`PolicyHost`).
 
 open System
 open System.IO
@@ -31,6 +20,7 @@ open System.Security.Cryptography
 open System.Text
 open Expecto
 open Fuaran.Core
+open Fuaran.Policy
 open Fuaran.Program.Bounded
 open Fuaran.Program.Server
 
@@ -41,7 +31,7 @@ type private VectorInput =
 type private WindowMode =
     | Unjudgeable
     | Probe
-    | Clock of now: int64 * counter: WindowCounter
+    | Clock of now: int64 * counter: Fuaran.Policy.WindowCounter
 
 type private ExpectedOutcome =
     | Admitted of expectedQuantity: int64 option
@@ -50,7 +40,8 @@ type private ExpectedOutcome =
 type private PolicyVector =
     { Id: string
       Capability: string
-      Clauses: ServerConstraintClause list
+      Clauses: PolicyClause list
+      ClauseTags: string list
       Input: VectorInput
       Window: WindowMode
       Outcome: ExpectedOutcome }
@@ -102,57 +93,61 @@ let private reqStrings (what: string) (name: string) (value: JVal) : string list
 let private reqInt64Text (what: string) (name: string) (value: JVal) : int64 =
     let text = reqString what name value
 
-    match ArgumentPolicy.integerOf text with
+    match ProgramWire.tryParseCanonicalInt64 text with
     | Some n -> n
     | None ->
         match Int64.TryParse text with
         | true, n when string n = text -> n
         | _ -> failwithf "%s member '%s' ('%s') is not canonical int64 text" what name text
 
-let private decodeClause (where: string) (value: JVal) : ServerConstraintClause =
+let private decodeClause (where: string) (capability: string) (value: JVal) : string * PolicyClause =
     let fields = fieldsOf where value
     let kind = reqString where "clause" value
 
-    match kind with
-    | "allowList" ->
-        requireAllowed where [ "clause"; "argument"; "permitted" ] fields
-        ServerConstraintClause.AllowList(reqString where "argument" value, reqStrings where "permitted" value)
-    | "denyList" ->
-        requireAllowed where [ "clause"; "argument"; "refused" ] fields
-        ServerConstraintClause.DenyList(reqString where "argument" value, reqStrings where "refused" value)
-    | "ceiling" ->
-        requireAllowed where [ "clause"; "bytes" ] fields
-        ServerConstraintClause.Ceiling(reqInt where "bytes" value)
-    | "label" ->
-        requireAllowed where [ "clause"; "label" ] fields
-        ServerConstraintClause.Label(reqString where "label" value)
-    | "atMost" ->
-        requireAllowed where [ "clause"; "argument"; "limit" ] fields
-        ServerConstraintClause.AtMost(reqString where "argument" value, reqInt where "limit" value)
-    | "atLeast" ->
-        requireAllowed where [ "clause"; "argument"; "limit" ] fields
-        ServerConstraintClause.AtLeast(reqString where "argument" value, reqInt where "limit" value)
-    | "required" ->
-        requireAllowed where [ "clause"; "argument" ] fields
-        ServerConstraintClause.Required(reqString where "argument" value)
-    | "allowPrefix" ->
-        requireAllowed where [ "clause"; "argument"; "prefixes" ] fields
-        ServerConstraintClause.AllowPrefix(reqString where "argument" value, reqStrings where "prefixes" value)
-    | "perWindow" ->
-        requireAllowed where [ "clause"; "count"; "window" ] fields
-        ServerConstraintClause.PerWindow(reqInt where "count" value, reqInt where "window" value)
-    | "quantityPerWindow" ->
-        requireAllowed where [ "clause"; "argument"; "quantity"; "window" ] fields
+    let clause =
+        match kind with
+        | "allowList" ->
+            requireAllowed where [ "clause"; "argument"; "permitted" ] fields
+            PolicyClause.AllowList(reqString where "argument" value, reqStrings where "permitted" value)
+        | "denyList" ->
+            requireAllowed where [ "clause"; "argument"; "refused" ] fields
+            PolicyClause.DenyList(reqString where "argument" value, reqStrings where "refused" value)
+        | "ceiling" ->
+            requireAllowed where [ "clause"; "bytes" ] fields
+            PolicyClause.ByteCeiling(reqInt where "bytes" value)
+        | "label" ->
+            requireAllowed where [ "clause"; "label" ] fields
+            PolicyClause.Label(reqString where "label" value)
+        | "atMost" ->
+            requireAllowed where [ "clause"; "argument"; "limit" ] fields
+            PolicyClause.AtMost(reqString where "argument" value, int64 (reqInt where "limit" value))
+        | "atLeast" ->
+            requireAllowed where [ "clause"; "argument"; "limit" ] fields
+            PolicyClause.AtLeast(reqString where "argument" value, int64 (reqInt where "limit" value))
+        | "required" ->
+            requireAllowed where [ "clause"; "argument" ] fields
+            PolicyClause.Required(reqString where "argument" value)
+        | "allowPrefix" ->
+            requireAllowed where [ "clause"; "argument"; "prefixes" ] fields
+            PolicyClause.AllowPrefix(reqString where "argument" value, reqStrings where "prefixes" value)
+        | "perWindow" ->
+            requireAllowed where [ "clause"; "count"; "window" ] fields
+            PolicyClause.CountPerWindow(capability, reqInt where "count" value, reqInt where "window" value)
+        | "quantityPerWindow" ->
+            requireAllowed where [ "clause"; "argument"; "quantity"; "window" ] fields
 
-        ServerConstraintClause.QuantityPerWindow(
-            reqString where "argument" value,
-            reqInt where "quantity" value,
-            reqInt where "window" value
-        )
-    | "dwell" ->
-        requireAllowed where [ "clause"; "window" ] fields
-        ServerConstraintClause.Dwell(reqInt where "window" value)
-    | other -> failwithf "%s names unknown clause '%s'" where other
+            PolicyClause.QuantityPerWindow(
+                capability,
+                reqString where "argument" value,
+                int64 (reqInt where "quantity" value),
+                reqInt where "window" value
+            )
+        | "dwell" ->
+            requireAllowed where [ "clause"; "window" ] fields
+            PolicyClause.MinDwell(capability, reqInt where "window" value)
+        | other -> failwithf "%s names unknown clause '%s'" where other
+
+    kind, clause
 
 let private decodeWindow (where: string) (value: JVal option) : WindowMode =
     match value with
@@ -182,12 +177,12 @@ let private decodeWindow (where: string) (value: JVal option) : WindowMode =
                 | None -> None
                 | Some _ -> Some(reqInt64Text cWhere "last" counterVal)
 
-            let counter: WindowCounter =
+            let counter: Fuaran.Policy.WindowCounter =
                 { Since = reqInt64Text cWhere "since" counterVal
                   Count = reqInt cWhere "count" counterVal
                   QuantitySince = reqInt64Text cWhere "quantitySince" counterVal
                   Quantity = reqInt64Text cWhere "quantity" counterVal
-                  Last = last }
+                  LastAt = last }
 
             WindowMode.Clock(now, counter)
         | other -> failwithf "%s.window names unknown mode '%s'" where other
@@ -219,9 +214,11 @@ let private decodeVector (value: JVal) : PolicyVector =
     if String.IsNullOrEmpty capability then
         failwithf "%s has empty capability" where
 
-    let clauses =
+    let decodedClauses =
         match ProgramWire.tryMember "clauses" value with
-        | Some(JArr items) -> items |> List.mapi (fun i item -> decodeClause $"{where}.clauses[{i}]" item)
+        | Some(JArr items) ->
+            items
+            |> List.mapi (fun i item -> decodeClause $"{where}.clauses[{i}]" capability item)
         | _ -> failwithf "%s has no clauses array" where
 
     let input =
@@ -246,7 +243,8 @@ let private decodeVector (value: JVal) : PolicyVector =
 
     { Id = id
       Capability = capability
-      Clauses = clauses
+      Clauses = decodedClauses |> List.map snd
+      ClauseTags = decodedClauses |> List.map fst
       Input = input
       Window = window
       Outcome = outcome }
@@ -318,38 +316,52 @@ let private loadCorpus () : ManifestPolicyEntry * byte array * PolicyVector list
 
 let private corpus = lazy (loadCorpus ())
 
-/// Evaluate one vector against `ArgumentPolicy.check` (and, for host-call
-/// `args` vectors, verify `ServerArgumentPolicy.check` produces the identical
-/// result), returning `Ok ()` when every expectation matches and `Error why`
-/// on any divergence so the go-red probe can test this function directly.
+let private buildStatePort (window: WindowMode) : ServerGateStatePort =
+    match window with
+    | WindowMode.Unjudgeable -> ServerGateStatePort.unjudgeable
+    | WindowMode.Probe -> fun _ validate _ -> validate None
+    | WindowMode.Clock(now, counter) ->
+        let encoded = Some(PolicyHost.CounterCodec.encode counter)
+
+        fun _ validate step ->
+            match validate encoded with
+            | Error e -> Error e
+            | Ok() -> step now encoded |> Result.map ignore
+
+/// Evaluate one vector strictly through `Fuaran.Policy` (`0.1.0`) installed on
+/// `ServerEffectRegistry` (`PolicyHost.installClausesMapObserved` +
+/// `ServerEffectRegistry.decideInvocation`, and `ServerEffectRegistry.decideEffect`
+/// for every host-call `args` vector).
 let private certify (vector: PolicyVector) : Result<unit, string> =
-    let mutable probeSeen: (string * WindowedLimit * int64) option = None
+    let mutable probeSeen: (string * PolicyHost.FoldedWindow * int64) option = None
 
-    let limiter: WindowedLimiter =
-        match vector.Window with
-        | WindowMode.Unjudgeable -> WindowedLimiter.unjudgeable
-        | WindowMode.Probe ->
-            fun capability limit quantity ->
-                probeSeen <- Some(capability, limit, quantity)
-                Ok()
-        | WindowMode.Clock(now, counter) ->
-            fun _ limit quantity ->
-                match WindowedLimits.decide limit now quantity counter with
-                | WindowDecision.Admitted _ -> Ok()
-                | WindowDecision.Refused defect -> Error defect
+    let registry =
+        ServerEffectRegistry.denyAll
+        |> ServerEffectRegistry.permissive
+        |> PolicyHost.installClausesMapObserved
+            (fun (cap, win, qty) -> probeSeen <- Some(cap, win, qty))
+            (Map.ofList [ vector.Capability, vector.Clauses ])
+        |> ServerEffectRegistry.withStatePort (buildStatePort vector.Window)
 
-    let arguments, payloadBytes =
+    let inv: ServerEffectInvocation =
         match vector.Input with
-        | VectorInput.HostArgs args -> ArgumentPolicy.ofObject args, Encoding.UTF8.GetByteCount(ProgramWire.render args)
-        | VectorInput.TextPairs pairs -> ArgumentPolicy.ofPairs pairs, 0
+        | VectorInput.HostArgs args ->
+            { Capability = vector.Capability
+              Arguments = ServerEffectInvocation.normalizeHostArguments args
+              IsHostObject = true
+              Pairs = []
+              PayloadBytes = Encoding.UTF8.GetByteCount(ProgramWire.render args) }
+        | VectorInput.TextPairs pairs ->
+            { Capability = vector.Capability
+              Arguments = JObj []
+              IsHostObject = false
+              Pairs = pairs
+              PayloadBytes = 0 }
 
-    let direct =
-        ArgumentPolicy.check limiter vector.Capability vector.Clauses arguments payloadBytes
-        |> Result.mapError ArgumentPolicy.describe
+    let direct = ServerEffectRegistry.decideInvocation registry inv
 
-    // Every host-call vector is also run through `ServerArgumentPolicy.check`
-    // over a registry carrying the same clauses and limiter, pinning the server
-    // placement's wrapper to the bounded check on the corpus itself.
+    // Every host-call vector is also run through `ServerEffectRegistry.decideEffect`
+    // on a real `ServerEffect.HostCall(fnName, args, None)`.
     let serverMatches =
         match vector.Input with
         | VectorInput.TextPairs _ -> Ok()
@@ -362,28 +374,31 @@ let private certify (vector: PolicyVector) : Result<unit, string> =
 
             let hostCap = "host:" + fnName
 
-            let registry =
-                { ServerEffectRegistry.permissive ServerEffectRegistry.denyAll with
-                    Limiter =
-                        match vector.Window with
-                        | WindowMode.Unjudgeable -> WindowedLimiter.unjudgeable
-                        | WindowMode.Probe -> fun _ _ _ -> Ok()
-                        | WindowMode.Clock(now, counter) ->
-                            fun _ limit quantity ->
-                                match WindowedLimits.decide limit now quantity counter with
-                                | WindowDecision.Admitted _ -> Ok()
-                                | WindowDecision.Refused defect -> Error defect }
-                |> ServerEffectRegistry.constrain hostCap vector.Clauses
+            let hostClauses =
+                vector.Clauses
+                |> List.map (function
+                    | PolicyClause.CountPerWindow(_, c, w) -> PolicyClause.CountPerWindow(hostCap, c, w)
+                    | PolicyClause.QuantityPerWindow(_, a, q, w) -> PolicyClause.QuantityPerWindow(hostCap, a, q, w)
+                    | PolicyClause.MinDwell(_, d) -> PolicyClause.MinDwell(hostCap, d)
+                    | other -> other)
+
+            let hostRegistry =
+                ServerEffectRegistry.denyAll
+                |> ServerEffectRegistry.permissive
+                |> PolicyHost.constrain hostCap hostClauses
+                |> ServerEffectRegistry.withStatePort (buildStatePort vector.Window)
 
             let viaServer =
-                ServerArgumentPolicy.check ToyDomain.witness.State registry (ServerEffect.HostCall(fnName, args, None))
-                |> Result.mapError ArgumentPolicy.describe
+                ServerEffectRegistry.decideEffect
+                    ToyDomain.witness.State
+                    hostRegistry
+                    (ServerEffect.HostCall(fnName, args, None))
 
             if viaServer = direct then
                 Ok()
             else
                 Error
-                    $"ServerArgumentPolicy.check answered %A{viaServer} while ArgumentPolicy.check answered %A{direct}"
+                    $"ServerEffectRegistry.decideEffect answered %A{viaServer} while decideInvocation answered %A{direct}"
 
     match serverMatches with
     | Error e -> Error e
@@ -393,37 +408,23 @@ let private certify (vector: PolicyVector) : Result<unit, string> =
             match vector.Window, expectedQty, probeSeen with
             | WindowMode.Probe, Some want, Some(seenCap, _, got) ->
                 if seenCap <> vector.Capability then
-                    Error $"probe limiter saw capability '%s{seenCap}', expected '%s{vector.Capability}'"
+                    Error $"probe state-port saw capability '%s{seenCap}', expected '%s{vector.Capability}'"
                 elif got <> want then
-                    Error $"probe limiter saw quantity %d{got}, expected %d{want}"
+                    Error $"probe state-port saw quantity %d{got}, expected %d{want}"
                 else
                     Ok()
             | WindowMode.Probe, Some want, None ->
-                Error $"expected probe quantity %d{want}, but the limiter was not asked"
+                Error $"expected probe quantity %d{want}, but the state-port was not asked"
             | _ -> Ok()
         | ExpectedOutcome.Admitted _, Error token -> Error $"expected admission, got refusal '%s{token}'"
         | ExpectedOutcome.Refused want, Error got ->
             if got <> want then
                 Error $"expected refusal '%s{want}', got '%s{got}'"
             elif vector.Window = WindowMode.Probe && probeSeen.IsSome then
-                Error $"refused with '%s{got}', yet the probe limiter was still asked (%A{probeSeen})"
+                Error $"refused with '%s{got}', yet the probe state-port was still asked (%A{probeSeen})"
             else
                 Ok()
         | ExpectedOutcome.Refused want, Ok() -> Error $"expected refusal '%s{want}', got admission"
-
-let private clauseTag (clause: ServerConstraintClause) : string =
-    match clause with
-    | ServerConstraintClause.AllowList _ -> "allowList"
-    | ServerConstraintClause.Ceiling _ -> "ceiling"
-    | ServerConstraintClause.Label _ -> "label"
-    | ServerConstraintClause.DenyList _ -> "denyList"
-    | ServerConstraintClause.AtMost _ -> "atMost"
-    | ServerConstraintClause.PerWindow _ -> "perWindow"
-    | ServerConstraintClause.QuantityPerWindow _ -> "quantityPerWindow"
-    | ServerConstraintClause.Dwell _ -> "dwell"
-    | ServerConstraintClause.AtLeast _ -> "atLeast"
-    | ServerConstraintClause.Required _ -> "required"
-    | ServerConstraintClause.AllowPrefix _ -> "allowPrefix"
 
 [<Tests>]
 let tests =
@@ -460,8 +461,7 @@ let tests =
           }
 
           test "the vector family exercises every one of §10.11's eleven clauses and eight refusal tokens" {
-              let seenClauses =
-                  vectors |> List.collect (fun v -> v.Clauses |> List.map clauseTag) |> Set.ofList
+              let seenClauses = vectors |> List.collect _.ClauseTags |> Set.ofList
 
               let allClauses =
                   Set.ofList
@@ -550,5 +550,5 @@ let tests =
           } ]
 
     testList
-        "ArgumentPolicy conformance against wire-fixtures/argument-policy/vectors.json (Phase 3203)"
+        "ArgumentPolicy conformance against wire-fixtures/argument-policy/vectors.json via Fuaran.Policy (Phase 3203, Phase 3080)"
         (invariants @ perVector)

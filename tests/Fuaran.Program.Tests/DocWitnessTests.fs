@@ -16,6 +16,7 @@ module Fuaran.Program.Tests.DocWitnessTests
 open Expecto
 open Fuaran.Core
 open Fuaran.Compute
+open Fuaran.Policy
 open Fuaran.Program.Bounded
 open Fuaran.Program.Server
 open Fuaran.Program.Tests.DocDomain
@@ -67,9 +68,9 @@ let private rewrite =
 /// nothing beyond it.
 let private registry: ServerEffectRegistry =
     ServerEffectRegistry.permissive ServerEffectRegistry.denyAll
-    |> ServerEffectRegistry.constrain
+    |> PolicyHost.constrain
         "ApplyOps"
-        [ ServerConstraintClause.AllowList(ServerArgumentPolicy.DestinationArgument, [ "local" ]) ]
+        [ PolicyClause.AllowList(ServerEffectInvocation.DestinationArgument, [ "local" ]) ]
 
 let private run (sink: Sink) (handler: DocHandler) (doc: Document) : HandlerOutcome<Document, unit, DocStep, Nothing> =
     Handler.runWith

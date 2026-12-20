@@ -92,12 +92,10 @@ module ServerDemanded =
           // The undo posture (Phase 1977) is joined after this walk on exactly
           // the replay posture's terms, by `Undo.withPostures`.
           Undo = []
-          // The declared argument policy is joined AFTER this walk too, and for
-          // a different reason from the replay posture's: it is not a fact about
-          // the handlers at all. It is what the HOST wrote down, so it enters
-          // the document from the registry rather than from the registration —
-          // see `withConstraints`.
-          Constraints = [] }
+          // The host's canonical policy documents are joined AFTER this walk
+          // too: they are what the HOST attached to the registry rather than a
+          // fact about the handlers — see `withPolicy`.
+          Policies = [] }
 
     /// The projection a server walk starts from: nothing demanded, but a server
     /// tier PRESENT. Seeding with it is what makes "a walk ran and found
@@ -120,8 +118,8 @@ module ServerDemanded =
     /// be two enumerations of one vocabulary. The no-wildcard forward coupling
     /// this file used to carry moved with the function; its note is there.
     let private refsOfQuery (source: Fuaran.Core.DataSource) (pipeline: Fuaran.Compute.Transform list) : string list =
-        ServerArgumentPolicy.refsOfSource source
-        @ (pipeline |> List.collect ServerArgumentPolicy.refsOfTransform)
+        ServerEffectInvocation.refsOfSource source
+        @ (pipeline |> List.collect ServerEffectInvocation.refsOfTransform)
 
     /// What one server effect demands.
     ///
@@ -188,7 +186,7 @@ module ServerDemanded =
                     Effects = [ kind ]
                     Capabilities = [ capability ]
                     Reach =
-                        ServerArgumentPolicy.arguments state effect
+                        ServerEffectInvocation.arguments state effect
                         |> List.map (fun (argument, name) ->
                             { Capability = capability
                               Argument = argument
@@ -219,7 +217,7 @@ module ServerDemanded =
                       Capabilities = [ capability ]
                       Reach =
                           ops
-                          |> List.collect (ServerArgumentPolicy.reachOfOp state)
+                          |> List.collect (ServerEffectInvocation.reachOfOp state)
                           |> List.map (fun (argument, name) ->
                               { Capability = capability
                                 Argument = argument
@@ -454,58 +452,24 @@ module ServerDemanded =
         |> List.distinct
         |> List.sort
 
-    /// Join a registry's declared argument policy onto a projection's server
-    /// tier — the clauses for the capabilities that tier demands, and no others.
+    /// Join a registry's opaque canonical policy documents onto a projection's
+    /// server tier (`Demanded.Version = 17`, Phase 3080, DECISIONS.md D108).
     ///
-    /// A projection with NO server tier is returned unchanged, on exactly the
-    /// reasoning the replay join gives: `None` means no server walk was
-    /// performed, and attaching a host's policy would turn "not asked" into
-    /// "asked". Use `ofTreeHandlersAndRegistry` below, which walks and joins
-    /// together and so cannot reach that state.
-    ///
-    /// A capability the registry does not constrain contributes NOTHING — not an
-    /// empty clause list. The document then says "unconstrained" by silence,
-    /// which is the same thing the registry says by absence, rather than by an
-    /// empty record a reader would have to know how to interpret.
-    ///
-    /// Every clause is carried as the host declared it, whatever its kind: a
-    /// deny-list beside an allow-list on one argument (Phase 1975) reaches the
-    /// document as two clauses, so a deployer reads the lock and the writable
-    /// set the gate enforces rather than one list computed from them.
-    let withConstraints (registry: ServerEffectRegistry) (projection: DemandedProjection) : DemandedProjection =
+    /// A projection with NO server tier is returned unchanged: `None` means no
+    /// server walk was performed, and attaching a host's policy would turn "not
+    /// asked" into "asked".
+    let withPolicy (registry: ServerEffectRegistry) (projection: DemandedProjection) : DemandedProjection =
         match projection.Server with
         | None -> projection
         | Some server ->
-            let declared =
-                demandedCapabilities server
-                |> List.choose (fun capability ->
-                    match ServerEffectRegistry.constraintsFor capability registry with
-                    | [] -> None
-                    | clauses ->
-                        Some
-                            { Capability = capability
-                              Clauses = clauses })
-
             Demanded.withServer
                 { server with
-                    Constraints = server.Constraints @ declared }
+                    Policies = server.Policies @ registry.Policies }
                 projection
 
     /// **The one call for a constrained host**: the two-tier document for a tree
-    /// and the handler registration behind it, with the registry's declared
-    /// argument policy joined on.
-    ///
-    /// Separate from `ofTreeAndHandlers` rather than replacing it, because the
-    /// two answer different questions and a host that wired no policy should not
-    /// have to pass a registry to ask the first. It composes on the outside,
-    /// which is what lets the replay join compose with it in either order — both
-    /// write disjoint members of the same tier.
-    ///
-    /// The registry's declared QUANTITIES price every effect stage here (Phase
-    /// 2438, D58), so the document carries money, egress and heater-minutes
-    /// spent through effects beside what the leaves spend, and a host's
-    /// ceiling refuses an over-ceiling program before its first stage. This is
-    /// the walk `ServerSession.initStrict` checks.
+    /// and the handler registration behind it, with the registry's opaque
+    /// canonical policy documents and declared quantities joined on.
     let ofTreeHandlersAndRegistry
         (witness: FullWitness<'Node, 'Action, 'Expr, 'Store, 'Op, 'Effect>)
         (registry: ServerEffectRegistry)
@@ -517,7 +481,7 @@ module ServerDemanded =
             witness
             handlers
             root
-        |> withConstraints registry
+        |> withPolicy registry
 
     // ─── the signed envelope, at this placement ──────────────────────────────
 

@@ -24,8 +24,10 @@ module Fuaran.Program.Bench.Program
 
 open System.Diagnostics
 open Fuaran.Core
+open Fuaran.Policy
 open Fuaran.Program.Bounded
 open Fuaran.Program.Server
+open Fuaran.Program.Tests
 open Fuaran.Program.Tests.ToyDomain
 
 type private Settings =
@@ -166,7 +168,7 @@ let private audit: Handler<ToyAction, ToyOp> =
     { Name = "audit"
       Stages = [ Effect(ServerEffect.HostCall("audit", JObj [], None)) ] }
 
-let private registryOf (clauses: ServerConstraintClause list) : ServerEffectRegistry =
+let private registryOf (clauses: PolicyClause list) : ServerEffectRegistry =
     let registry =
         ServerEffectRegistry.denyAll
         |> ServerEffectRegistry.register "audit" (fun _ -> Ok(JStr "audited"))
@@ -175,11 +177,11 @@ let private registryOf (clauses: ServerConstraintClause list) : ServerEffectRegi
     if List.isEmpty clauses then
         registry
     else
-        ServerEffectRegistry.constrain Audit clauses registry
+        PolicyHost.constrain Audit clauses registry
 
 /// `runs` invocations, each over a fresh in-memory journal whose appends are
 /// counted; answers the appends of the last.
-let private invocations (runs: int) (clauses: ServerConstraintClause list) (clock: bool) : int =
+let private invocations (runs: int) (clauses: PolicyClause list) (clock: bool) : int =
     let registry = registryOf clauses
     let mutable appends = 0
 
@@ -220,7 +222,7 @@ let private invocations (runs: int) (clauses: ServerConstraintClause list) (cloc
 
 let private clockRead (settings: Settings) =
     printfn "the journalled clock read — a durable invocation of one host call, in-memory journal"
-    let limit = [ ServerConstraintClause.PerWindow(1_000_000, 1_000) ]
+    let limit = [ PolicyClause.CountPerWindow(Audit, 1_000_000, 1_000) ]
     let perRun ms = ms * 1000.0 / float settings.ClockRuns
 
     let plainMs =

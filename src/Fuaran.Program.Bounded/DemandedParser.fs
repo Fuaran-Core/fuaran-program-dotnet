@@ -110,25 +110,6 @@ type UndoPosture =
         Reasons: UndoReasonDemand list
     }
 
-/// One capability's declared argument policy, as the document carries it.
-///
-/// It is the HOST's declaration travelling beside the handlers' demand, which is
-/// what makes the pair readable as "HTTP to api.example.com, ≤ 64 KB" rather
-/// than as "HTTP". It is not itself a demand, and no coverage finding is
-/// computed from it: the enforcement happens at the placement, where the
-/// arguments are, and this is the fact that enforcement runs on — published so a
-/// deployer reads the bound without holding the registry it came from.
-type ServerConstraintDemand =
-    {
-        /// The capability the clauses govern — the same string the gate is asked
-        /// about, so a constrained capability and a gated one cannot be two
-        /// spellings of an intention.
-        Capability: string
-        /// What was declared for it. A capability with NO clauses never appears
-        /// here at all, so this list is never empty in a normalised document.
-        Clauses: ServerConstraintClause list
-    }
-
 /// One name an op-carrying arm REACHES, as the document carries it (Phase
 /// 1967, the second witness's W3): the capability the op rides, the argument
 /// the op names it under, and the name itself — a path, a remote, a node id,
@@ -224,11 +205,11 @@ type ServerDemand =
         /// a document that said only `ApplyOps` for a handler that writes
         /// files and pushes a branch now says which paths and which remote.
         ///
-        /// DESCRIPTIVE, like `Replay` and `Constraints`: no coverage finding is
-        /// computed from it. The enforcement is the argument policy at the
-        /// placement, which reads the same reach off the same ops; this is the
-        /// fact it enforces against, published so a deployer reads the bound
-        /// (`Constraints`) beside what it bounds without holding the registry.
+        /// DESCRIPTIVE, like `Replay` and `Policies`: no coverage finding is
+        /// computed from it. The enforcement is the host's installed policy gate
+        /// at the placement, which reads the same reach off the same ops; this is
+        /// the fact it enforces against, published so a deployer reads the bound
+        /// (`Policies`) beside what it bounds without holding the registry.
         Reach: OpReachDemand list
         /// The replay posture of each handler that contributed to this tier.
         ///
@@ -247,17 +228,15 @@ type ServerDemand =
         /// beside what it can reach. The enforcement is the undo run's own
         /// refusal at the placement, which reads the same plan.
         Undo: UndoPosture list
-        /// The argument policy the HOST declared for the capabilities this tier
-        /// demands — one clause per constrained capability.
+        /// The canonical policy documents the HOST attached by value for the
+        /// gate governing this registration (Phase 3080, DECISIONS.md D108).
         ///
-        /// DESCRIPTIVE here, exactly as `Replay` is, and for a sharper version
-        /// of the same reason: it is not something a handler asks of a host, it
-        /// is something the host answered in advance. A capability the host
-        /// constrained but these handlers never name contributes nothing, so the
-        /// document stays about this program on this host; a capability they
-        /// name and the host did not constrain contributes nothing either, and
-        /// that silence reads as unconstrained rather than as an empty bound.
-        Constraints: ServerConstraintDemand list
+        /// Carried as opaque canonical JSON objects (`Fuaran.Core.JVal`) under
+        /// the same signature as the demanded envelope, so a deployer or an
+        /// external policy evaluator reads the bound directly without this
+        /// package holding a copy of any policy-clause vocabulary. Empty when
+        /// the host attached no policy document.
+        Policies: Fuaran.Core.JVal list
     }
 
     /// The server tier's closure share (Phase 2446, D71): the closed arms'
@@ -435,43 +414,7 @@ module internal DemandedParser =
     /// The version this encoder emits, and — see `decodableVersions` — the only
     /// one this reader reads.
     [<Literal>]
-    let Version = 16
-
-    // The policy clause's discriminator, written once and read once. A literal
-    // spelled at the encoder and again at the reader is the drift this document
-    // otherwise has no detector for.
-    [<Literal>]
-    let ClauseAllowList = "allowList"
-
-    [<Literal>]
-    let ClauseCeiling = "ceiling"
-
-    [<Literal>]
-    let ClauseLabel = "label"
-
-    [<Literal>]
-    let ClauseDenyList = "denyList"
-
-    [<Literal>]
-    let ClauseAtMost = "atMost"
-
-    [<Literal>]
-    let ClausePerWindow = "perWindow"
-
-    [<Literal>]
-    let ClauseQuantityPerWindow = "quantityPerWindow"
-
-    [<Literal>]
-    let ClauseDwell = "dwell"
-
-    [<Literal>]
-    let ClauseAtLeast = "atLeast"
-
-    [<Literal>]
-    let ClauseRequired = "required"
-
-    [<Literal>]
-    let ClauseAllowPrefix = "allowPrefix"
+    let Version = 17
 
     /// The three common control characters keep their short escapes; every other
     /// control character (U+0000–U+001F) is escaped as `\u00XX`. A raw control
@@ -651,6 +594,14 @@ module internal DemandedParser =
     /// version 15 refuses it at the clause — and a document for a host
     /// declaring no prefix differs from its version-15 bytes in the version
     /// alone.
+    ///
+    /// **Version 17 retires the internal policy-clause vocabulary onto opaque
+    /// canonical policy documents carried by value** (Phase 3080, D108):
+    /// `server.policies` (`[{…}, …]`, each element rendered in
+    /// `Rendering.CrossHost` canonical JSON with ordinal-sorted keys and zero
+    /// `null` tokens) replaces `server.constraints`. The signed envelope keeps
+    /// carrying the host's policy by value under the existing signature while
+    /// leaving the policy vocabulary and its evaluator to the host.
     let encode (projection: DemandedProjection) : string =
         let closure (share: ClosureShare) : string =
             $"""{{"inside":{share.Inside},"exits":{share.Exits},"shareBasisPoints":{share.BasisPoints}}}"""
@@ -740,47 +691,12 @@ module internal DemandedParser =
                         $"""{{"handler":{q p.Handler},"undo":{q p.Undo},"reasons":{reasons}}}""")
                     |> arr
 
-                let constraints =
-                    s.Constraints
-                    |> List.map (fun c ->
-                        let clauses =
-                            c.Clauses
-                            |> List.map (fun clause ->
-                                match clause with
-                                | ServerConstraintClause.AllowList(argument, permitted) ->
-                                    let values = permitted |> List.map q |> arr
-
-                                    $"""{{"clause":{q ClauseAllowList},"argument":{q argument},"permitted":{values}}}"""
-                                | ServerConstraintClause.Ceiling bytes ->
-                                    $"""{{"clause":{q ClauseCeiling},"bytes":{bytes}}}"""
-                                | ServerConstraintClause.Label label ->
-                                    $"""{{"clause":{q ClauseLabel},"label":{q label}}}"""
-                                | ServerConstraintClause.DenyList(argument, refused) ->
-                                    let values = refused |> List.map q |> arr
-
-                                    $"""{{"clause":{q ClauseDenyList},"argument":{q argument},"refused":{values}}}"""
-                                | ServerConstraintClause.AtMost(argument, limit) ->
-                                    $"""{{"clause":{q ClauseAtMost},"argument":{q argument},"limit":{limit}}}"""
-                                | ServerConstraintClause.PerWindow(count, window) ->
-                                    $"""{{"clause":{q ClausePerWindow},"count":{count},"window":{window}}}"""
-                                | ServerConstraintClause.QuantityPerWindow(argument, quantity, window) ->
-                                    $"""{{"clause":{q ClauseQuantityPerWindow},"argument":{q argument},"quantity":{quantity},"window":{window}}}"""
-                                | ServerConstraintClause.Dwell window ->
-                                    $"""{{"clause":{q ClauseDwell},"window":{window}}}"""
-                                | ServerConstraintClause.AtLeast(argument, limit) ->
-                                    $"""{{"clause":{q ClauseAtLeast},"argument":{q argument},"limit":{limit}}}"""
-                                | ServerConstraintClause.Required argument ->
-                                    $"""{{"clause":{q ClauseRequired},"argument":{q argument}}}"""
-                                | ServerConstraintClause.AllowPrefix(argument, prefixes) ->
-                                    let values = prefixes |> List.map q |> arr
-
-                                    $"""{{"clause":{q ClauseAllowPrefix},"argument":{q argument},"prefixes":{values}}}""")
-                            |> arr
-
-                        $"""{{"capability":{q c.Capability},"clauses":{clauses}}}""")
+                let policies =
+                    s.Policies
+                    |> List.map (Fuaran.Core.Canonical.write Fuaran.Core.Rendering.CrossHost)
                     |> arr
 
-                $"""{{"effects":{se},"capabilities":{sc},"functions":{fns},"channels":{channels},"reach":{reach},"replay":{replay},"undo":{undo},"constraints":{constraints},"closure":{closure s.Closure}}}"""
+                $"""{{"effects":{se},"capabilities":{sc},"functions":{fns},"channels":{channels},"reach":{reach},"replay":{replay},"undo":{undo},"policies":{policies},"closure":{closure s.Closure}}}"""
 
         $"""{{"kind":{q Kind},"version":{Version},"effects":{effects},"hostCalls":{hostCalls},"stateNamespaces":{namespaces},"opaqueHandlers":{opaque},"iterations":{iterations},"opaqueLeaves":{opaqueLeaves},"values":{values},"quantities":{quantities},"closure":{closure projection.Closure},"server":{server}}}"""
 
@@ -1202,99 +1118,38 @@ module internal DemandedParser =
                       Undo = undo
                       Reasons = reasons })))
 
-    /// One policy clause.
-    ///
-    /// The discriminator is read FIRST and decides which members this object
-    /// declares, so a `ceiling` carrying a `permitted` array is refused as an
-    /// undeclared member rather than read as an allow-list with a stray bound.
-    /// An unknown discriminator is refused outright — unlike the safety word and
-    /// the defect token above, which are carried uninterpreted, this one selects
-    /// a SHAPE, so a reader that carried it could not have read the object it
-    /// introduces.
-    let private decodeClause version path value : Result<ServerConstraintClause, DemandedDecodeFailure> =
-        requireString version (child path "clause") "clause" value
-        |> Result.bind (fun clause ->
-            match clause with
-            | ClauseAllowList ->
-                declaredOnly version path [ "clause"; "argument"; "permitted" ] value
-                |> Result.bind (fun () -> requireString version (child path "argument") "argument" value)
-                |> Result.bind (fun argument ->
-                    requireStrings version (child path "permitted") "permitted" value
-                    |> Result.map (fun permitted -> ServerConstraintClause.AllowList(argument, permitted)))
-            | ClauseCeiling ->
-                declaredOnly version path [ "clause"; "bytes" ] value
-                |> Result.bind (fun () -> requireInt version (child path "bytes") "bytes" value)
-                |> Result.map ServerConstraintClause.Ceiling
-            | ClauseLabel ->
-                declaredOnly version path [ "clause"; "label" ] value
-                |> Result.bind (fun () -> requireString version (child path "label") "label" value)
-                |> Result.map ServerConstraintClause.Label
-            | ClauseDenyList ->
-                declaredOnly version path [ "clause"; "argument"; "refused" ] value
-                |> Result.bind (fun () -> requireString version (child path "argument") "argument" value)
-                |> Result.bind (fun argument ->
-                    requireStrings version (child path "refused") "refused" value
-                    |> Result.map (fun refused -> ServerConstraintClause.DenyList(argument, refused)))
-            | ClauseAtMost ->
-                declaredOnly version path [ "clause"; "argument"; "limit" ] value
-                |> Result.bind (fun () -> requireString version (child path "argument") "argument" value)
-                |> Result.bind (fun argument ->
-                    requireInt version (child path "limit") "limit" value
-                    |> Result.map (fun limit -> ServerConstraintClause.AtMost(argument, limit)))
-            | ClausePerWindow ->
-                declaredOnly version path [ "clause"; "count"; "window" ] value
-                |> Result.bind (fun () -> requireInt version (child path "count") "count" value)
-                |> Result.bind (fun count ->
-                    requireInt version (child path "window") "window" value
-                    |> Result.map (fun window -> ServerConstraintClause.PerWindow(count, window)))
-            | ClauseQuantityPerWindow ->
-                declaredOnly version path [ "clause"; "argument"; "quantity"; "window" ] value
-                |> Result.bind (fun () -> requireString version (child path "argument") "argument" value)
-                |> Result.bind (fun argument ->
-                    requireInt version (child path "quantity") "quantity" value
-                    |> Result.bind (fun quantity ->
-                        requireInt version (child path "window") "window" value
-                        |> Result.map (fun window ->
-                            ServerConstraintClause.QuantityPerWindow(argument, quantity, window))))
-            | ClauseDwell ->
-                declaredOnly version path [ "clause"; "window" ] value
-                |> Result.bind (fun () -> requireInt version (child path "window") "window" value)
-                |> Result.map ServerConstraintClause.Dwell
-            | ClauseAtLeast ->
-                declaredOnly version path [ "clause"; "argument"; "limit" ] value
-                |> Result.bind (fun () -> requireString version (child path "argument") "argument" value)
-                |> Result.bind (fun argument ->
-                    requireInt version (child path "limit") "limit" value
-                    |> Result.map (fun limit -> ServerConstraintClause.AtLeast(argument, limit)))
-            | ClauseRequired ->
-                declaredOnly version path [ "clause"; "argument" ] value
-                |> Result.bind (fun () -> requireString version (child path "argument") "argument" value)
-                |> Result.map ServerConstraintClause.Required
-            | ClauseAllowPrefix ->
-                declaredOnly version path [ "clause"; "argument"; "prefixes" ] value
-                |> Result.bind (fun () -> requireString version (child path "argument") "argument" value)
-                |> Result.bind (fun argument ->
-                    requireStrings version (child path "prefixes") "prefixes" value
-                    |> Result.map (fun prefixes -> ServerConstraintClause.AllowPrefix(argument, prefixes)))
-            | other ->
+    /// One opaque canonical policy document carried by value under `server.policies`.
+    /// Must be a JSON object containing no erased `null` members (`Rendering.CrossHost`
+    /// canonical discipline); key ordering and distinct-sorted array ordering are
+    /// enforced by `nonCanonicalField` against `Demanded.normalise`.
+    let private decodePolicyObject
+        (erasedNulls: string list)
+        (version: int option)
+        (path: string)
+        (value: Fuaran.Core.JVal)
+        : Result<Fuaran.Core.JVal, DemandedDecodeFailure> =
+        match value with
+        | Fuaran.Core.JObj _ ->
+            let nestedNull =
+                erasedNulls
+                |> List.tryFind (fun p -> p = path || p.StartsWith(path + ".") || p.StartsWith(path + "["))
+
+            match nestedNull with
+            | Some nullPath ->
                 failWith
                     DemandedDefect.WrongType
                     version
-                    (child path "clause")
-                    ("'"
-                     + other
-                     + "' is not a policy clause this version declares; the discriminator selects the members, so an unknown one cannot be carried"))
+                    nullPath
+                    ("canonical policy document member '" + nullPath + "' cannot be null")
+            | None -> Ok value
+        | _ -> failWith DemandedDefect.WrongType version path ("member '" + path + "' is not a canonical policy object")
 
-    let private decodeConstraint version path value : Result<ServerConstraintDemand, DemandedDecodeFailure> =
-        declaredOnly version path [ "capability"; "clauses" ] value
-        |> Result.bind (fun () -> requireString version (child path "capability") "capability" value)
-        |> Result.bind (fun capability ->
-            requireObjects version (child path "clauses") "clauses" value decodeClause
-            |> Result.map (fun clauses ->
-                { Capability = capability
-                  Clauses = clauses }))
-
-    let private decodeServer version path value : Result<ServerDemand, DemandedDecodeFailure> =
+    let private decodeServer
+        (erasedNulls: string list)
+        (version: int option)
+        (path: string)
+        (value: Fuaran.Core.JVal)
+        : Result<ServerDemand, DemandedDecodeFailure> =
         declaredOnly
             version
             path
@@ -1305,7 +1160,7 @@ module internal DemandedParser =
               "reach"
               "replay"
               "undo"
-              "constraints"
+              "policies"
               "closure" ]
             value
         |> Result.bind (fun () -> requireStrings version (child path "effects") "effects" value)
@@ -1324,11 +1179,11 @@ module internal DemandedParser =
                                 |> Result.bind (fun undo ->
                                     requireObjects
                                         version
-                                        (child path "constraints")
-                                        "constraints"
+                                        (child path "policies")
+                                        "policies"
                                         value
-                                        decodeConstraint
-                                    |> Result.map (fun constraints ->
+                                        (decodePolicyObject erasedNulls)
+                                    |> Result.map (fun policies ->
                                         { Effects = effects
                                           Capabilities = capabilities
                                           Functions = functions
@@ -1336,7 +1191,7 @@ module internal DemandedParser =
                                           Reach = reach
                                           Replay = replay
                                           Undo = undo
-                                          Constraints = constraints }))))))))
+                                          Policies = policies }))))))))
 
     /// The four members every version of this document has carried, the
     /// fifth version 7 added (`iterations`, Phase 1991), the sixth version 8
@@ -1511,7 +1366,7 @@ module internal DemandedParser =
                     // top-level `"server": null` matches `"server"`.
                     match memberOf "server" root with
                     | Some(Fuaran.Core.JObj _ as tier) ->
-                        decodeServer v "server" tier
+                        decodeServer erasedNulls v "server" tier
                         |> Result.map (fun server -> { projection with Server = Some server })
                     | Some _ ->
                         failWith

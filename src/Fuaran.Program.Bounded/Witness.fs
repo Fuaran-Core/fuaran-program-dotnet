@@ -1,46 +1,6 @@
-namespace Fuaran.Program.Runtime
-
-// ============================================================================
-//  The destination vocabulary a client effect resolves to. Declared here, in
-//  the core, because the effect witness below names it (`EffectWitness.
-//  Destination`); it keeps its `Fuaran.Program.Runtime` namespace because the
-//  client placement is where a policy reasons about it, and a consumer that
-//  spelled it there before still does.
-// ============================================================================
-
-/// What an effect's payload resolves to, once the scheme floor has spoken.
-[<RequireQualifiedAccess>]
-type EffectDestination =
-    /// The effect names no destination at all (`WriteToClipboard`, `Focus`).
-    /// The discriminator gate is the whole policy for these.
-    | Absent
-    /// Same-origin: a relative route, a fragment, an empty URL. Also where
-    /// `ReadFileBody` lands — see `destinationOf`.
-    | Local
-    /// An absolute network destination at this host, normalised.
-    | Remote of host: string
-    /// A scheme with no network host for a rule to name.
-    | NonNetwork of scheme: string
-    /// The scheme floor rejected it, or it declares a network scheme with no
-    /// extractable host.
-    | Rejected
-
-module EffectDestination =
-
-    /// The log-safe name of a destination. `Remote` yields the HOST — never the
-    /// path or query, which is exactly where an exfiltrated payload sits.
-    let describe (d: EffectDestination) : string =
-        match d with
-        | EffectDestination.Absent -> "none"
-        | EffectDestination.Local -> "local"
-        | EffectDestination.Remote host -> host
-        | EffectDestination.NonNetwork scheme -> scheme + ":"
-        | EffectDestination.Rejected -> "unparseable"
-
 namespace Fuaran.Program.Bounded
 
 open Fuaran.Core
-open Fuaran.Program.Runtime
 
 // ============================================================================
 //  The witness contract — what the program algebra asks of a domain, and
@@ -331,20 +291,18 @@ module ScopeDefect =
 /// reaches, never its payload: a witness that put an op's written content
 /// under an argument would be putting it into every log the document reaches.
 ///
-/// `Destination` is the op's reach in the vocabulary the client-effect egress
-/// policy already reasons in — `Local` for a write the host performs on its
-/// own store, `Remote host` for a push — so a policy can bound the CLASS of
-/// an op's reach without knowing how the domain names it. `Absent` for an op
-/// that names no destination at all, which is every tree op.
+/// `Destination` is an optional log-safe destination label (`"local"`, a
+/// normalised hostname, or a non-network scheme tag; `None` for an op that
+/// names no destination at all, which is every pure tree op) so a host-installed
+/// policy gate and the demanded projection see the destination class without
+/// duplicating destination classification in this package.
 type OpReach =
     { Arguments: (string * string) list
-      Destination: EffectDestination }
+      Destination: string option }
 
 module OpReach =
     /// An op reaching nothing a policy can name: no arguments, no destination.
-    let nothing: OpReach =
-        { Arguments = []
-          Destination = EffectDestination.Absent }
+    let nothing: OpReach = { Arguments = []; Destination = None }
 
 /// The CLASS of a refusal on the op channel (Phase 2828, DECISIONS.md D73):
 /// what the refusal says about the program. Closed at three, because the one
@@ -1347,8 +1305,11 @@ type EffectWitness<'Effect> =
     {
         /// The capability name the effect gate decides on (D3).
         Kind: 'Effect -> string
-        /// Where the effect's payload points, for the egress policy.
-        Destination: 'Effect -> EffectDestination
+        /// Optional log-safe destination label where the effect's payload points
+        /// (`None` when the effect names no destination), carried into §5.3
+        /// destination-grounded denials when a host's installed policy gate
+        /// refuses the destination.
+        Destination: 'Effect -> string option
         /// The client-effect family's SHIPPED encoding, as bytes. A string and
         /// not a `JVal`: this family is the specification's one envelope
         /// exception (a `kind` discriminator, declaration-ordered members), so

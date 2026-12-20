@@ -15,6 +15,7 @@ module Fuaran.Program.Tests.EachTests
 open Expecto
 open Fuaran.Core
 open Fuaran.Compute
+open Fuaran.Policy
 open Fuaran.Program.Bounded
 open Fuaran.Program.Server
 
@@ -119,14 +120,11 @@ module private Verb =
     /// What an `Each` over paths must stay inside, element by element.
     let registry: ServerEffectRegistry =
         ServerEffectRegistry.permissive ServerEffectRegistry.denyAll
-        |> ServerEffectRegistry.constrain
+        |> PolicyHost.constrain
             "ApplyOps"
-            [ ServerConstraintClause.AllowList("path", [ "notes/a.md"; "notes/b.md"; "notes/c.md" ])
-              ServerConstraintClause.AllowList("target", [ "origin"; "staging" ])
-              ServerConstraintClause.AllowList(
-                  ServerArgumentPolicy.DestinationArgument,
-                  [ "local"; "origin"; "staging" ]
-              ) ]
+            [ PolicyClause.AllowList("path", [ "notes/a.md"; "notes/b.md"; "notes/c.md" ])
+              PolicyClause.AllowList("target", [ "origin"; "staging" ])
+              PolicyClause.AllowList(ServerEffectInvocation.DestinationArgument, [ "local"; "origin"; "staging" ]) ]
 
     let runIn (registry: ServerEffectRegistry) (world: World) (handler: Handler<Nothing, FileOp>) =
         Handler.runWith

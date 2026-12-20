@@ -191,7 +191,7 @@ module private ArchiveReport =
 
     let private local (arguments: (string * string) list) : OpReach =
         { Arguments = arguments
-          Destination = EffectDestination.Local }
+          Destination = Some "local" }
 
     let witness: ProgramWitness<Model, Step, Unfilled, Unfilled> =
         StateWitness.simple
@@ -309,13 +309,13 @@ let private outlineReach (outline: HandlerOutline) =
     |> List.map (fun r -> r.Capability, r.Argument, r.Name)
     |> Set.ofList
 
-/// The argument policy's reading of every effect stage, as triples.
+/// The effect-invocation seam's reading of every effect stage, as triples.
 let private policyReach (state: StateWitness<'Node, 'Op>) (handler: Handler<'Action, 'Op>) =
     handler.Stages
     |> List.collect (fun stage ->
         match stage with
         | Effect effect ->
-            ServerArgumentPolicy.arguments state effect
+            ServerEffectInvocation.arguments state effect
             |> List.map (fun (a, n) -> ServerEffect.capability effect, a, n)
         | Compute _ -> [])
     |> Set.ofList

@@ -11,6 +11,7 @@ module Fuaran.Program.Tests.GridWitnessTests
 open Expecto
 open Fuaran.Core
 open Fuaran.Compute
+open Fuaran.Policy
 open Fuaran.Program.Bounded
 open Fuaran.Program.Server
 open Fuaran.Program.Tests.GridDomain
@@ -232,10 +233,10 @@ let classATests =
               // before anything performs: a lowered body cannot hide a cell.
               let narrow =
                   registry
-                  |> ServerEffectRegistry.constrain
+                  |> PolicyHost.constrain
                       "ApplyOps"
-                      [ ServerConstraintClause.AllowList("cell", [ "r2c3"; "r2c4" ])
-                        ServerConstraintClause.AllowList(ServerArgumentPolicy.DestinationArgument, [ "local" ]) ]
+                      [ PolicyClause.AllowList("cell", [ "r2c3"; "r2c4" ])
+                        PolicyClause.AllowList(ServerEffectInvocation.DestinationArgument, [ "local" ]) ]
 
               let book = Workbook seeded
 
@@ -679,10 +680,10 @@ let valueChannelTests =
               // admits the source as well commits it.
               let over cells =
                   registry
-                  |> ServerEffectRegistry.constrain
+                  |> PolicyHost.constrain
                       "ApplyOps"
-                      [ ServerConstraintClause.AllowList("cell", cells)
-                        ServerConstraintClause.AllowList(ServerArgumentPolicy.DestinationArgument, [ "local" ]) ]
+                      [ PolicyClause.AllowList("cell", cells)
+                        PolicyClause.AllowList(ServerEffectInvocation.DestinationArgument, [ "local" ]) ]
 
               Expect.equal
                   (refusedWith scale (over [ "r2c4" ]))

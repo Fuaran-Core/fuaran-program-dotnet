@@ -388,15 +388,15 @@ let reach (op: FileOp) : OpReach =
     | Write(path, _)
     | Delete path ->
         { Arguments = [ "path", path ]
-          Destination = EffectDestination.Local }
+          Destination = Some "local" }
     | Publish target
     | Retract target ->
         { Arguments = [ "target", target ]
-          Destination = EffectDestination.Remote target }
+          Destination = Some target }
     | Check(Exists path)
     | Check(Missing path) ->
         { Arguments = [ "path", path ]
-          Destination = EffectDestination.Absent }
+          Destination = None }
     | Check(Refused _)
     | Check(Raises _) -> OpReach.nothing
     // A branch reaches nothing of its own: its conditions and arms reach, and
@@ -406,7 +406,7 @@ let reach (op: FileOp) : OpReach =
     | Branch _ -> OpReach.nothing
     | Times(count, _) ->
         { Arguments = [ "count", string count ]
-          Destination = EffectDestination.Absent }
+          Destination = None }
     // A per-element iteration reaches nothing of its own: the policy reads
     // its LOWERED body beneath it — every element's substituted paths — so a
     // placeholder cannot hide an address from an allow-list.

@@ -1,13 +1,14 @@
-/// Phase 2260 (D52) — effects are limited over TIME by the host, at the toy
-/// witness: a count per window, a cumulative quantity per window and a minimum
-/// dwell, declared as policy clauses, decided at the gate's own position from
-/// a clock the host supplies and counters the store holds under the reserved
-/// prefix, journaled decision by decision, and reproduced on replay from the
-/// journal alone.
+/// Phase 2260 (D52) & Phase 3080 (D108) — effects are limited over TIME by the
+/// host installing `Fuaran.Policy` (`0.1.0`) onto `ServerEffectRegistry`, at
+/// the toy witness: a count per window, a cumulative quantity per window and a
+/// minimum dwell, decided at the gate's own position from a clock the host
+/// supplies and opaque `JVal` state the store holds under the reserved prefix,
+/// journaled decision by decision, and reproduced on replay from the journal alone.
 module Fuaran.Program.Tests.WindowedLimitTests
 
 open Expecto
 open Fuaran.Core
+open Fuaran.Policy
 open Fuaran.Program.Bounded
 open Fuaran.Program.Server
 open Fuaran.Program.Tests.ToyDomain
@@ -34,7 +35,7 @@ let private emptyStore: ServerStore<ToyNode, ToyStore> =
 let private Audit = "host:audit"
 
 /// The counters' key under the toy's reserved prefix (`sys.`).
-let private CounterKey = WindowCounter.key ReservedPrefix Audit
+let private CounterKey = ServerGateStatePort.storeKey ReservedPrefix Audit
 
 /// A host clock the test turns by hand: the reading the run takes is whatever
 /// `now` holds when the run reaches its first windowed decision.
@@ -47,14 +48,14 @@ type private Clock() =
         |> DurableServices.withClock (fun () -> this.Now)
 
 /// A registry that admits `audit`, counts its invocations, and bounds it by
-/// the clauses under test.
-let private registryOf (performed: int ref) (clauses: ServerConstraintClause list) : ServerEffectRegistry =
+/// the `Fuaran.Policy` clauses under test.
+let private registryOf (performed: int ref) (clauses: PolicyClause list) : ServerEffectRegistry =
     ServerEffectRegistry.denyAll
     |> ServerEffectRegistry.register "audit" (fun _ ->
         performed.Value <- performed.Value + 1
         Ok(JStr "audited"))
     |> ServerEffectRegistry.permissive
-    |> ServerEffectRegistry.constrain Audit clauses
+    |> PolicyHost.constrain Audit clauses
 
 /// One host call with the given arguments.
 let private calling (args: (string * JVal) list) : Handler<ToyAction, ToyOp> =
@@ -89,10 +90,10 @@ let private refusal (outcome: DurableOutcome<ToyNode, ToyStore, ToyOp, ToyEffect
         | ServerDiagnostic.Failed(capability, reason) when capability = Audit -> Some reason
         | _ -> None)
 
-let private counterIn (store: ServerStore<ToyNode, ToyStore>) : WindowCounter option =
+let private counterIn (store: ServerStore<ToyNode, ToyStore>) : Fuaran.Policy.WindowCounter option =
     Map.tryFind CounterKey store.Bindings
     |> Option.map (fun held ->
-        match WindowCounter.decode held with
+        match PolicyHost.CounterCodec.decode held with
         | Ok counter -> counter
         | Error reason -> failtestf "the stored counter does not decode: %s" reason)
 
@@ -126,7 +127,7 @@ let private limits =
               "N per window refuses the N+1th inside the window and admits after it, and the counter lives under the reserved prefix" {
               let performed = ref 0
               let clock = Clock()
-              let registry = registryOf performed [ ServerConstraintClause.PerWindow(2, 1000) ]
+              let registry = registryOf performed [ PolicyClause.CountPerWindow(Audit, 2, 1000) ]
 
               let store, outcomes =
                   sequence clock (clock.Services(Journal.inMemory ())) registry audit [ 0L; 10L; 20L; 999L; 1000L ]
@@ -149,7 +150,7 @@ let private limits =
               | Some counter ->
                   Expect.equal counter.Count 1 "the fifth admission opened a fresh window"
                   Expect.equal counter.Since 1000L "anchored at the admission that opened it"
-                  Expect.equal counter.Last (Some 1000L) "the last admission"
+                  Expect.equal counter.LastAt (Some 1000L) "the last admission"
               | None -> failtest "the counters were not written back"
           }
 
@@ -159,7 +160,7 @@ let private limits =
               let clock = Clock()
 
               let registry =
-                  registryOf performed [ ServerConstraintClause.QuantityPerWindow("amount", 100, 1000) ]
+                  registryOf performed [ PolicyClause.QuantityPerWindow(Audit, "amount", 100L, 1000) ]
 
               let services = clock.Services(Journal.inMemory ())
               let first = run services "i0" registry (calling [ "amount", JInt 60 ]) emptyStore
@@ -201,7 +202,7 @@ let private limits =
               let clock = Clock()
 
               let registry =
-                  registryOf performed [ ServerConstraintClause.QuantityPerWindow("amount", 100, 1000) ]
+                  registryOf performed [ PolicyClause.QuantityPerWindow(Audit, "amount", 100L, 1000) ]
 
               let services = clock.Services(Journal.inMemory ())
               let negative = run services "i0" registry (calling [ "amount", JInt -5 ]) emptyStore
@@ -215,7 +216,7 @@ let private limits =
           test "a minimum dwell refuses an admission inside it and admits one at it" {
               let performed = ref 0
               let clock = Clock()
-              let registry = registryOf performed [ ServerConstraintClause.Dwell 500 ]
+              let registry = registryOf performed [ PolicyClause.MinDwell(Audit, 500) ]
 
               let _, outcomes =
                   sequence clock (clock.Services(Journal.inMemory ())) registry audit [ 0L; 300L; 499L; 500L; 999L ]
@@ -236,9 +237,9 @@ let private limits =
               let registry =
                   registryOf
                       performed
-                      [ ServerConstraintClause.PerWindow(1, 1000)
-                        ServerConstraintClause.QuantityPerWindow("amount", 10, 1000)
-                        ServerConstraintClause.Dwell 100 ]
+                      [ PolicyClause.CountPerWindow(Audit, 1, 1000)
+                        PolicyClause.QuantityPerWindow(Audit, "amount", 10L, 1000)
+                        PolicyClause.MinDwell(Audit, 100) ]
 
               let services = clock.Services(Journal.inMemory ())
               let first = run services "i0" registry (calling [ "amount", JInt 5 ]) emptyStore
@@ -268,8 +269,8 @@ let private limits =
               let registry =
                   registryOf
                       performed
-                      [ ServerConstraintClause.AllowList("target", [ "a" ])
-                        ServerConstraintClause.PerWindow(1, 1000) ]
+                      [ PolicyClause.AllowList("target", [ "a" ])
+                        PolicyClause.CountPerWindow(Audit, 1, 1000) ]
 
               let services = clock.Services(Journal.inMemory ())
               let refused = run services "i0" registry (calling [ "target", JStr "b" ]) emptyStore
@@ -285,7 +286,7 @@ let private limits =
           test
               "a windowed clause nobody can judge is refused, never admitted: no clock, no store channel, a non-positive window" {
               let performed = ref 0
-              let registry = registryOf performed [ ServerConstraintClause.PerWindow(2, 1000) ]
+              let registry = registryOf performed [ PolicyClause.CountPerWindow(Audit, 2, 1000) ]
 
               let unclocked =
                   run
@@ -325,7 +326,7 @@ let private limits =
                   run
                       (clock.Services(Journal.inMemory ()))
                       "i1"
-                      (registryOf performed [ ServerConstraintClause.Dwell 0 ])
+                      (registryOf performed [ PolicyClause.MinDwell(Audit, 0) ])
                       audit
                       emptyStore
 
@@ -353,7 +354,7 @@ let private journal =
               let performed = ref 0
               let clock = Clock()
               let journal = Journal.inMemory ()
-              let registry = registryOf performed [ ServerConstraintClause.PerWindow(1, 1000) ]
+              let registry = registryOf performed [ PolicyClause.CountPerWindow(Audit, 1, 1000) ]
 
               let two =
                   { Name = "twice"
@@ -383,7 +384,7 @@ let private journal =
               let performed = ref 0
               let clock = Clock()
               let inner = Journal.inMemory ()
-              let registry = registryOf performed [ ServerConstraintClause.PerWindow(1, 1000) ]
+              let registry = registryOf performed [ PolicyClause.CountPerWindow(Audit, 1, 1000) ]
 
               // Ordinals: 0 the clock read, 1 the decision, 2 the host call.
               let died =
@@ -421,7 +422,7 @@ let private journal =
               let performed = ref 0
               let clock = Clock()
               let journal = Journal.inMemory ()
-              let registry = registryOf performed [ ServerConstraintClause.PerWindow(1, 1000) ]
+              let registry = registryOf performed [ PolicyClause.CountPerWindow(Audit, 1, 1000) ]
 
               let first = run (clock.Services journal) "i0" registry audit emptyStore
               clock.Now <- 10L
@@ -453,41 +454,39 @@ let private journal =
 let private demanded =
     testList
         "the demanded document"
-        [ test "the three clauses ride the document (since version 12) and read back clause for clause" {
+        [ test "the three Fuaran.Policy clauses ride server.policies at version 17 and decode back through PolicyCodec" {
               let performed = ref 0
 
               let registry =
                   registryOf
                       performed
-                      [ ServerConstraintClause.PerWindow(2, 1000)
-                        ServerConstraintClause.QuantityPerWindow("amount", 100, 60_000)
-                        ServerConstraintClause.Dwell 500 ]
+                      [ PolicyClause.CountPerWindow(Audit, 2, 1000)
+                        PolicyClause.QuantityPerWindow(Audit, "amount", 100L, 60_000)
+                        PolicyClause.MinDwell(Audit, 500) ]
 
               let projection =
-                  ServerDemanded.ofHandler witness audit
-                  |> ServerDemanded.withConstraints registry
+                  ServerDemanded.ofHandler witness audit |> ServerDemanded.withPolicy registry
 
               let document = Demanded.encode projection
-              Expect.equal Demanded.Version 16 "the version Phase 2830 moved it to; the clauses rode 12"
-              Expect.stringContains document "\"version\":16" "carried in the document"
-
-              Expect.stringContains
-                  document
-                  "{\"clause\":\"perWindow\",\"count\":2,\"window\":1000}"
-                  "the count per window"
-
-              Expect.stringContains
-                  document
-                  "{\"clause\":\"quantityPerWindow\",\"argument\":\"amount\",\"quantity\":100,\"window\":60000}"
-                  "the quantity per window"
-
-              Expect.stringContains document "{\"clause\":\"dwell\",\"window\":500}" "the dwell"
+              Expect.equal Demanded.Version 17 "version 17 carries opaque canonical policy documents"
+              Expect.stringContains document "\"version\":17" "carried in the document"
+              Expect.stringContains document "\"$type\":\"countPerWindow\"" "the count per window"
+              Expect.stringContains document "\"$type\":\"quantityPerWindow\"" "the quantity per window"
+              Expect.stringContains document "\"$type\":\"minDwell\"" "the dwell"
 
               match Demanded.decode document with
-              | Ok read -> Expect.equal read projection "reads back whole"
+              | Ok read ->
+                  Expect.equal read projection "reads back whole"
+
+                  match read.Server with
+                  | Some srv ->
+                      Expect.isOk (PolicyCodec.decodeDocument srv.Policies.[0]) "PolicyCodec decodes the document"
+                  | None -> failtest "missing server tier"
               | Error failure -> failtestf "the document does not read: %A" failure
           } ]
 
 [<Tests>]
 let tests =
-    testList "Phase 2260 - effects limited over time windows by the host" [ limits; journal; demanded ]
+    testList
+        "Phase 2260 / Phase 3080 - effects limited over time windows by host-installed Fuaran.Policy"
+        [ limits; journal; demanded ]

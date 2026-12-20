@@ -823,8 +823,8 @@ module Handler =
                 match scope with
                 | defect :: _ -> Some(ScopeDefect.describe defect)
                 | [] ->
-                    match ServerArgumentPolicy.check state registry effect with
-                    | Error defect -> Some(ArgumentPolicy.describe defect)
+                    match ServerEffectRegistry.decideEffect state registry effect with
+                    | Error reason -> Some reason
                     | Ok() -> None
 
             match refusal with

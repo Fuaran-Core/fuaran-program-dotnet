@@ -221,21 +221,21 @@ let reach (step: DocStep) : OpReach =
     match step with
     | DocStep.SetText(id, _) ->
         { Arguments = [ "target", BlockId.value id ]
-          Destination = EffectDestination.Absent }
+          Destination = None }
     | DocStep.Bind(field, _)
     | DocStep.Unbind field ->
         { Arguments = [ "field", field ]
-          Destination = EffectDestination.Absent }
+          Destination = None }
     | DocStep.RequirePack pack ->
         { Arguments = [ "pack", pack ]
-          Destination = EffectDestination.Absent }
+          Destination = None }
     | DocStep.Render format
     | DocStep.Discard format ->
         { Arguments = [ "format", format ]
-          Destination = EffectDestination.Local }
+          Destination = Some "local" }
     | DocStep.Commit stream ->
         { Arguments = [ "stream", stream ]
-          Destination = EffectDestination.Local }
+          Destination = Some "local" }
 
 // ─── rendering, and the canonical form ──────────────────────────────────────
 

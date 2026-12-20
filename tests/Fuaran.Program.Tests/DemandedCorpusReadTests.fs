@@ -21,6 +21,7 @@ module Fuaran.Program.Tests.DemandedCorpusReadTests
 open System.IO
 open System.Text.Json
 open Expecto
+open Fuaran.Core
 open Fuaran.Program.Bounded
 
 /// The committed corpus, resolved from this source file.
@@ -100,78 +101,10 @@ let private renderTier (tier: ServerDemand option) =
                 + "}")
             |> arr
 
-        // The declared argument policy, rendered clause by clause. A consumer
-        // whose reader silently dropped a bound would otherwise agree with this
-        // corpus while reading "unconstrained" off a constrained document — the
-        // one misreading this member makes dangerous rather than merely lossy.
-        let constraints =
-            t.Constraints
-            |> List.map (fun c ->
-                let clauses =
-                    c.Clauses
-                    |> List.map (fun clause ->
-                        match clause with
-                        | ServerConstraintClause.AllowList(argument, permitted) ->
-                            "{\"clause\":\"allowList\",\"argument\":"
-                            + q argument
-                            + ",\"permitted\":"
-                            + arr (permitted |> List.map q)
-                            + "}"
-                        | ServerConstraintClause.DenyList(argument, refused) ->
-                            "{\"clause\":\"denyList\",\"argument\":"
-                            + q argument
-                            + ",\"refused\":"
-                            + arr (refused |> List.map q)
-                            + "}"
-                        | ServerConstraintClause.AtMost(argument, limit) ->
-                            "{\"clause\":\"atMost\",\"argument\":"
-                            + q argument
-                            + ",\"limit\":"
-                            + string limit
-                            + "}"
-                        | ServerConstraintClause.Ceiling bytes ->
-                            "{\"clause\":\"ceiling\",\"bytes\":" + string bytes + "}"
-                        | ServerConstraintClause.Label label -> "{\"clause\":\"label\",\"label\":" + q label + "}"
-                        // The three limits over time (Phase 2260), rendered as
-                        // the document carries them, for the same reason: a
-                        // reader that dropped one would read "unbounded over
-                        // time" off a capability the host bounded.
-                        | ServerConstraintClause.PerWindow(count, window) ->
-                            "{\"clause\":\"perWindow\",\"count\":"
-                            + string count
-                            + ",\"window\":"
-                            + string window
-                            + "}"
-                        | ServerConstraintClause.QuantityPerWindow(argument, quantity, window) ->
-                            "{\"clause\":\"quantityPerWindow\",\"argument\":"
-                            + q argument
-                            + ",\"quantity\":"
-                            + string quantity
-                            + ",\"window\":"
-                            + string window
-                            + "}"
-                        | ServerConstraintClause.Dwell window ->
-                            "{\"clause\":\"dwell\",\"window\":" + string window + "}"
-                        // The floor and the presence clause (Phase 2262).
-                        | ServerConstraintClause.AtLeast(argument, limit) ->
-                            "{\"clause\":\"atLeast\",\"argument\":"
-                            + q argument
-                            + ",\"limit\":"
-                            + string limit
-                            + "}"
-                        | ServerConstraintClause.Required argument ->
-                            "{\"clause\":\"required\",\"argument\":" + q argument + "}"
-                        // The path prefix (Phase 2830).
-                        | ServerConstraintClause.AllowPrefix(argument, prefixes) ->
-                            "{\"clause\":\"allowPrefix\",\"argument\":"
-                            + q argument
-                            + ",\"prefixes\":"
-                            + arr (prefixes |> List.map q)
-                            + "}")
-                    |> arr
-
-                "{\"capability\":" + q c.Capability + ",\"clauses\":" + clauses + "}")
-            |> arr
+        // Opaque canonical host policy documents (Phase 3080, D108), rendered by
+        // value in CrossHost canonical JSON so a consumer whose reader silently
+        // dropped an attached policy document disagrees with this corpus.
+        let policies = t.Policies |> List.map (Canonical.write Rendering.CrossHost) |> arr
 
         "\"serverWalked\":true,\"server\":{\"effects\":"
         + arr (t.Effects |> List.map q)
@@ -187,8 +120,8 @@ let private renderTier (tier: ServerDemand option) =
         + replay
         + ",\"undo\":"
         + undo
-        + ",\"constraints\":"
-        + constraints
+        + ",\"policies\":"
+        + policies
         + "}"
 
 /// A document's reading, rendered as the corpus records it.

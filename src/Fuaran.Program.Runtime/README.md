@@ -4,10 +4,11 @@ The **client placement** of the bounded program loop: run a wire-decoded program
 in the browser with no hand-authored `update` function, no message type, and no server.
 
 > **Since 0.6.0 (Phase 1896) this package holds the domain-generic client effect seam only**
-> (`EffectRegistry`, the egress policy, the destination and denial vocabulary), and references no
-> UI-tier package. The client loop described below (`Program`, `ProgramServices`) is the UI
-> instantiation, and ships in the `Fuaran.Program.UI` adapter — in the same version until 0.7.1, and from
-> the UI tier's repository since then (fuaran#2012).
+> (`EffectRegistry` over Core's context-and-grant policy-gate `Seam`, and the §5.3 denial vocabulary),
+> and references no UI-tier or policy-vocabulary package; hosts install `Fuaran.Policy` at the gate
+> slot (Phase 3080, `DECISIONS.md` D108). The client loop described below (`Program`, `ProgramServices`)
+> is the UI instantiation, and ships in the `Fuaran.Program.UI` adapter — in the same version until
+> 0.7.1, and from the UI tier's repository since then (fuaran#2012).
 
 ## The shape
 

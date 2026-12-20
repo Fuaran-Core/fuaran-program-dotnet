@@ -279,7 +279,7 @@ module SignedEnvelope =
         ProgramWire.ContentAddressPrefix + Hash.sha256Hex (state.Canonical root)
 
     /// The largest instant magnitude the record carries: eighteen decimal
-    /// digits, the canonical integer text `ArgumentPolicy.integerOf` reads.
+    /// digits, the canonical integer text `ProgramWire.tryParseCanonicalInt64` reads.
     let private maxInstant = 999999999999999999L
 
     /// A binding some host could accept: a named audience, an interval holding
@@ -421,13 +421,10 @@ module SignedEnvelope =
           Reach = except a.Reach b.Reach
           Replay = except a.Replay b.Replay
           Undo = except a.Undo b.Undo
-          // Whole clause-set per capability, never clause by clause: a host that
-          // RELAXED a bound and a host that never declared one are both "this
-          // capability's policy is no longer what was signed", and the drift
-          // report's job is to hand the verifier the signed policy and the
-          // recomputed one rather than a diff of bounds it would have to
-          // reassemble.
-          Constraints = except a.Constraints b.Constraints }
+          // Whole canonical policy document by value: a host that changed or
+          // relaxed its attached policy document reports the recomputed policy
+          // in excess and the signed policy in shortfall.
+          Policies = except a.Policies b.Policies }
 
     /// Everything `a` demands that `b` does not. On the server tier the option
     /// is preserved: `a` carrying a tier `b` does not is reported as that whole
@@ -602,12 +599,12 @@ module SignedEnvelope =
                          + "' content address"))
         | _ -> Ok None
 
-    /// A bound record's instant, in canonical decimal text only — the reading
-    /// the windowed limit's counters use, so one number has one spelling.
+    /// A bound record's instant, in canonical decimal text only, so one number
+    /// has one spelling.
     let private requireInstant (name: string) root : Result<int64, DemandedDecodeFailure> =
         Demanded.requireString (Some BoundVersion) name name root
         |> Result.bind (fun text ->
-            match ArgumentPolicy.integerOf text with
+            match ProgramWire.tryParseCanonicalInt64 text with
             | Some instant -> Ok instant
             | None ->
                 Demanded.failWith

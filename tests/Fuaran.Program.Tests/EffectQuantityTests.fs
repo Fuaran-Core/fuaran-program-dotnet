@@ -17,6 +17,7 @@ module Fuaran.Program.Tests.EffectQuantityTests
 
 open Expecto
 open Fuaran.Core
+open Fuaran.Policy
 open Fuaran.Program.Bounded
 open Fuaran.Program.Server
 open Fuaran.Program.Tests.ToyDomain
@@ -325,10 +326,10 @@ let private deviceRegistry: ServerEffectRegistry =
     ServerEffectRegistry.denyAll
     |> ServerEffectRegistry.permissive
     |> ServerEffectRegistry.spends "ApplyOps" [ declared HeaterMinutes minute 15 ]
-    |> ServerEffectRegistry.constrain
+    |> PolicyHost.constrain
         "ApplyOps"
-        [ ServerConstraintClause.AllowList("target", [ "heater" ])
-          ServerConstraintClause.PerWindow(1, 1000) ]
+        [ PolicyClause.AllowList("target", [ "heater" ])
+          PolicyClause.CountPerWindow("ApplyOps", 1, 1000) ]
 
 /// The performer: the actuation's receipt is the write it performed.
 let private actuating (performed: int ref) : OpPerformance<ToyNode, ToyOp> =
@@ -412,12 +413,12 @@ let private device =
 
               Expect.equal
                   (reasons windowed)
-                  [ "ApplyOps", ArgumentPolicy.describe (ServerConstraintDefect.OverWindow(1, 1000)) ]
+                  [ "ApplyOps", "admissions-over-window:1/1000" ]
                   "the window refused, naming the declaration"
 
               Expect.equal
                   (reasons offList)
-                  [ "ApplyOps", ArgumentPolicy.describe (ServerConstraintDefect.OffList "target") ]
+                  [ "ApplyOps", "argument-not-allowed:target" ]
                   "the allow-list refused, naming the argument"
 
               Expect.equal performed.Value 1 "only the admission was performed"

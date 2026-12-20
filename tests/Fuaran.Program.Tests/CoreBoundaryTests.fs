@@ -47,28 +47,55 @@ let private repoRoot =
     up (DirectoryInfo __SOURCE_DIRECTORY__)
 
 let private corePackages =
-    [ "Fuaran.Program.Bounded"; "Fuaran.Program.Runtime"; "Fuaran.Program.Server" ]
+    [ "Fuaran.Program"
+      "Fuaran.Program.Bounded"
+      "Fuaran.Program.Runtime"
+      "Fuaran.Program.Server" ]
 
 let private coreDir (name: string) = Path.Combine(repoRoot, "src", name)
+let private oracleDir = Path.Combine(repoRoot, "proofs", "oracle")
+let private sampleDir = Path.Combine(repoRoot, "samples", "archive-report")
 
-/// A UI-tier package id or namespace: `Fuaran.UI` itself or anything under it,
-/// or one of the two adapter packages that instantiate the core at it — whose
-/// names do not match `Fuaran.UI` by spelling, so they are named explicitly.
-///
-/// Since Phase 1905 (DECISIONS.md D34) the rule is wider than the UI tier: ANY
-/// `Fuaran.*` name outside the substrate (`Fuaran.Core`, `Fuaran.Compute`) and
-/// this domain's own packages is refused on the same terms. The query
-/// evaluator seam is generic, and whatever domain answers a query through it —
-/// a database, a file store — is a consumer of this core, never a dependency
-/// of it. Written as the complement of what is allowed rather than as a list
-/// of what is not, so a domain nobody has named yet is refused too.
-let private uiName =
+/// Strict shipping-package boundary (D18, D34, D108; Phase 3080): ANY `Fuaran.*`
+/// name outside the substrate (`Fuaran.Core`, `Fuaran.Compute`) and this
+/// domain's own non-UI packages (`Fuaran.Program`, `.Bounded`, `.Runtime`,
+/// `.Server`, `.Proofs.Oracle`) is refused in `src/*`, `proofs/oracle`, and
+/// `samples/*`. This strictly forbids `Fuaran.Policy`, `Fuaran.Trust*`,
+/// `Fuaran.UI.*`, `Fuaran.Program.UI`, `Fuaran.Program.Server.UI`, and any
+/// future sibling domain.
+let private shippingForbiddenName =
     Regex(
         @"\bFuaran\.((Program\.(Server\.)?)?UI|(?!(Core|Compute|Program)\b)[A-Z][A-Za-z0-9]*)(\.|\b|"")",
         RegexOptions.Compiled
     )
 
-/// The same test over a resolved library or assembly name.
+/// Repository-wide boundary including `Directory.Packages.props` and `tests/*`
+/// (fuaran#2012, Phase 3080 / D108): `Fuaran.Policy` is permitted ONLY as a
+/// test-host dependency in `tests/` (installing at Core's policy-gate seam to
+/// certify the §10.11 corpus and host-installed seam integration); `Fuaran.UI.*`,
+/// `Fuaran.Program.UI`, `Fuaran.Program.Server.UI`, `Fuaran.Trust*`, and every
+/// other `Fuaran.*` domain remain refused across the entire repository.
+let private uiName =
+    Regex(
+        @"\bFuaran\.((Program\.(Server\.)?)?UI|(?!(Core|Compute|Program|Policy)\b)[A-Z][A-Za-z0-9]*)(\.|\b|"")",
+        RegexOptions.Compiled
+    )
+
+/// Strict shipping test over a resolved library or assembly name (`src/*`,
+/// `proofs/oracle`, `samples/*`): only `Fuaran.{Core, Compute, Program}` allowed.
+let private isShippingForbidden (name: string) =
+    name.StartsWith "Fuaran.UI"
+    || name.StartsWith "Fuaran.Program.UI"
+    || name.StartsWith "Fuaran.Program.Server.UI"
+    || (name.StartsWith "Fuaran."
+        && not (
+            [ "Core"; "Compute"; "Program" ]
+            |> List.contains (name.Substring("Fuaran.".Length).Split([| '.'; '/' |]).[0])
+        ))
+
+/// Repository-wide test over a resolved library or assembly name (`tests/*`):
+/// allows `Fuaran.Policy` as a test host while refusing `Fuaran.UI`,
+/// `Fuaran.Trust`, and every other `Fuaran.*` domain.
 let private isUiTier (name: string) =
     name.StartsWith "Fuaran.UI"
     || name.StartsWith "Fuaran.Program.UI"
@@ -77,30 +104,33 @@ let private isUiTier (name: string) =
         // The segment after `Fuaran.`, up to the next `.` or a resolved
         // name's `/version`, is the root that decides.
         && not (
-            [ "Core"; "Compute"; "Program" ]
+            [ "Core"; "Compute"; "Program"; "Policy" ]
             |> List.contains (name.Substring("Fuaran.".Length).Split([| '.'; '/' |]).[0])
         ))
 
-/// Declared references in project-file TEXT: a `PackageReference`, a
-/// `ProjectReference` or a central `PackageVersion` naming the tier.
-let private declaredInText (label: string) (lines: string array) : string list =
+/// Declared references in project-file TEXT matching `pattern`.
+let private declaredInTextMatching (pattern: Regex) (label: string) (lines: string array) : string list =
     lines
     |> Array.filter (fun line ->
         (line.Contains "PackageReference"
          || line.Contains "ProjectReference"
          || line.Contains "PackageVersion")
-        && uiName.IsMatch line)
+        && pattern.IsMatch line)
     |> Array.map (fun line -> sprintf "%s: %s" label (line.Trim()))
     |> List.ofArray
 
-/// Declared references in a project (or central package) file.
+let private shippingDeclaredInText = declaredInTextMatching shippingForbiddenName
+let private declaredInText = declaredInTextMatching uiName
+
+let private shippingDeclaredIn (file: string) : string list =
+    shippingDeclaredInText (Path.GetFileName file) (File.ReadAllLines file)
+
+/// Declared references in a project (or central package) file against the repository-wide rule.
 let private declaredIn (file: string) : string list =
     declaredInText (Path.GetFileName file) (File.ReadAllLines file)
 
-/// Source lines naming the tier, with line comments stripped first — an
-/// `open` and a fully qualified identifier are both caught; a sentence in a
-/// comment is not a reference.
-let private namedInLines (label: string) (lines: string array) : string list =
+/// Source lines matching `pattern`, with line comments stripped first.
+let private namedInLinesMatching (pattern: Regex) (label: string) (lines: string array) : string list =
     lines
     |> Array.indexed
     |> Array.choose (fun (i, line) ->
@@ -109,10 +139,20 @@ let private namedInLines (label: string) (lines: string array) : string list =
             | -1 -> line
             | at -> line.Substring(0, at)
 
-        if uiName.IsMatch code then
+        if pattern.IsMatch code then
             Some(sprintf "%s:%d %s" label (i + 1) (line.Trim()))
         else
             None)
+    |> List.ofArray
+
+let private shippingNamedInLines = namedInLinesMatching shippingForbiddenName
+let private namedInLines = namedInLinesMatching uiName
+
+let private shippingNamedIn (dir: string) : string list =
+    Directory.GetFiles(dir, "*.fs")
+    |> Array.collect (fun path ->
+        shippingNamedInLines (Path.GetFileName path) (File.ReadAllLines path)
+        |> Array.ofList)
     |> List.ofArray
 
 let private namedIn (dir: string) : string list =
@@ -120,21 +160,35 @@ let private namedIn (dir: string) : string list =
     |> Array.collect (fun path -> namedInLines (Path.GetFileName path) (File.ReadAllLines path) |> Array.ofList)
     |> List.ofArray
 
+let private shippingNamedInFiles (dir: string) (files: string list) : string list =
+    files
+    |> List.collect (fun file -> shippingNamedInLines file (File.ReadAllLines(Path.Combine(dir, file))))
+
 /// `namedIn` over named files of one directory rather than all of it.
 let private namedInFiles (dir: string) (files: string list) : string list =
     files
     |> List.collect (fun file -> namedInLines file (File.ReadAllLines(Path.Combine(dir, file))))
 
-/// Libraries a restore graph RESOLVED — every target's library keys, so a
-/// transitive arrival is caught as surely as a declared one.
-let private resolvedInAssets (assets: string) : string list =
+/// Libraries a restore graph RESOLVED matching `predicate`.
+let private resolvedInAssetsMatching (predicate: string -> bool) (assets: string) : string list =
     use doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText assets)
 
     doc.RootElement.GetProperty("targets").EnumerateObject()
     |> Seq.collect (fun target -> target.Value.EnumerateObject() |> Seq.map _.Name)
-    |> Seq.filter isUiTier
+    |> Seq.filter predicate
     |> Seq.distinct
     |> List.ofSeq
+
+let private shippingResolvedInAssets = resolvedInAssetsMatching isShippingForbidden
+let private resolvedInAssets = resolvedInAssetsMatching isUiTier
+
+let private shippingResolvedIn (dir: string) : Result<string list, string> =
+    let assets = Path.Combine(dir, "obj", "project.assets.json")
+
+    if not (File.Exists assets) then
+        Error(sprintf "no restore graph at %s — build first; an absent graph is not a clean one" assets)
+    else
+        Ok(shippingResolvedInAssets assets)
 
 /// The same, read from a project's own `obj/project.assets.json`.
 let private resolvedIn (dir: string) : Result<string list, string> =
@@ -166,6 +220,7 @@ let private referencesOf (keep: string -> bool) (dir: string) (assembly: string)
         |> List.ofSeq
         |> Ok
 
+let private shippingReferencedBy = referencesOf isShippingForbidden
 let private referencedBy = referencesOf isUiTier
 
 let private expectNone (label: string) (hits: string list) =
@@ -214,38 +269,67 @@ let tests =
     testList
         "the core references no UI-tier package (D18)"
         [ for package in corePackages do
-              test $"{package}: no declared reference" {
-                  expectNone package (declaredIn (Path.Combine(coreDir package, package + ".fsproj")))
+              test $"{package}: no declared reference outside Fuaran.{{Core,Compute,Program}}" {
+                  expectNone package (shippingDeclaredIn (Path.Combine(coreDir package, package + ".fsproj")))
               }
 
-              test $"{package}: no source names the tier" {
+              test $"{package}: no source names Policy, Trust, UI, or another domain" {
                   let sources = Directory.GetFiles(coreDir package, "*.fs")
                   Expect.isNonEmpty sources "the package has sources to scan"
-                  expectNone package (namedIn (coreDir package))
+                  expectNone package (shippingNamedIn (coreDir package))
               }
 
-              test $"{package}: nothing reaches it transitively" {
-                  expectNone $"{package} (resolved graph)" (expectRead package (resolvedIn (coreDir package)))
+              test $"{package}: nothing outside Fuaran.{{Core,Compute,Program}} reaches it transitively" {
+                  expectNone $"{package} (resolved graph)" (expectRead package (shippingResolvedIn (coreDir package)))
 
-                  expectNone $"{package} (built assembly)" (expectRead package (referencedBy (coreDir package) package))
+                  expectNone
+                      $"{package} (built assembly)"
+                      (expectRead package (shippingReferencedBy (coreDir package) package))
               }
 
-          // fuaran#2011 — the toy family's HARNESS reaches no UI-tier type either.
-          // Named file by file, because this project's other sources name the
-          // tier on purpose (the probes below spell it), and the claim is about
-          // the files the conformance leg, the Fable leg and the proof host run.
-          test "the driver-semantics-toy harness: no source names the tier" {
-              let harness =
+          test "Fuaran.Program.Proofs.Oracle: strictly zero Policy, Trust, UI, or sibling domain reference (P29)" {
+              expectNone
+                  "Fuaran.Program.Proofs.Oracle"
+                  (shippingDeclaredIn (Path.Combine(oracleDir, "Fuaran.Program.Proofs.Oracle.fsproj")))
+
+              let oracleSources = Directory.GetFiles(oracleDir, "*.fs")
+              Expect.isNonEmpty oracleSources "the oracle has sources to scan"
+              expectNone "Fuaran.Program.Proofs.Oracle (sources)" (shippingNamedIn oracleDir)
+
+              expectNone
+                  "Fuaran.Program.Proofs.Oracle (resolved graph)"
+                  (expectRead "oracle" (shippingResolvedIn oracleDir))
+
+              expectNone
+                  "Fuaran.Program.Proofs.Oracle (built assembly)"
+                  (expectRead "oracle" (shippingReferencedBy oracleDir "Fuaran.Program.Proofs.Oracle"))
+          }
+
+          test "samples/archive-report: strictly zero Policy, Trust, UI, or sibling domain reference" {
+              expectNone "ArchiveExample" (shippingDeclaredIn (Path.Combine(sampleDir, "ArchiveExample.fsproj")))
+
+              expectNone "ArchiveExample (sources)" (shippingNamedIn sampleDir)
+          }
+
+          // fuaran#2011 & Phase 3080 — the toy family's HARNESS reaches no UI-tier
+          // or Trust type, and its Fable-linked client core reaches no Policy type either.
+          test "the driver-semantics-toy harness: no source names UI, Trust, or sibling domains" {
+              let clientHarness =
                   [ "ToyDomain.fs"
                     "ToyWire.fs"
                     "ToyScenarios.fs"
-                    "ToyServerPlacement.fs"
                     "ToySeeds.fs"
                     "ToyCorpus.fs"
                     "ToyFamilyTests.fs" ]
 
+              let harness = clientHarness @ [ "ToyServerPlacement.fs" ]
+
               for file in harness do
                   Expect.isTrue (File.Exists(Path.Combine(__SOURCE_DIRECTORY__, file))) (file + " is where it is named")
+
+              expectNone
+                  "the client toy harness (strict substrate)"
+                  (shippingNamedInFiles __SOURCE_DIRECTORY__ clientHarness)
 
               expectNone "the toy harness" (namedInFiles __SOURCE_DIRECTORY__ harness)
           }
@@ -281,6 +365,16 @@ let tests =
               Expect.exists projects (fun p -> p.EndsWith "Fuaran.Program.Proofs.Oracle.fsproj") "the oracle is walked"
 
               expectNone "the repository's project files" (projects |> List.collect declaredIn)
+
+              let nonTestProjects =
+                  projects
+                  |> List.filter (fun p ->
+                      let rel = p.Substring(repoRoot.Length).Replace('\\', '/').TrimStart '/'
+                      not (rel.StartsWith "tests/"))
+
+              expectNone
+                  "all non-test project files (src/*, proofs/*, samples/*)"
+                  (nonTestProjects |> List.collect shippingDeclaredIn)
           }
 
           // The probes, proven able to fail. Until fuaran#2012 every reading
@@ -349,6 +443,62 @@ let tests =
                       (referencesOf (fun n -> n = "FSharp.Core") __SOURCE_DIRECTORY__ "Fuaran.Program.Tests")
 
               Expect.equal runtime [ "FSharp.Core" ] "the built-assembly reader sees a reference that is there"
+
+              // Phase 3080 (P29–P31, D108): the shipping probes catch `Fuaran.Policy`
+              // and `Fuaran.Trust` across `.fsproj`, `.fs`, `project.assets.json`,
+              // and built assembly references, while the repository-wide probe
+              // catches `Fuaran.Trust` and allows ONLY `Fuaran.Policy` in `tests/`.
+              Expect.isNonEmpty
+                  (shippingDeclaredInText "shipping.fsproj" [| """    <PackageReference Include="Fuaran.Policy" />""" |])
+                  "shipping declared-reference probe catches Fuaran.Policy"
+
+              Expect.isNonEmpty
+                  (shippingDeclaredInText "shipping.fsproj" [| """    <PackageReference Include="Fuaran.Trust" />""" |])
+                  "shipping declared-reference probe catches Fuaran.Trust"
+
+              Expect.isNonEmpty
+                  (shippingNamedInLines "Shipping.fs" [| "open Fuaran.Policy" |])
+                  "shipping source probe catches open Fuaran.Policy"
+
+              Expect.isNonEmpty
+                  (shippingNamedInLines "Shipping.fs" [| "let v = Fuaran.Policy.PolicyEvaluator.evaluate" |])
+                  "shipping source probe catches qualified Fuaran.Policy"
+
+              Expect.isNonEmpty
+                  (shippingNamedInLines "Shipping.fs" [| "open Fuaran.Trust" |])
+                  "shipping source probe catches Fuaran.Trust"
+
+              Expect.isTrue (isShippingForbidden "Fuaran.Policy") "shipping resolved-name probe refuses Fuaran.Policy"
+              Expect.isTrue (isShippingForbidden "Fuaran.Trust") "shipping resolved-name probe refuses Fuaran.Trust"
+
+              Expect.isFalse
+                  (isShippingForbidden "Fuaran.Core.Function")
+                  "shipping resolved-name probe allows Fuaran.Core.Function"
+
+              Expect.isNonEmpty
+                  (declaredInText "tests.fsproj" [| """    <PackageReference Include="Fuaran.Trust" />""" |])
+                  "repository-wide declared-reference probe still refuses Fuaran.Trust"
+
+              Expect.isTrue (isUiTier "Fuaran.Trust") "repository-wide resolved-name probe refuses Fuaran.Trust"
+              Expect.isFalse (isUiTier "Fuaran.Policy") "test-host resolved-name probe permits Fuaran.Policy in tests/"
+
+              withScratch (fun dir ->
+                  let assets = Path.Combine(dir, "project.assets.json")
+
+                  File.WriteAllText(
+                      assets,
+                      """{"targets":{"net10.0":{"Fuaran.Program.Bounded/0.21.0":{},"Fuaran.Policy/0.1.0":{},"Fuaran.Trust/0.1.0":{}}}}"""
+                  )
+
+                  Expect.equal
+                      (shippingResolvedInAssets assets)
+                      [ "Fuaran.Policy/0.1.0"; "Fuaran.Trust/0.1.0" ]
+                      "shipping resolved-graph probe catches both Fuaran.Policy and Fuaran.Trust"
+
+                  Expect.equal
+                      (resolvedInAssets assets)
+                      [ "Fuaran.Trust/0.1.0" ]
+                      "repository-wide resolved-graph probe catches Fuaran.Trust while permitting test-host Fuaran.Policy")
 
               Expect.isTrue (isUiTier "Fuaran.UI.Renderer.Core") "a UI-tier assembly name is one"
               Expect.isFalse (isUiTier "Fuaran.Program.Bounded") "and a core one is not"

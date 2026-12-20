@@ -15,6 +15,7 @@
 module Fuaran.Program.Tests.ToyServerPlacement
 
 open Fuaran.Core
+open Fuaran.Policy
 open Fuaran.Program.Bounded
 open Fuaran.Program.Server
 open Fuaran.Program.Tests.ToyDomain
@@ -43,7 +44,7 @@ let toyRelabel: ToyServices =
         |> ServerEffectRegistry.register "audit" (fun _ -> Ok(JStr "recorded"))
         |> ServerEffectRegistry.register "decline" (fun _ -> Error "declined by the host")
         |> ServerEffectRegistry.permissive
-        |> ServerEffectRegistry.constrain "ApplyOps" [ ServerConstraintClause.AllowList("target", [ "title" ]) ]
+        |> PolicyHost.constrain "ApplyOps" [ PolicyClause.AllowList("target", [ "title" ]) ]
 
     let relabel: Handler<ToyAction, ToyOp> =
         { Name = "relabel"

@@ -25,6 +25,7 @@ module Fuaran.Program.Tests.ReportTests
 open Expecto
 open Fuaran.Core
 open Fuaran.Compute
+open Fuaran.Policy
 open Fuaran.Program.Bounded
 open Fuaran.Program.Server
 open Fuaran.Program.Tests.VerbDomain
@@ -119,14 +120,14 @@ let private archiveMissing: VerbHandler =
 /// and its finding vocabulary DECLARED as the `Report` capability's bound.
 let private registry: ServerEffectRegistry =
     ServerEffectRegistry.permissive ServerEffectRegistry.denyAll
-    |> ServerEffectRegistry.constrain
+    |> PolicyHost.constrain
         "ApplyOps"
-        [ ServerConstraintClause.AllowList("path", [ "notes/x.md"; "notes/archive/x.md" ])
-          ServerConstraintClause.AllowList(ServerArgumentPolicy.DestinationArgument, [ "local" ]) ]
-    |> ServerEffectRegistry.constrain
+        [ PolicyClause.AllowList("path", [ "notes/x.md"; "notes/archive/x.md" ])
+          PolicyClause.AllowList(ServerEffectInvocation.DestinationArgument, [ "local" ]) ]
+    |> PolicyHost.constrain
         FindingRecorder.Capability
-        [ ServerConstraintClause.AllowList(Finding.CodeMember, codes |> List.map fst)
-          ServerConstraintClause.AllowList(Finding.SeverityMember, severities |> List.map fst) ]
+        [ PolicyClause.AllowList(Finding.CodeMember, codes |> List.map fst)
+          PolicyClause.AllowList(Finding.SeverityMember, severities |> List.map fst) ]
 
 let private seeded () =
     let world = World()
@@ -418,7 +419,7 @@ let private documented =
               "the demanded projection names that the handler reports, which codes and severities, and the host's bound" {
               let projection =
                   (Harvest.ofRegistration (ServerEffectRegistry.queryPosture registry) witness [ archive ]).Projection
-                  |> ServerDemanded.withConstraints registry
+                  |> ServerDemanded.withPolicy registry
 
               let server =
                   match projection.Server with
@@ -439,8 +440,12 @@ let private documented =
                   "the codes and the severity it can report, never a message"
 
               Expect.isTrue
-                  (server.Constraints |> List.exists (fun c -> c.Capability = "Report"))
-                  "the host's declared vocabulary joins it as the capability's bound"
+                  (server.Policies
+                   |> List.exists (fun p ->
+                       match PolicyCodec.decodeDocument p with
+                       | Ok doc -> doc.Actions |> List.exists (fun a -> a.ActionId = "Report")
+                       | Error _ -> false))
+                  "the host's declared Fuaran.Policy document joins it as the capability's bound"
 
               let document = Demanded.encode projection
 

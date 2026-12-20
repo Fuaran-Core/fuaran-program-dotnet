@@ -24,6 +24,7 @@ open System.Security.Cryptography
 open System.Text
 open Expecto
 open Fuaran.Core
+open Fuaran.Policy
 open Fuaran.Program.Bounded
 open Fuaran.Program.Server
 open Fuaran.Program.Tests.VerbDomain
@@ -55,7 +56,7 @@ let private migrate: VerbHandler =
 
 let private registry: ServerEffectRegistry =
     ServerEffectRegistry.permissive ServerEffectRegistry.denyAll
-    |> ServerEffectRegistry.constrain "ApplyOps" [ ServerConstraintClause.AllowList("target", [ "origin" ]) ]
+    |> PolicyHost.constrain "ApplyOps" [ PolicyClause.AllowList("target", [ "origin" ]) ]
 
 /// A P-256 signer over the substrate's attestation sink, and the verifier the
 /// envelope is checked with. The key is the pair of its id and the key itself.
@@ -105,7 +106,7 @@ let private addressOf (handler: VerbHandler) =
 /// (reach, replay and undo postures) with the host's policy joined on.
 let private projectionOf (registry: ServerEffectRegistry) (handler: VerbHandler) =
     (Harvest.ofRegistration (ServerEffectRegistry.queryPosture registry) witness [ handler ]).Projection
-    |> ServerDemanded.withConstraints registry
+    |> ServerDemanded.withPolicy registry
 
 [<Tests>]
 let tests =
@@ -226,7 +227,7 @@ let tests =
 
               let under (prefixes: string list) =
                   ServerEffectRegistry.permissive ServerEffectRegistry.denyAll
-                  |> ServerEffectRegistry.constrain "ApplyOps" [ ServerConstraintClause.AllowPrefix("path", prefixes) ]
+                  |> PolicyHost.constrain "ApplyOps" [ PolicyClause.AllowPrefix("path", prefixes) ]
 
               let signed =
                   match SignedEnvelope.signAddressed sink None address (projectionOf (under [ "notes/" ]) migrate) with
@@ -242,19 +243,17 @@ let tests =
               for widened in [ [ "notes" ]; [ "notes/"; "secrets/" ] ] do
                   match verify (projectionOf (under widened) migrate) with
                   | Error(VerifyRefusal.EnvelopeDrift drift) ->
-                      let constraintsOf (p: DemandedProjection) =
-                          p.Server |> Option.map _.Constraints |> Option.defaultValue []
+                      let policiesOf (p: DemandedProjection) =
+                          p.Server |> Option.map _.Policies |> Option.defaultValue []
 
                       Expect.equal
-                          (constraintsOf drift.Excess)
-                          [ { Capability = "ApplyOps"
-                              Clauses = [ ServerConstraintClause.AllowPrefix("path", widened |> List.sort) ] } ]
+                          (policiesOf drift.Excess)
+                          (under widened).Policies
                           $"the recomputed policy is the excess: %A{widened}"
 
                       Expect.equal
-                          (constraintsOf drift.Shortfall)
-                          [ { Capability = "ApplyOps"
-                              Clauses = [ ServerConstraintClause.AllowPrefix("path", [ "notes/" ]) ] } ]
+                          (policiesOf drift.Shortfall)
+                          (under [ "notes/" ]).Policies
                           "and the signed one the shortfall"
                   | other -> failtestf "a widened prefix verified: %A" other
           } ]

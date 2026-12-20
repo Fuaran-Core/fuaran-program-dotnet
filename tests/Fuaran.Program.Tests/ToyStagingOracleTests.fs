@@ -41,6 +41,7 @@ module Fuaran.Program.Tests.ToyStagingOracleTests
 open System
 open Expecto
 open Fuaran.Core
+open Fuaran.Policy
 open Fuaran.Program.Bounded
 open Fuaran.Program.Server
 open Fuaran.Program.Tests.ToyDomain
@@ -346,9 +347,9 @@ let private modelRegistry
     { r_gate = registry.Gate
       r_policy =
         fun effect ->
-            match ServerArgumentPolicy.check witness.State registry (productionEffect effect) with
+            match ServerEffectRegistry.decideEffect witness.State registry (productionEffect effect) with
             | Ok() -> Staging.ONone
-            | Error defect -> Staging.OSome(ArgumentPolicy.describe defect)
+            | Error reason -> Staging.OSome reason
       r_lookup = fun fn -> Map.tryFind fn registry.HostFunctions |> modelOpt
       r_perf = fun performer args -> performer args |> modelRes
       // The host's declaration, off the registry (Phase 2212, D44): the one
@@ -777,10 +778,10 @@ let private report (code: string) (severity: string) (message: string) : ToyStag
 /// `ReportTests`' shape: a code or a severity outside it is refused by the
 /// argument policy while planning.
 let private findingVocabulary: ServerEffectRegistry -> ServerEffectRegistry =
-    ServerEffectRegistry.constrain
+    PolicyHost.constrain
         "Report"
-        [ ServerConstraintClause.AllowList(Finding.CodeMember, [ "started"; "archived"; "note-missing" ])
-          ServerConstraintClause.AllowList(Finding.SeverityMember, [ "info"; "problem" ]) ]
+        [ PolicyClause.AllowList(Finding.CodeMember, [ "started"; "archived"; "note-missing" ])
+          PolicyClause.AllowList(Finding.SeverityMember, [ "info"; "problem" ]) ]
 
 let private loopOrigin = "handler loop"
 let private durableOrigin = "durable interpreter"
@@ -1054,7 +1055,7 @@ let private planHaltCases: StagingCase list =
           [ "fetch" ]
           loopStore
           [ Effect(ServerEffect.HostCall("fetch", JStr(String.replicate 64 "x"), None)) ]
-      |> shaped (ServerEffectRegistry.constrain "host:fetch" [ ServerConstraintClause.Ceiling 16 ])
+      |> shaped (PolicyHost.constrain "host:fetch" [ PolicyClause.ByteCeiling 16 ])
       case
           "plan-halt"
           "a host call landing under the host-reserved namespace"
@@ -1124,9 +1125,7 @@ let private opCases: StagingCase list =
           [ Effect(ServerEffect.HostCall("audit", JStr "note", None))
             Effect(ServerEffect.ApplyOps [ touch "refresh" ]) ]
       |> performingOps
-      |> shaped (
-          ServerEffectRegistry.constrain "ApplyOps" [ ServerConstraintClause.AllowList("target", [ "readout" ]) ]
-      ) ]
+      |> shaped (PolicyHost.constrain "ApplyOps" [ PolicyClause.AllowList("target", [ "readout" ]) ]) ]
 
 /// The cases with an OP-CHANNEL GUARD (Phase 1974): a check of `readout`'s
 /// entry label. A guard that holds stages nothing and moves nothing; a guard
@@ -2668,10 +2667,10 @@ let private gateShapes: GateShape list =
         Narrow = id }
       { Label = "permissive, with the notification channel allow-listed elsewhere"
         Gate = (fun _ -> true)
-        Narrow = ServerEffectRegistry.constrain "Notify" [ ServerConstraintClause.AllowList("channel", [ "other" ]) ] }
+        Narrow = PolicyHost.constrain "Notify" [ PolicyClause.AllowList("channel", [ "other" ]) ] }
       { Label = "permissive, with a four-byte ceiling on audit"
         Gate = (fun _ -> true)
-        Narrow = ServerEffectRegistry.constrain "host:audit" [ ServerConstraintClause.Ceiling 4 ] }
+        Narrow = PolicyHost.constrain "host:audit" [ PolicyClause.ByteCeiling 4 ] }
       // A REACHING evaluator (Phase 2212, D34): every read is staged.
       { Label = "permissive, reaching evaluator"
         Gate = (fun _ -> true)
@@ -3985,7 +3984,7 @@ let effectGateTests =
           //  than isolated states.
           test
               "the extracted window decision and WindowedLimits.decide agree over every declaration, instant and quantity of the grid, along traces" {
-              let toModelLimit (limit: WindowedLimit) : EffectGate.window_limit =
+              let toModelLimit (limit: PolicyHost.FoldedWindow) : EffectGate.window_limit =
                   { EffectGate.wl_count =
                       match limit.Count with
                       | Some(cap, window) -> Staging.OSome(bigint cap, bigint window)
@@ -3999,36 +3998,49 @@ let effectGateTests =
                       | Some dwell -> Staging.OSome(bigint dwell)
                       | None -> Staging.ONone }
 
-              let toModelCounter (c: WindowCounter) : EffectGate.window_counter =
+              let toModelCounter (c: Fuaran.Policy.WindowCounter) : EffectGate.window_counter =
                   { EffectGate.wc_since = bigint c.Since
                     EffectGate.wc_count = bigint c.Count
                     EffectGate.wc_qsince = bigint c.QuantitySince
                     EffectGate.wc_quantity = bigint c.Quantity
                     EffectGate.wc_last =
-                      match c.Last with
+                      match c.LastAt with
                       | Some last -> Staging.OSome(bigint last)
                       | None -> Staging.ONone }
 
-              /// The model's decision rendered in production's vocabulary.
-              let describeModel (d: EffectGate.window_decision) =
+              let activeView (limit: PolicyHost.FoldedWindow) (c: EffectGate.window_counter) =
+                  (if limit.Count.IsSome then
+                       Some(c.wc_since, c.wc_count)
+                   else
+                       None),
+                  (if limit.Quantity.IsSome then
+                       Some(c.wc_qsince, c.wc_quantity)
+                   else
+                       None),
+                  c.wc_last
+
+              /// The model's decision rendered in production's active counter projection & refusal vocabulary.
+              let describeModel (limit: PolicyHost.FoldedWindow) (d: EffectGate.window_decision) =
                   match d with
-                  | EffectGate.Admitted c -> Choice1Of2 c
+                  | EffectGate.Admitted c -> Choice1Of2(activeView limit c)
                   | EffectGate.WithinDwell -> Choice2Of2 "within-dwell"
                   | EffectGate.OverCount -> Choice2Of2 "admissions-over-window"
                   | EffectGate.OverQuantity -> Choice2Of2 "quantity-over-window"
 
-              let describeProduction (d: WindowDecision) =
+              let describeProduction (limit: PolicyHost.FoldedWindow) (d: Result<Fuaran.Policy.WindowCounter, string>) =
                   match d with
-                  | WindowDecision.Admitted c -> Choice1Of2(toModelCounter c)
-                  | WindowDecision.Refused defect -> Choice2Of2((ArgumentPolicy.describe defect).Split(':').[0])
+                  | Ok c -> Choice1Of2(activeView limit (toModelCounter c))
+                  | Error reason -> Choice2Of2(reason.Split(':').[0])
 
-              let declarations: WindowedLimit list =
+              let declarations: PolicyHost.FoldedWindow list =
                   [ for count in [ None; Some(0, 5); Some(1, 5); Some(2, 3) ] do
-                        for quantity in [ None; Some("amount", 4, 5); Some("amount", 9, 2) ] do
+                        for quantity in [ None; Some("amount", 4L, 5); Some("amount", 9L, 2) ] do
                             for dwell in [ None; Some 1; Some 3 ] do
-                                { Count = count
-                                  Quantity = quantity
-                                  Dwell = dwell } ]
+                                if count.IsSome || quantity.IsSome || dwell.IsSome then
+                                    ({ Dwell = dwell
+                                       Count = count
+                                       Quantity = quantity }
+                                    : PolicyHost.FoldedWindow) ]
 
               let instants = [ 0L; 1L; 2L; 3L; 4L; 5L; 6L; 8L; 11L; 12L ]
               let quantities = [ 0L; 1L; 3L ]
@@ -4042,48 +4054,51 @@ let effectGateTests =
                   for quantity in quantities do
                       // One trace per (declaration, quantity): the instants in
                       // order, the counter carried forward by every admission.
-                      let mutable counter = WindowCounter.fresh
+                      let mutable counter = Fuaran.Policy.WindowCounter.empty
 
                       for now in instants do
-                          let production = WindowedLimits.decide limit now quantity counter
+                          let production =
+                              PolicyHost.evaluateWindowThroughPolicy
+                                  ServerGateContext.empty
+                                  "host:audit"
+                                  limit
+                                  quantity
+                                  now
+                                  counter
 
                           let extracted =
                               EffectGate.decide model (bigint now) (bigint quantity) (toModelCounter counter)
 
                           Expect.equal
-                              (describeProduction production)
-                              (describeModel extracted)
-                              $"production and the model disagree at now={now} q={quantity} under %A{limit} over %A{counter}"
+                              (describeProduction limit production)
+                              (describeModel limit extracted)
+                              $"Fuaran.Policy and the EffectGate model disagree at now={now} q={quantity} under %A{limit} over %A{counter}"
 
                           compared <- compared + 1
 
                           // The theorems, as instances.
                           match limit.Count with
-                          | Some(cap, window) when counter.Count <= cap ->
+                          | Some(cap, _) when counter.Count <= cap ->
                               match production with
-                              | WindowDecision.Admitted next ->
-                                  Expect.isLessThanOrEqual next.Count cap "window_count_bounded"
+                              | Ok next -> Expect.isLessThanOrEqual next.Count cap "window_count_bounded"
                               | _ -> ()
                           | _ -> ()
 
                           match limit.Quantity, production with
-                          | Some(_, cap, _), WindowDecision.Admitted next when counter.Quantity <= int64 cap ->
-                              Expect.isLessThanOrEqual next.Quantity (int64 cap) "window_quantity_bounded"
+                          | Some(_, cap, _), Ok next when counter.Quantity <= cap ->
+                              Expect.isLessThanOrEqual next.Quantity cap "window_quantity_bounded"
                           | _ -> ()
 
-                          match limit.Dwell, counter.Last with
+                          match limit.Dwell, counter.LastAt with
                           | Some dwell, Some last when now - last < int64 dwell ->
-                              Expect.equal
-                                  production
-                                  (WindowDecision.Refused(ServerConstraintDefect.WithinDwell dwell))
-                                  "dwell_refuses_inside"
+                              Expect.equal production (Error($"within-dwell:%d{dwell}")) "dwell_refuses_inside"
                           | _ -> ()
 
                           match production with
-                          | WindowDecision.Admitted next ->
+                          | Ok next ->
                               admissions <- admissions + 1
                               counter <- next
-                          | WindowDecision.Refused _ -> ()
+                          | Error _ -> ()
 
               Expect.isGreaterThan compared 1000 "the grid was walked"
               Expect.isGreaterThan admissions 100 "and it admitted along the way, so the counters moved"
@@ -4091,7 +4106,7 @@ let effectGateTests =
 
           test
               "the N+1th inside the window is refused and the first past it admitted, in production and in the extraction alike" {
-              let limit =
+              let limit: PolicyHost.FoldedWindow =
                   { Count = Some(2, 10)
                     Quantity = None
                     Dwell = None }
@@ -4102,15 +4117,15 @@ let effectGateTests =
                     EffectGate.wl_dwell = Staging.ONone }
 
               let full =
-                  { WindowCounter.fresh with
+                  { Fuaran.Policy.WindowCounter.empty with
                       Since = 100L
                       Count = 2
-                      Last = Some 105L }
+                      LastAt = Some 105L }
 
               Expect.equal
-                  (WindowedLimits.decide limit 109L 0L full)
-                  (WindowDecision.Refused(ServerConstraintDefect.OverWindow(2, 10)))
-                  "production: the third inside the window"
+                  (PolicyHost.evaluateWindowThroughPolicy ServerGateContext.empty "host:audit" limit 0L 109L full)
+                  (Error "admissions-over-window:2/10")
+                  "Fuaran.Policy: the third inside the window"
 
               Expect.isTrue
                   (EffectGate.uu___is_OverCount (
@@ -4126,13 +4141,13 @@ let effectGateTests =
                   ))
                   "the model: window_refuses_full"
 
-              match WindowedLimits.decide limit 110L 0L full with
-              | WindowDecision.Admitted next ->
+              match PolicyHost.evaluateWindowThroughPolicy ServerGateContext.empty "host:audit" limit 0L 110L full with
+              | Ok next ->
                   Expect.equal
-                      (next.Since, next.Count, next.Last)
+                      (next.Since, next.Count, next.LastAt)
                       (110L, 1, Some 110L)
-                      "production: a fresh window at the roll-over"
-              | refused -> failtestf "production refused past the window: %A" refused
+                      "Fuaran.Policy: a fresh window at the roll-over"
+              | Error refused -> failtestf "Fuaran.Policy refused past the window: %s" refused
           } ]
 
 // ═══════════════════════════════════════════════════════════════════════════

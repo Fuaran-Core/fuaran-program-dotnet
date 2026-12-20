@@ -181,7 +181,7 @@ let definition =
                           Name = "heater" } ]
                     Replay = []
                     Undo = []
-                    Constraints = [] }
+                    Policies = [] }
 
               Expect.equal tier.Closure (share 2 1) "the closed arms inside, the performer-backed function out"
 
@@ -226,7 +226,7 @@ let definition =
                     Reach = []
                     Replay = []
                     Undo = []
-                    Constraints = [] }
+                    Policies = [] }
 
               Expect.equal tierTwice.Closure (share 1 1) "a server tier names each arm and function once"
           }
@@ -325,22 +325,22 @@ let private clientClosureOf (projection: DemandedProjection) : string =
 
 let private serverClosureOf (projection: DemandedProjection) : string =
     let c = projection.Server.Value.Closure
-    $"\"constraints\":[],\"closure\":{{\"inside\":{c.Inside},\"exits\":{c.Exits},\"shareBasisPoints\":{c.BasisPoints}}}}}"
+    $"\"policies\":[],\"closure\":{{\"inside\":{c.Inside},\"exits\":{c.Exits},\"shareBasisPoints\":{c.BasisPoints}}}}}"
 
 [<Tests>]
 let document =
     testList
         "Phase 2446 - the demanded document carries the closure share at version 15"
-        [ test "the version is 16 (it was 15 when the share moved it)" {
+        [ test "the version is 17 (it was 15 when the share moved it)" {
               Expect.equal
                   Demanded.Version
-                  16
-                  "the version: 15 when the share moved it, 16 since the prefix clause (Phase 2830)"
+                  17
+                  "the version: 15 when the share moved it, 16 at AllowPrefix (Phase 2830), 17 at opaque policies (Phase 3080)"
 
-              Expect.equal Demanded.decodableVersions [ 16 ] "the only version read"
+              Expect.equal Demanded.decodableVersions [ 17 ] "the only version read"
           }
 
-          test "the client tier's share sits after quantities, the server tier's after constraints" {
+          test "the client tier's share sits after quantities, the server tier's after policies" {
               let bytes = Demanded.encode mixedDoc
 
               Expect.stringContains
@@ -350,7 +350,7 @@ let document =
 
               Expect.stringContains
                   bytes
-                  "\"constraints\":[],\"closure\":{\"inside\":3,\"exits\":1,\"shareBasisPoints\":7500}}}"
+                  "\"policies\":[],\"closure\":{\"inside\":3,\"exits\":1,\"shareBasisPoints\":7500}}}"
                   "the server tier's"
           }
 

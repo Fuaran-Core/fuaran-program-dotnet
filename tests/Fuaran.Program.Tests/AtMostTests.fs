@@ -1,23 +1,18 @@
 module Fuaran.Program.Tests.AtMostTests
 
-// ─── R2: a ceiling clause bounds a number (Phase 1982) ───────────────
-//
-// "At most 90 polls" used to be an allow-list of the literals `0`..`90`.
-// `ServerConstraintClause.AtMost(argument, limit)` says it directly: every
-// value under the argument must read as an integer, in its canonical decimal
-// spelling, no greater than the limit; anything else is refused under the
-// allow-list's token, naming the argument and never the value.
+// ─── R2: a ceiling clause bounds a number via host-installed Fuaran.Policy (Phase 1982; Phase 3080, D108) ───
 
 open Expecto
 open Fuaran.Core
 open Fuaran.Compute
+open Fuaran.Policy
 open Fuaran.Program.Bounded
 open Fuaran.Program.Server
 open Fuaran.Program.Tests.VerbDomain
 
-let private bounded (clauses: ServerConstraintClause list) (capability: string) : ServerEffectRegistry =
+let private bounded (clauses: PolicyClause list) (capability: string) : ServerEffectRegistry =
     ServerEffectRegistry.permissive ServerEffectRegistry.denyAll
-    |> ServerEffectRegistry.constrain capability clauses
+    |> PolicyHost.constrain capability clauses
 
 let private polling (count: int) : Handler<Nothing, FileOp> =
     { Name = "poll"
@@ -36,10 +31,10 @@ let private runIn (registry: ServerEffectRegistry) (world: World) (handler: Hand
 
 [<Tests>]
 let tests =
-    let ninety = bounded [ ServerConstraintClause.AtMost("count", 90) ] "ApplyOps"
+    let ninety = bounded [ PolicyClause.AtMost("count", 90L) ] "ApplyOps"
 
     testList
-        "a ceiling clause on a number (Phase 1982, R2)"
+        "a ceiling clause on a number (Phase 1982, R2; Phase 3080)"
         [ test "AtMost(count, 90) admits a repeat of 90 and refuses 91 before anything performs" {
               let world = World()
               let admitted = runIn ninety world (polling 90)
@@ -57,29 +52,46 @@ let tests =
                   "refused while planning, naming the argument and never the value"
           }
 
-          test "the clause rides the demanded document, and reads back clause for clause" {
+          test "the canonical Fuaran.Policy document rides the demanded document and round-trips through PolicyCodec" {
               let projection =
-                  ServerDemanded.ofHandler witness (polling 3)
-                  |> ServerDemanded.withConstraints ninety
+                  ServerDemanded.ofHandler witness (polling 3) |> ServerDemanded.withPolicy ninety
 
               let document = Demanded.encode projection
 
               Expect.stringContains
                   document
-                  "{\"clause\":\"atMost\",\"argument\":\"count\",\"limit\":90}"
-                  "the clause, as declared"
+                  "{\"$type\":\"atMost\",\"argument\":\"count\",\"limit\":90}"
+                  "the Fuaran.Policy atMost clause, canonically encoded"
 
               match Demanded.decode document with
-              | Ok read -> Expect.equal read projection "read back to the same projection"
+              | Ok read ->
+                  Expect.equal read projection "read back to the same projection"
+
+                  match read.Server with
+                  | Some srv ->
+                      match PolicyCodec.decodeDocument srv.Policies.[0] with
+                      | Ok decodedDoc ->
+                          Expect.equal
+                              decodedDoc.Actions.[0].Clauses
+                              [ PolicyClause.AtMost("count", 90L) ]
+                              "PolicyCodec decodes the exact AtMost clause back"
+                      | Error e -> failtestf "PolicyCodec refused: %s" e
+                  | None -> failtest "missing server tier"
               | Error failure -> failtestf "the document does not read back: %A" failure
 
               let malformed =
                   document.Replace(
-                      "{\"clause\":\"atMost\",\"argument\":\"count\",\"limit\":90}",
-                      "{\"clause\":\"atMost\",\"argument\":\"count\",\"limit\":\"90\"}"
+                      "{\"$type\":\"atMost\",\"argument\":\"count\",\"limit\":90}",
+                      "{\"$type\":\"atMost\",\"argument\":\"count\",\"limit\":\"90\"}"
                   )
 
               match Demanded.decode malformed with
-              | Ok _ -> failtest "a limit that is not an integer was read"
-              | Error failure -> Expect.stringContains failure.Field "limit" "refused at the limit"
+              | Ok read ->
+                  match read.Server with
+                  | Some srv ->
+                      Expect.isError
+                          (PolicyCodec.decodeDocument srv.Policies.[0])
+                          "host's PolicyCodec refuses a string max on the carried opaque policy document"
+                  | None -> failtest "missing server tier"
+              | Error _ -> ()
           } ]
